@@ -193,11 +193,8 @@ def nodes_copy(request, analysis_id):
     nodes_qs = analysis.analysisnode_set.filter(id__in=node_ids).select_subclasses()
     topo_sorted = get_toposorted_nodes(nodes_qs)
 
-    # The copy keeps its parents, so it sits beside the original - across the flow, clear of the shared edges
-    if analysis.analysis_horizontal_mode:
-        copy_x_offset, copy_y_offset = 10, 80
-    else:
-        copy_x_offset, copy_y_offset = 80, 10
+    # Nudge the copy clear of the original - along the flow in horizontal mode, so it reads as the next node
+    copy_x_offset = 80 if analysis.analysis_horizontal_mode else 10
 
     # All or nothing - a failure part way would leave copies with only some of their edges
     with transaction.atomic():
@@ -209,19 +206,22 @@ def nodes_copy(request, analysis_id):
 
                 clone_node = template_node.save_clone()
                 clone_node.x += copy_x_offset
-                clone_node.y += copy_y_offset
+                clone_node.y += 10
                 clone_node.status = NodeStatus.DIRTY
                 clone_node.save()
                 old_new_map[node.id] = clone_node
 
                 clone_node.adjust_cloned_parents(old_new_map)
 
-                # Parents copied alongside are swapped for their copies, the rest are shared with the original.
-                # add_child leaves parents_changed alone, so the clone keeps cloned_from and its counts
+                # Only parents copied alongside are connected (to their copies), so a copy lands free of the
+                # original's graph (#362). add_child leaves parents_changed alone, so a copy with all its
+                # parents keeps cloned_from and its counts; one that lost a parent is a new version without them
                 for parent in parents:
-                    new_parent = old_new_map.get(parent.pk, parent)
-                    new_parent.add_child(clone_node)
-                    edges.append(clone_node.get_connection_data(new_parent))
+                    if new_parent := old_new_map.get(parent.pk):
+                        new_parent.add_child(clone_node)
+                        edges.append(clone_node.get_connection_data(new_parent))
+                    else:
+                        clone_node.remove_parent(parent)
 
                 # Connected via add_child, so the clone's save doesn't revalidate it
                 clone_node.valid = clone_node.is_valid

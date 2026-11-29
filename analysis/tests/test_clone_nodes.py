@@ -265,7 +265,7 @@ class TestCloneAnalysisNodeCounts(AnalysisSetupMixin, TestCase):
 
 
 class TestNodesCopy(AnalysisSetupMixin, TestCase):
-    """ nodes_copy connects each copy to its parents - copied ones swapped for their copies (#362) """
+    """ nodes_copy connects a copy only to the copies of parents copied alongside it (#362) """
 
     def setUp(self):
         self.parent = TrioNode.objects.create(analysis=self.analysis)
@@ -280,9 +280,15 @@ class TestNodesCopy(AnalysisSetupMixin, TestCase):
         copy_ids = [n["attributes"]["node_id"] for n in response.json()["nodes"]]
         return {c.cloned_from.node_id: c for c in AnalysisNode.objects.filter(pk__in=copy_ids)}
 
-    def test_copy_keeps_uncopied_parent(self):
-        child_copy = self._copy(self.child)[self.child.pk]
-        self.assertEqual([self.parent.pk], [p.pk for p in child_copy.parents()])
+    def test_copy_is_free_of_uncopied_parent(self):
+        url = reverse('nodes_copy', kwargs={"analysis_id": self.analysis.pk})
+        response = self.client.post(url, {"nodes": json.dumps([self.child.pk])})
+        data = response.json()
+        self.assertEqual([], data["edges"])
+        child_copy = AnalysisNode.objects.get(pk=data["nodes"][0]["attributes"]["node_id"])
+        self.assertFalse(child_copy.parents().exists())
+        self.assertIsNone(child_copy.cloned_from, "a copy without its parent can't use the original's counts")
+        self.assertFalse(child_copy.valid)
 
     def test_copy_with_parent_connects_to_parent_copy(self):
         copies = self._copy(self.parent, self.child)
