@@ -70,7 +70,9 @@ Patterns here:
   A sibling pair carries no transmission, so the parent-only modes ('Absent in parent', 'Dominant (mosaic parent)') raise
   an inheritance error; the recessive modes ask the sibling for the proband's own genotype when they're affected and
   anything short of homozygous when they're not (`analysis/models/nodes/family_inheritance.py:AbstractFamilyInheritance.sibling_zygosities`),
-  and comp het collapses to one unphased branch. The node editor's zygosity table is keyed on the plainest name that
+  and comp het collapses to one unphased branch. A Quad's sibling is held to their affected status the same way
+  in every mode (#2920): affected shares the proband's genotype - Denovo included, a de novo both children carry -
+  and comp het filters only an affected sibling, HET for each hit. The node editor's zygosity table is keyed on the plainest name that
   still tells its rows apart - `relative`, plus a `_<relationship>` and/or `_affected`/`_unaffected` suffix only where
   the mode reads differently - and `duonode_editor.html`'s `lookup()` tries those in the same order.
 - `analysis/models/nodes/filters/phenotype_node.py:PhenotypeNode.get_phenotype_source` is the one place the node's

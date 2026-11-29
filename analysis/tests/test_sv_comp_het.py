@@ -211,7 +211,7 @@ class TestTrioSVCompHet(AbstractSVCompHetTest, TestCase):
 
 @override_settings(ANALYSIS_NODE_CACHE_Q=False)
 class TestQuadSVCompHet(AbstractSVCompHetTest, TestCase):
-    # Quad comp het requires the sibling to share each hit
+    # Quad comp het requires an affected sibling to share each hit
     MOTHER_SIDE = "EERE"  # proband HET, mother HET, father HOM_REF, sibling HET
     FATHER_SIDE = "EREE"  # proband HET, mother HOM_REF, father HET, sibling HET
 

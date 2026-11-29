@@ -5,9 +5,10 @@ from django.test import TestCase, override_settings
 
 from analysis.enums import QuadInheritance
 from analysis.models import Analysis, QuadNode
+from analysis.models.nodes.sources.quad_node import QuadCompHet
 from analysis.tests.inheritance_node_mixin import InheritanceNodeTestsMixin
 from annotation.fake_data import get_fake_annotation_version
-from patients.enums import ZygosityRequirement
+from patients.enums import Zygosity, ZygosityRequirement
 from snpdb.fake_data import DEFAULT_GENOTYPE_VALUES, create_fake_quad, make_cohort_genotype
 from snpdb.models import GenomeBuild
 from snpdb.models.models_cohort import CohortGenotypeCollection
@@ -64,8 +65,10 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         cls.quad_aff = create_fake_quad(user, cls.grch37, sibling_affected=True)
         cls.cgc_aff = CohortGenotypeCollection.objects.get(cohort=cls.quad_aff.cohort)
 
-        # Recessive (affected sibling): sibling must have HAS_VARIANT
+        # Recessive (affected sibling): sibling must be HOM_ALT like the proband
         cls.recessive_aff_v = cls._make_variant(cls.cgc_aff, 5000, "OEEO")
+        # ...so a sibling who is only a carrier rules the variant out
+        cls.recessive_sib_het_v = cls._make_variant(cls.cgc_aff, 5500, "OEEE")
         # Same pattern as unaffected-sibling recessive — sibling has HOM_REF, not HAS_VARIANT
         cls.recessive_sib_ref_v = cls._make_variant(cls.cgc_aff, 6000, "OEER")
         # Proband-only variant: proband=HET, others HOM_REF
@@ -75,7 +78,7 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         # Mother-only variant: mother=HET, everyone else HOM_REF
         cls.mother_only_v = cls._make_variant(cls.cgc_aff, 8200, "RERR")
         # Recessive w/ unknown sibling: proband=HOM_ALT, parents=HET, sibling=UNKNOWN.
-        # On the affected-sibling quad the sibling must HAS_VARIANT, so this only passes
+        # On the affected-sibling quad the sibling must be HOM_ALT, so this only passes
         # when sibling zygosity is not required.
         cls.recessive_sib_unknown_v = cls._make_variant(cls.cgc_aff, 8300, "OEEU")
 
@@ -137,15 +140,31 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
 
     # ── Sibling constraint (key distinction vs Trio) ──────────────────────────
 
-    def test_affected_sibling_recessive_matches_sibling_with_variant(self):
-        """Affected-sibling recessive requires sibling to also carry the variant."""
+    def test_affected_sibling_recessive_needs_sibling_homozygous(self):
+        """ An affected sibling has the proband's own genotype - a carrier or REF sibling rules it out """
         node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff)
-        self.assertIn(self.recessive_aff_v.pk, self._filter_variants(node))
+        ids = self._filter_variants(node)
+        self.assertIn(self.recessive_aff_v.pk, ids)
+        self.assertNotIn(self.recessive_sib_het_v.pk, ids)
+        self.assertNotIn(self.recessive_sib_ref_v.pk, ids)
 
-    def test_affected_sibling_recessive_excludes_sibling_without_variant(self):
-        """With sibling_affected=True, a variant where sibling=HOM_REF is excluded."""
-        node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff)
-        self.assertNotIn(self.recessive_sib_ref_v.pk, self._filter_variants(node))
+    def test_affected_sibling_denovo_needs_sibling_to_share_it(self):
+        """ Two affected children sharing a variant neither parent has (#2920) """
+        node = self._make_node(QuadInheritance.DENOVO, quad=self.quad_aff)
+        ids = self._filter_variants(node)
+        self.assertIn(self.mosaic_aff_sibling_het_v.pk, ids)  # ERRE
+        self.assertNotIn(self.proband_only_v.pk, ids)  # ERRR
+
+    def test_unaffected_sibling_denovo_excludes_sibling_carrying_it(self):
+        node = self._make_node(QuadInheritance.DENOVO, quad=self.quad)
+        self.assertNotIn(self.mosaic_sibling_het_v.pk, self._filter_variants(node))  # ERRE
+
+    def test_comp_het_only_filters_an_affected_sibling(self):
+        """ An unaffected sibling may carry either hit, so they aren't held to HET for each (#2920) """
+        for quad, sibling_zyg in [(self.quad, set()), (self.quad_aff, {Zygosity.HET})]:
+            handler = QuadCompHet(self._make_node(QuadInheritance.COMPOUND_HET, quad=quad))
+            self.assertEqual(handler._mum_but_not_dad()[3], sibling_zyg)
+            self.assertEqual(handler._dad_but_not_mum()[3], sibling_zyg)
 
     def test_unaffected_sibling_recessive_includes_sibling_as_carrier(self):
         """With sibling_affected=False, sibling can be a carrier (HOM_REF or HET)."""
@@ -332,7 +351,7 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         """ Both branches read the sibling's affected status, so the cell is split like the modes it ORs """
         entry = QuadNode.get_zygosity_table_data()[QuadInheritance.ALL_RECESSIVE]
         self.assertEqual(entry['sibling_unaffected'], "AR: HET, REF\nXLR: HET, REF")
-        self.assertEqual(entry['sibling_affected'], "AR: HET, HOM_ALT\nXLR: HOM_ALT")
+        self.assertEqual(entry['sibling_affected'], "AR: HOM_ALT\nXLR: HOM_ALT")
 
     def test_zygosity_table_mosaic_sibling_varies_with_affected_status(self):
         entry = QuadNode.get_zygosity_table_data()[QuadInheritance.MOSAIC_PARENT]

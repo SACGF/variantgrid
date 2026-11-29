@@ -36,11 +36,7 @@ class SimpleQuadInheritance(SimpleFamilyInheritance):
 
 class QuadRecessive(SimpleQuadInheritance):
     def _get_member_zygosities(self) -> tuple[set, set, set, set]:
-        # Unaffected sibling must NOT be HOM_ALT — they can be a carrier (HET) or ref
-        if self.node.quad.sibling_affected:
-            sibling_zyg = self.HAS_VARIANT
-        else:
-            sibling_zyg = {Zygosity.HET, Zygosity.MISSING, Zygosity.HOM_REF}
+        sibling_zyg = self.sibling_zygosities(self.node.quad.sibling_affected, {Zygosity.HOM_ALT})
         return {Zygosity.HET}, {Zygosity.HET}, {Zygosity.HOM_ALT}, sibling_zyg
 
 
@@ -53,7 +49,13 @@ class QuadMosaicParent(MosaicEitherParentInheritance):
 
 
 class QuadDenovo(DenovoInheritance, SimpleQuadInheritance):
-    """ Both parents AND sibling are NO_VARIANT — strongest de novo confirmation """
+    """ Neither parent carries it. An unaffected sibling doesn't either - the strongest de novo
+        confirmation - while an affected one shares it, as parental germline mosaicism passes the
+        same new variant to both children (#2920) """
+
+    def _get_member_zygosities(self) -> tuple[set, set, set, set]:
+        sibling_zyg = self.UNAFFECTED_AND_AFFECTED_ZYGOSITIES[int(self.node.quad.sibling_affected)]
+        return self.NO_VARIANT, self.NO_VARIANT, self.HAS_VARIANT, sibling_zyg
 
 
 class QuadXLinkedRecessive(XLinkedRecessiveInheritance, SimpleQuadInheritance):
@@ -61,10 +63,7 @@ class QuadXLinkedRecessive(XLinkedRecessiveInheritance, SimpleQuadInheritance):
 
     def _get_member_zygosities(self) -> tuple[set, set, set, set]:
         # Father not checked (set()); sibling filtered by affected status
-        if self.node.quad.sibling_affected:
-            sibling_zyg = {Zygosity.HOM_ALT}
-        else:
-            sibling_zyg = {Zygosity.HET, Zygosity.MISSING, Zygosity.HOM_REF}
+        sibling_zyg = self.sibling_zygosities(self.node.quad.sibling_affected, {Zygosity.HOM_ALT})
         return {Zygosity.HET}, set(), {Zygosity.HOM_ALT}, sibling_zyg
 
 
@@ -76,19 +75,26 @@ class QuadAllRecessive(AllRecessiveInheritance):
 class QuadCompHet(AbstractCompHetInheritance):
     """Compound Het for Quad. Same two-pass gene logic as the Trio's CompHet.
 
-    Genes are not excluded when the unaffected sibling also carries both hits (one from each parent),
-    although that is strong evidence against pathogenicity - it would need a third pass in the two-hit
-    gene query (SACGF/variantgrid_private#1263).
+    An affected sibling carries each hit. An unaffected one is not filtered per variant - they can
+    carry either hit - so genes are not excluded when they carry both (one from each parent),
+    although that is strong evidence against pathogenicity - it would need a third pass in the
+    two-hit gene query (SACGF/variantgrid_private#1263).
     """
 
+    def _sibling_zyg(self) -> set:
+        return {Zygosity.HET} if self.node.quad.sibling_affected else set()
+
     def _mum_but_not_dad(self):
-        return {Zygosity.HET}, self.NO_VARIANT, {Zygosity.HET}, {Zygosity.HET}
+        return {Zygosity.HET}, self.NO_VARIANT, {Zygosity.HET}, self._sibling_zyg()
 
     def _dad_but_not_mum(self):
-        return self.NO_VARIANT, {Zygosity.HET}, {Zygosity.HET}, {Zygosity.HET}
+        return self.NO_VARIANT, {Zygosity.HET}, {Zygosity.HET}, self._sibling_zyg()
 
     def get_method(self) -> str:
-        return "Proband: HET, >=2 hits in gene from (mum OR dad), sibling HET for each hit"
+        method = "Proband: HET, >=2 hits in gene from (mum OR dad)"
+        if self.node.quad.sibling_affected:
+            method += ", sibling HET for each hit"
+        return method
 
 
 class QuadAnyAffected(AnyAffectedInheritance):
