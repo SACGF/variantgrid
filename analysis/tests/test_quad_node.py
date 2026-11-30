@@ -424,6 +424,12 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
 
     # ── Zygosity table ────────────────────────────────────────────────────────
 
+    def test_zygosity_table_unfiltered_member_is_blank(self):
+        """ A member a mode asks nothing of is blank, which the editor draws as '--' in every mode """
+        table = QuadNode.get_zygosity_table_data()
+        for mode in (QuadInheritance.ANY_AFFECTED, QuadInheritance.SHARED_BY_ALL_AFFECTED):
+            self.assertEqual("", table[mode]["mother_unaffected"], mode)
+
     def test_zygosity_table_all_recessive_sibling_varies_with_affected_status(self):
         """ Both branches read the sibling's affected status, so the cell is split like the modes it ORs """
         entry = QuadNode.get_zygosity_table_data()[QuadInheritance.ALL_RECESSIVE]

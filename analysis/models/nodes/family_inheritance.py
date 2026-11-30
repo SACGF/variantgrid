@@ -406,14 +406,10 @@ class AllRecessiveInheritance(AbstractFamilyInheritance):
             combined |= self._get_zyg_q(cgc, self._xlinked_zyg()) & Q(locus__contig__name='X')
         return {cgc.cohortgenotype_alias: {str(combined): combined}}
 
-    def _branch_method(self, member_zygosities) -> str:
-        return " ".join(f"{self._member_label(member)}:{zyg or '-'}"
-                        for member, zyg in zip(self.family_shape.members, member_zygosities))
-
     def get_method(self) -> str:
-        method = f"AR ({self._branch_method(self._recessive_zyg())})"
+        method = f"AR ({self.get_zygosities_method(*self._recessive_zyg())})"
         if self._has_xlinked_branch():
-            method += f" OR XLR ({self._branch_method(self._xlinked_zyg())} chrX only)"
+            method += f" OR XLR ({self.get_zygosities_method(*self._xlinked_zyg())}; chrX only)"
         return method
 
     def get_other_filters_description(self) -> str:
@@ -554,7 +550,7 @@ def _zygosity_table_row(handler: AbstractFamilyInheritance) -> dict:
         return row
     elif isinstance(handler, AnyAffectedInheritance):
         has_variant = fmt(handler.HAS_VARIANT)
-        row = {member.role: has_variant if member.is_affected(handler.family) else '—' for member in members}
+        row = {member.role: has_variant if member.is_affected(handler.family) else '' for member in members}
     else:
         # CompHet - a member reads the same on both halves, or is left blank as it differs between them
         mum_but_not_dad = handler._mum_but_not_dad()
