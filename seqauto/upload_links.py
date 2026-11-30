@@ -134,13 +134,16 @@ def link_samples_and_vcfs_to_sequencing(backend_vcf, replace_existing=False, upl
                           "variant_caller": backend_vcf.variant_caller},
             )
         elif backend_vcf.single_sample_vcf:
-            # A re-analysis replaces the arm's earlier VCF from the same caller. A BAM can have a VCF per
-            # caller (eg DRAGEN TSO 500's small variants, gene-level CNV and fusions), and those stay
+            # A re-analysis or re-sent file replaces the arm's earlier VCF from the same caller. A BAM can have
+            # a VCF per caller (eg DRAGEN TSO 500's small variants, gene-level CNV and fusions), and those stay.
+            # Matched on the caller the row recorded: a re-sent file's BackendVCF has already been repointed
+            # to the new upload (create_backend_vcf_links), so the earlier VCF no longer reaches it (#2923).
+            # A joint-called VCF holding the sample is the run's, not the arm's, and stays too
             sequencing_sample = get_single_element(samples_by_sequencing_sample)
             existing = VCFFromSequencingRun.objects.filter(
                 vcf__sample__in=sequencing_sample.samplefromsequencingsample_set.values_list("sample"),
-                vcf__uploadedvcf__backendvcf__single_sample_vcf__variant_caller=backend_vcf.variant_caller,
-            )
+                variant_caller=backend_vcf.variant_caller,
+            ).exclude(vcf__uploadedvcf__backendvcf__joint_called_vcf__isnull=False)
             if existing.exists():
                 existing_vcfs = ", ".join([str(vfsr.vcf) for vfsr in existing])
                 logging.info("Removing existing VCFs linked against run: %s / sequencing_sample=%s",
