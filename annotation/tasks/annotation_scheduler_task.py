@@ -32,7 +32,10 @@ from annotation.pipelines import (
     get_runner,
     worker_queue_pipeline_types,
 )
-from annotation.signals.manual_signals import annotation_run_discarded_signal
+from annotation.signals.manual_signals import (
+    annotation_run_complete_signal,
+    annotation_run_discarded_signal,
+)
 from annotation.tasks.annotate_variants import annotate_variants, import_annotation_run
 from library.constants import HOUR_SECS, MINUTE_SECS
 from library.log_utils import log_traceback, report_message
@@ -230,6 +233,12 @@ def count_annotation_runs(annotation_run_ids, lease_token):
             if updated and count == 0:
                 logging.info("Finished empty AnnotationRun %s (%s) via count task", annotation_run_id,
                              annotation_run.pipeline_type)
+                annotation_run.refresh_from_db()
+                # Uploads waiting on this range are only re-checked from this signal (#2932)
+                annotation_run_complete_signal.send(sender=os.path.basename(__file__),
+                                                    variant_annotation_version=range_lock.version,
+                                                    pipeline_type=annotation_run.pipeline_type,
+                                                    annotation_run=annotation_run)
     finally:
         AnnotationRun.objects.filter(pk__in=annotation_run_ids, leased_by=lease_token).update(
             leased_by=None, lease_expires=None)

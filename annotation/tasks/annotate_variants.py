@@ -267,6 +267,13 @@ def annotate_variants(annotation_run_id):
                                                                   lease_heartbeat=lease_heartbeat)
         # DB upload now runs as a separate db_workers task (import_annotation_run), launched by the
         # dispatcher when this run reaches ANNOTATION_COMPLETED. #1649
+        # A run annotate() finished itself (an empty dump, or gene-level, which writes inline) never
+        # reaches the import lane, so it is complete here (#2932)
+        if annotation_run.status == AnnotationStatus.FINISHED:
+            annotation_run_complete_signal.send(sender=os.path.basename(__file__),
+                                                variant_annotation_version=annotation_run.variant_annotation_version,
+                                                pipeline_type=annotation_run.pipeline_type,
+                                                annotation_run=annotation_run)
     except Exception as e:
         tb = get_traceback()
         annotation_run.error_exception = tb
