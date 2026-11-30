@@ -2,6 +2,7 @@ import celery
 
 from analysis.auto_launch import (
     auto_launch_analysis_templates_for_sample,
+    auto_launch_group_analyses_for_failed_file,
     auto_launch_group_analyses_for_sample,
 )
 from analysis.enums import AnalysisTemplateRunTrigger
@@ -38,6 +39,12 @@ def auto_run_group_analyses_for_sample(sample_id: int):
     """ A sample linked to its extraction / patient after import - the link may be what a group was waiting on """
     sample = Sample.objects.get(pk=sample_id)
     auto_launch_group_analyses_for_sample(sample.vcf.user, sample, reload_existing=False)
+
+
+@celery.shared_task
+def auto_run_group_analyses_for_failed_file(path: str):
+    """ A failed import may be the file a group is blocked on """
+    auto_launch_group_analyses_for_failed_file(path)
 
 
 @celery.shared_task

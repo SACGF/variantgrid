@@ -59,6 +59,7 @@ from upload.enums import (
     VCFImportInfoSeverity,
     VCFPipelineStage,
 )
+from upload.signals.signals import upload_pipeline_failed_signal
 from upload.upload_data import UploadData
 from variantgrid.celery import app
 
@@ -286,6 +287,7 @@ class UploadPipeline(models.Model):
         name = f"import_{self.file_type}_failed"
         filename = self.file_upload.get_filename()
         create_event(user, name, error_message, filename=filename, severity=LogLevel.ERROR)
+        upload_pipeline_failed_signal.send(sender=UploadPipeline, upload_pipeline=self)
 
     def _set_related_data_import_status(self, import_status: ImportStatus):
         if vcf := self.vcf:
@@ -474,6 +476,7 @@ class UploadStep(models.Model):
         progress_status = f"Failure in import step id: {self.pk}, ({self.error_message})"
         qs.update(status=self.status, progress_status=progress_status)
         self.upload_pipeline.error_liftover()
+        upload_pipeline_failed_signal.send(sender=UploadPipeline, upload_pipeline=self.upload_pipeline)
 
     def get_uploaded_vcf(self) -> 'UploadedVCF':
         return self.file_upload.uploadedvcf
