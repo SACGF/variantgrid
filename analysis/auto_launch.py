@@ -11,14 +11,16 @@ what the run is for:
     are two extractions of one specimen, so a Specimen rule gives one analysis per case.
 
 A group launches once every file the pipeline registered for it on that run (the SingleSampleVCFs of its
-SequencingSamples) has imported. Any of those in error stops the launch, with an event saying why - an
-incomplete case analysis is worse than none. Group membership can arrive after the VCFs, so a sample linked
+SequencingSamples) has imported. Any of those in error stops the launch, with an event saying why (logged once,
+and also checked when the import fails, so a failure on the last file to arrive is reported) - an incomplete case
+analysis is worse than none. Group membership can arrive after the VCFs, so a sample linked
 to its extraction / patient after import retries (analysis.signals.signal_handlers.handle_sample_saved). Either
 way the run's trigger is ALL_LINKED_SEQUENCING_SAMPLES_IMPORTED. A VCF with no sequencing records has no
 expected set: its group launches (trigger VCF_IMPORT) on the first matching VCF, and later imports reload it.
 
 Entry points: auto_launch_analysis_templates_for_sample (sample level), auto_launch_group_analyses_for_sample
-(group level), get_auto_launch_analysis_template_matches (the matching, for the auto launch page).
+(group level), auto_launch_group_analyses_for_failed_file (a failure that blocks a group),
+get_auto_launch_analysis_template_matches (the matching, for the auto launch page).
 """
 import logging
 import re
@@ -37,8 +39,7 @@ from analysis.models.models_analysis import (
     GroupAnalysisTemplateRun,
 )
 from analysis.models.nodes.node_utils import reload_analysis_nodes
-from analysis.related_analyses import get_related_analysis_details_for_samples
-from eventlog.models import create_event
+from eventlog.models import Event, create_event
 from genes.models import ActiveSampleGeneList
 from library.django_utils.database_utils import advisory_lock
 from library.log_utils import LogLevel
@@ -53,6 +54,7 @@ from seqauto.models import (
 )
 from snpdb.enums import ImportStatus, ProcessingStatus
 from snpdb.models import Sample
+from upload.models.models import UploadPipeline
 
 GROUP_LEVEL_FIELDS = {
     SampleSourceLevel.EXTRACTION: "extraction",
@@ -71,6 +73,7 @@ CVO_GROUP_PATHS = {
     SampleSourceLevel.SPECIMEN: "specimen",
     SampleSourceLevel.PATIENT: "specimen__patient",
 }
+BLOCKED_LAUNCH_EVENT = "auto_launch_analysis_template"
 UPLOAD_FAILED_STATUSES = {ProcessingStatus.ERROR, ProcessingStatus.TERMINATED_EARLY, ProcessingStatus.TIMED_OUT}
 
 
@@ -145,14 +148,20 @@ def _get_matching_auto_launches(user, sample: Sample, group_level: bool) -> list
             if m.match and (m.auto_launch.launch_level != SampleSourceLevel.SAMPLE) == group_level]
 
 
+def _template_has_run_for_sample(analysis_template: AnalysisTemplate, sample: Sample) -> bool:
+    return AnalysisTemplateRun.objects.filter(template_version__template=analysis_template,
+                                              analysistemplaterunargument__variable__field="sample",
+                                              analysistemplaterunargument__object_pk=str(sample.pk)).exists()
+
+
 def auto_launch_analysis_templates_for_sample(user, sample, trigger: AnalysisTemplateRunTrigger,
                                               skip_already_analysed=False):
-    if skip_already_analysed:
-        if get_related_analysis_details_for_samples(user, [sample]):
-            return
-
+    """ skip_already_analysed - skip each template that has already run for this sample. Asked per template, as
+        a group analysis or another template's covering the sample says nothing about this one (#2924) """
     for auto_launch in _get_matching_auto_launches(user, sample, group_level=False):
         analysis_template = auto_launch.template
+        if skip_already_analysed and _template_has_run_for_sample(analysis_template, sample):
+            continue
         template_version = analysis_template.active
         if template_version is None:
             logging.warning("Skipping auto analysis '%s' for sample: %s. Template has no active version",
@@ -211,6 +220,9 @@ class GroupFiles:
             if vcf and vcf.import_status == ImportStatus.SUCCESS:
                 continue
             upload_pipeline = single_sample_vcf.upload_pipeline
+            if upload_pipeline is None:
+                # An import failing before its header is read never makes the BackendVCF
+                upload_pipeline = UploadPipeline.objects.filter(file_upload__path=single_sample_vcf.path).last()
             if (vcf and vcf.import_status == ImportStatus.ERROR) or \
                     (upload_pipeline and upload_pipeline.status in UPLOAD_FAILED_STATUSES):
                 group_files.errors.append(single_sample_vcf)
@@ -236,6 +248,16 @@ def auto_launch_group_analyses_for_sample(user: User, sample: Sample, reload_exi
                                              reload_existing)
 
 
+def auto_launch_group_analyses_for_failed_file(path: str):
+    """ A registered file failing can be what blocks its group - as the last of the group to arrive, nothing
+        else would check the group and say so. Re-checks the groups of the run's imported samples """
+    for single_sample_vcf in SingleSampleVCF.objects.filter(path=path):
+        samples_qs = Sample.objects.filter(vcf__vcffromsequencingrun__sequencing_run=single_sample_vcf.sequencing_run,
+                                           import_status=ImportStatus.SUCCESS).select_related("vcf__user")
+        for sample in samples_qs:
+            auto_launch_group_analyses_for_sample(sample.vcf.user, sample, reload_existing=False)
+
+
 def _launch_or_reload_group_analysis(user, sample: Sample, analysis_template: AnalysisTemplate,
                                      level: SampleSourceLevel, group, sequencing_run: Optional[SequencingRun],
                                      reload_existing: bool):
@@ -255,9 +277,10 @@ def _launch_or_reload_group_analysis(user, sample: Sample, analysis_template: An
             group_files = GroupFiles.check(get_group_expected_vcfs(level, group, sequencing_run))
             if group_files.errors:
                 failed = ", ".join(str(ssvcf) for ssvcf in group_files.errors)
-                create_event(user, "auto_launch_analysis_template",
-                             f"Not launching {description} (run {sequencing_run}): failed imports: {failed}",
-                             severity=LogLevel.WARNING)
+                details = f"Not launching {description} (run {sequencing_run}): failed imports: {failed}"
+                # Every later import in the group comes back through here
+                if not Event.objects.filter(user=user, name=BLOCKED_LAUNCH_EVENT, details=details).exists():
+                    create_event(user, BLOCKED_LAUNCH_EVENT, details, severity=LogLevel.WARNING)
                 return
             if group_files.waiting:
                 logging.info("Auto analysis %s waiting on %d file(s)", description, len(group_files.waiting))
@@ -269,7 +292,7 @@ def _launch_or_reload_group_analysis(user, sample: Sample, analysis_template: An
             return
         if template_version.requires_sample_gene_list:
             # A group has a gene list per sample, so there is no one to give it
-            create_event(user, "auto_launch_analysis_template",
+            create_event(user, BLOCKED_LAUNCH_EVENT,
                          f"Not launching {description}: the template needs a sample gene list, which a "
                          f"{group_field} level launch can't supply", severity=LogLevel.WARNING)
             return

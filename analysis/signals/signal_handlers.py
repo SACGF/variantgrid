@@ -10,6 +10,7 @@ from analysis.models.nodes.node_version import NodeTask
 from analysis.tasks.auto_analysis_tasks import (
     auto_run_analyses_for_sample,
     auto_run_analyses_for_vcf,
+    auto_run_group_analyses_for_failed_file,
     auto_run_group_analyses_for_sample,
     reload_auto_analyses_for_vcf,
 )
@@ -65,6 +66,14 @@ def handle_vcf_import_success(*args, **kwargs):
     ).apply_async()
 
 
+def handle_upload_pipeline_failed(sender, upload_pipeline, **kwargs):  # pylint: disable=unused-argument
+    """ The last file a group was waiting on failing would otherwise go unreported """
+    if not (path := upload_pipeline.file_upload.path):
+        return
+    if _has_group_auto_launches():
+        transaction.on_commit(auto_run_group_analyses_for_failed_file.si(path).apply_async)
+
+
 def handle_active_sample_gene_list_created(sender, instance, created, **kwargs):  # pylint: disable=unused-argument
     # At the moment, VCFs are sent up by API or found via sequencing scan can be imported BEFORE QCGeneLists
     # which become SampleGeneList/ActiveSampleGeneList
@@ -92,5 +101,9 @@ def handle_sample_saved(sender, instance, created, **kwargs):  # pylint: disable
         return
     if not instance.group_link_tracker.changed():
         return
-    if AutoLaunchAnalysisTemplate.objects.exclude(launch_level=SampleSourceLevel.SAMPLE).exists():
+    if _has_group_auto_launches():
         transaction.on_commit(auto_run_group_analyses_for_sample.si(instance.pk).apply_async)
+
+
+def _has_group_auto_launches() -> bool:
+    return AutoLaunchAnalysisTemplate.objects.exclude(launch_level=SampleSourceLevel.SAMPLE).exists()

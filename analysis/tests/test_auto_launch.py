@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from analysis.auto_launch import (
     AutoLaunchSubject,
+    auto_launch_analysis_templates_for_sample,
     auto_launch_group_analyses_for_sample,
     get_auto_launch_analysis_template_matches,
 )
@@ -18,11 +19,14 @@ from analysis.forms.forms import AutoLaunchAnalysisTemplateForm
 from analysis.models.models_analysis import (
     Analysis,
     AnalysisTemplate,
+    AnalysisTemplateRun,
     AnalysisVariable,
     AutoLaunchAnalysisTemplate,
     GroupAnalysisTemplateRun,
 )
 from analysis.models.nodes.sources.sample_node import SampleNode
+from analysis.signals.signal_handlers import handle_upload_pipeline_failed
+from analysis.tasks.auto_analysis_tasks import auto_run_group_analyses_for_failed_file
 from annotation.fake_data import get_fake_annotation_version
 from eventlog.models import Event
 from library.guardian_utils import assign_permission_to_user_and_groups
@@ -41,9 +45,10 @@ from seqauto.models import (
     VCFFromSequencingRun,
 )
 from seqauto.models.models_upload import BackendVCF
-from snpdb.enums import ImportStatus
+from snpdb.enums import ImportStatus, ProcessingStatus
 from snpdb.models import VCF, Cohort, CohortGenotypeCollection, CohortSample, GenomeBuild, Sample
-from upload.models import FileUpload, UploadedVCF
+from upload.models import FileUpload, UploadedVCF, UploadPipeline
+from upload.models.models import UploadUserError
 
 DNA_CALLERS = ("TSO_dragen_caller", "TSO_dragen_cnv_caller")
 RNA_CALLERS = ("TSO_fusion_caller",)
@@ -69,7 +74,8 @@ class AutoLaunchTestBase(TestCase):
         analysis.set_defaults_and_save(cls.user)
         field = SampleNode.SOURCE_LEVEL_FIELDS[level]
         node = SampleNode.objects.create(analysis=analysis, source_level=level)
-        AnalysisVariable.objects.create(node=node, field=field, class_name=f"patients.{field.capitalize()}")
+        app_label = "snpdb" if level == SampleSourceLevel.SAMPLE else "patients"
+        AnalysisVariable.objects.create(node=node, field=field, class_name=f"{app_label}.{field.capitalize()}")
         template = AnalysisTemplate.objects.create(name=name, user=cls.user, analysis=analysis)
         AnalysisTemplate.objects.get(pk=template.pk).new_version("%(template)s for %(input)s").activate()
         return template
@@ -116,7 +122,8 @@ class AutoLaunchTestBase(TestCase):
         if single_sample_vcf:
             file_upload = FileUpload.objects.create(path=name, name=name, user=self.user, import_source="S")
             uploaded_vcf = UploadedVCF.objects.create(file_upload=file_upload, vcf=vcf)
-            BackendVCF.objects.create(uploaded_vcf=uploaded_vcf, single_sample_vcf=single_sample_vcf)
+            BackendVCF.objects.update_or_create(single_sample_vcf=single_sample_vcf,
+                                                defaults={"uploaded_vcf": uploaded_vcf})
             VCFFromSequencingRun.objects.create(vcf=vcf, sequencing_run=single_sample_vcf.sequencing_run,
                                                 variant_caller=single_sample_vcf.variant_caller)
         auto_launch_group_analyses_for_sample(self.user, sample)
@@ -124,6 +131,9 @@ class AutoLaunchTestBase(TestCase):
 
     def _runs(self):
         return GroupAnalysisTemplateRun.objects.filter(specimen=self.specimen)
+
+    def _blocked_launch_events(self):
+        return Event.objects.filter(name="auto_launch_analysis_template", details__contains="failed imports")
 
 
 class AutoLaunchGroupTestCase(AutoLaunchTestBase):
@@ -144,13 +154,34 @@ class AutoLaunchGroupTestCase(AutoLaunchTestBase):
         self.assertEqual(len(node.get_sample_group().samples), 3)
 
     def test_failed_import_stops_the_launch(self):
+        """ Reported once, however many of the group's files import after the failure """
         _, arms = self._make_run("RUN1")
-        self._import(self.dna, arms[self.dna][0])
         self._import(self.dna, arms[self.dna][1], import_status=ImportStatus.ERROR)
         with self.assertLogs(level="WARNING"):  # create_event logs at its severity
+            self._import(self.dna, arms[self.dna][0])
             self._import(self.rna, arms[self.rna][0])
         self.assertFalse(self._runs().exists())
-        self.assertTrue(Event.objects.filter(name="auto_launch_analysis_template").exists())
+        self.assertEqual(self._blocked_launch_events().count(), 1)
+
+    def test_the_last_file_failing_is_reported(self):
+        """ It fails before its header is read, so it never gets a BackendVCF, VCF or sample """
+        _, arms = self._make_run("RUN1")
+        for single_sample_vcf in arms[self.dna]:
+            self._import(self.dna, single_sample_vcf)
+        rna_vcf = arms[self.rna][0]
+        file_upload = FileUpload.objects.create(path=rna_vcf.path, name="rna.vcf", user=self.user, import_source="S")
+        upload_pipeline = UploadPipeline.objects.create(file_upload=file_upload, status=ProcessingStatus.PROCESSING)
+
+        with patch("analysis.signals.signal_handlers.auto_run_group_analyses_for_failed_file") as task:
+            with self.captureOnCommitCallbacks(execute=True), self.assertLogs(level="WARNING"):
+                upload_pipeline.user_error(UploadUserError("REF mismatch"))
+            task.si.assert_called_once_with(rna_vcf.path)
+        self.assertFalse(self._blocked_launch_events().exists())
+
+        with self.assertLogs(level="WARNING"):
+            auto_run_group_analyses_for_failed_file(rna_vcf.path)
+        self.assertFalse(self._runs().exists())
+        self.assertIn(str(rna_vcf), self._blocked_launch_events().get().details)
 
     def test_each_sequencing_run_gets_its_own_analysis(self):
         for run_name in ("RUN1", "RUN2"):
@@ -179,6 +210,36 @@ class AutoLaunchGroupTestCase(AutoLaunchTestBase):
                 sample.extraction = self.dna
                 sample.save()
             task.si.assert_called_once_with(sample.pk)
+
+
+class AutoLaunchSampleAndGroupTestCase(AutoLaunchTestBase):
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.sample_template = cls._create_template("auto launch sample template", SampleSourceLevel.SAMPLE)
+        AutoLaunchAnalysisTemplate.objects.create(template=cls.sample_template, launch_level=SampleSourceLevel.SAMPLE)
+
+    def _sample_runs(self, sample):
+        return AnalysisTemplateRun.objects.filter(template_version__template=self.sample_template,
+                                                  analysistemplaterunargument__object_pk=str(sample.pk))
+
+    def _launch_for_sample(self, sample):
+        auto_launch_analysis_templates_for_sample(self.user, sample, AnalysisTemplateRunTrigger.VCF_IMPORT,
+                                                  skip_already_analysed=True)
+
+    def test_a_group_analysis_doesnt_stop_a_sample_launch(self):
+        """ A re-sent file's sample is already in the specimen's analysis, and still gets its own (#2924) """
+        _, arms = self._make_run("RUN1")
+        for extraction, single_sample_vcfs in arms.items():
+            for single_sample_vcf in single_sample_vcfs:
+                self._import(extraction, single_sample_vcf)
+        self.assertTrue(self._runs().exists())
+
+        resent = self._import(self.dna, arms[self.dna][0])
+        self._launch_for_sample(resent)
+        self._launch_for_sample(resent)
+        self.assertEqual(self._sample_runs(resent).count(), 1, "A template runs once for a sample")
 
 
 class AutoLaunchMatchingTestCase(AutoLaunchTestBase):
