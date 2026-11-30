@@ -2,16 +2,16 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
-
 from django.conf import settings
-
-from classification.models import ClassificationJsonParams
+from classification.enums import ShareLevel, SpecialEKeys
+from classification.models import ClassificationJsonParams, ClassificationGrouping, EvidenceKeyMap, EvidenceVisibility
 from classification.models.evidence_mixin import EvidenceMixin
 from classification.views.exports_grouping.classification_grouping_export_filter import (
     ClassificationGroupingExportFilter,
     ClassificationGroupingExportFormat,
     ClassificationGroupingExportFormatProperties,
 )
+from library.django_utils import get_url_from_view_path
 from library.utils import batch_iterator
 
 CITATION_PREFETCH_BATCH_SIZE = 100
@@ -36,6 +36,7 @@ class ClassificationGroupingExportFormatterJSON(ClassificationGroupingExportForm
                  classification_grouping_filter: ClassificationGroupingExportFilter,
                  json_format_details: JSONFormatDetails = JSONFormatDetails()):
         self.json_format_details = json_format_details
+        self.evidence_visibility = EvidenceVisibility(classification_grouping_filter.user)
         super().__init__(classification_grouping_filter)
 
     def header(self) -> list[str]:
@@ -77,11 +78,52 @@ class ClassificationGroupingExportFormatterJSON(ClassificationGroupingExportForm
             if self.json_params.populate_literature_with_citations:
                 EvidenceMixin.prefetch_citations(cg.latest_classification_modification.classification for cg in batch)
             for cg in batch:
-                json_data = cg.latest_classification_modification.as_json(
-                    self.json_params
-                )
-                json_data["grouping_id"] = cg.pk
-                yield json.dumps(json_data)
+                yield json.dumps(self._to_json(cg))
 
     def footer(self) -> list[str]:
         return [']}']
+
+    def _to_json(self, cg: ClassificationGrouping):
+        evidence_data = {}
+        latest_mod = cg.latest_classification_modification
+        classification = latest_mod.classification
+
+        evidence_data[SpecialEKeys.C_HGVS] = latest_mod.get(SpecialEKeys.C_HGVS)
+        evidence_data[SpecialEKeys.GENOME_BUILD] = latest_mod.get(SpecialEKeys.GENOME_BUILD)
+
+        visible_evidence = self.evidence_visibility.visible_evidence(
+            cg.latest_classification_modification.classification,
+            latest_mod.evidence
+        )
+        limited_fields = settings.CLASSIFICATION_DOWNLOADABLE_FIELDS != "*"
+        for e_key in EvidenceKeyMap.cached().vital():
+            value = visible_evidence.get(e_key.key, {}).get('value')
+            if value is not None or limited_fields:
+                evidence_data[e_key.key] = visible_evidence.get(e_key.key, {}).get('value')
+
+        # replace literature with citations found anywhere in the record
+        if settings.CLASSIFICATION_DOWNLOADABLE_JSON_LITERATURE_CITATIONS:
+            # override literature with literature references
+            if citations := classification.stored_citations():
+                evidence_data[
+                    SpecialEKeys.LITERATURE] = f"Citations scanned from this classification by {settings.SITE_NAME}\n" + "\n".join(
+                    f"{citation}" for citation in citations)
+            else:
+                evidence_data[SpecialEKeys.LITERATURE] = None
+
+        # replace condition with resolved condition
+        evidence_data[SpecialEKeys.CONDITION] = cg.conditions_obj.full_summary
+
+        # link to allele page
+        evidence_data[SpecialEKeys.SOURCE_URL] = \
+            get_url_from_view_path(cg.allele.get_absolute_url()) + \
+            f"?refer=csv&seen={self.classification_grouping_filter.date_str}"
+
+        # TODO add SOURCE_URL back to source system
+
+        return {
+            "lab_record_id": f"CG_{cg.pk}",
+            "lab_id": cg.lab.group_name,
+            "publish": cg.share_level_obj.value,
+            "upsert": evidence_data
+        }

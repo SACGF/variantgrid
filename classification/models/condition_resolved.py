@@ -121,6 +121,14 @@ class ConditionResolved:
         # [] rather than None: callers put this straight into JSON
         return [t.name for t in self.references if t.term is None]
 
+    @property
+    def full_summary(self):
+        parts: list[str] = []
+        for term in self.terms:
+            parts.append(f"{term.id} {term.name}".strip())
+        parts.extend(self.plain_text_terms)
+        return ", ".join(p.replace(",", ";") for p in parts)
+
     @staticmethod
     def from_uncounted_terms(
             terms: list[OntologyTerm] = None,
