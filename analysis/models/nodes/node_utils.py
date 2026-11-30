@@ -3,7 +3,7 @@ Node graph operations that span the whole analysis: get_toposorted_nodes (parent
 get_nodes_by_id, reload_analysis_nodes (bump versions and requeue, optionally only error nodes),
 get_hidden_error_node_statuses (hidden template branches that would only error, so are never loaded),
 update_analysis_tag_node_counts and update_node_warnings (a tag or a re-sent VCF does not bump versions, so
-these rewrite a version's counts and warnings in place), get_nodes_reading_sample_q (the nodes a sample reaches),
+these rewrite a version's counts and warnings in place), get_nodes_reading_samples_q (the nodes samples reach),
 cancel_node_tasks (stop running loads) and get_rendering_dict for the DAG canvas. The per-node
 lifecycle is analysis_node.py; scheduling is analysis/tasks/.
 """
@@ -33,10 +33,11 @@ from analysis.models.nodes.node_counts import (
 )
 from analysis.models.nodes.node_query_mixin import node_query_planner_settings
 from analysis.models.nodes.node_version import NodeTask, NodeVersion
+from analysis.models.nodes.sources.sample_node import SampleNode
 from library.django_utils.database_utils import signal_backends, wait_for_backends_to_stop
 from library.utils.collection_utils import toposort_groups
 from patients.enums import SampleSourceLevel
-from patients.sample_grouping import get_patient_for_source
+from patients.sample_grouping import get_source_ids_for_samples
 from snpdb.enums import TagFilter
 from variantgrid.celery import app
 
@@ -174,29 +175,15 @@ def update_analysis_tag_node_counts(analysis: Analysis, tag_labels=None):
             cursor.execute(sql, [json.dumps(tag_node_counts), now, node_version_id])
 
 
-def get_nodes_reading_sample_q(sample) -> Q:
-    """ AnalysisNodes that read a sample: a source SampleNode and the AncestorSampleMixin filter nodes
-        (Zygosity/GeneList/AlleleFrequency/MOI) through their `sample` FK, and through the object it
-        belongs to the group level SampleNodes and the filter nodes applying to its patient (#1855) """
-    q = (
-        Q(samplenode__sample=sample)
-        | Q(zygositynode__sample=sample)
-        | Q(genelistnode__sample=sample)
-        | Q(allelefrequencynode__sample=sample)
-        | Q(moinode__sample=sample)
-    )
-    if sample.extraction_id:
-        specimen = sample.extraction.specimen
-        q |= Q(samplenode__extraction=sample.extraction_id) | Q(samplenode__specimen=specimen)
-        # A patient level node reaches samples via the extraction's patient as well as Sample.patient
-        q |= Q(samplenode__patient=specimen.patient_id)
-    if patient := get_patient_for_source(SampleSourceLevel.SAMPLE, sample):
-        q |= Q(samplenode__patient=patient) | (
-            Q(zygositynode__patient=patient)
-            | Q(genelistnode__patient=patient)
-            | Q(allelefrequencynode__patient=patient)
-            | Q(moinode__patient=patient)
-        )
+def get_nodes_reading_samples_q(sample_ids) -> Q:
+    """ AnalysisNodes that read any of the samples: SampleNodes at every level (a group level one through the
+        extraction / specimen / patient the sample belongs to, #1855), and the AncestorSampleMixin filter nodes
+        (Zygosity/GeneList/AlleleFrequency/MOI) through their sample or patient """
+    source_ids = get_source_ids_for_samples(sample_ids)
+    q = SampleNode.get_reading_sources_q(source_ids, prefix="samplenode__")
+    for filter_node in ("zygositynode", "genelistnode", "allelefrequencynode", "moinode"):
+        q |= Q(**{f"{filter_node}__sample__in": source_ids[SampleSourceLevel.SAMPLE]})
+        q |= Q(**{f"{filter_node}__patient__in": source_ids[SampleSourceLevel.PATIENT]})
     return q
 
 

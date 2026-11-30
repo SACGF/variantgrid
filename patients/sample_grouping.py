@@ -100,6 +100,14 @@ def get_source_level_q(level: str, source) -> Q:
     return reduce(operator.or_, [Q(**{path: source.pk}) for path in paths])
 
 
+def get_source_ids_for_samples(sample_ids: Collection[int]) -> dict[str, set[int]]:
+    """ The inverse of get_source_level_q: {level: pks of the objects at that level reaching any of the samples} """
+    all_paths = {path for source_level in SOURCE_LEVELS.values() for path in source_level.sample_paths}
+    rows = list(Sample.objects.filter(pk__in=sample_ids).values(*all_paths))
+    return {level: {row[path] for row in rows for path in source_level.sample_paths} - {None}
+            for level, source_level in SOURCE_LEVELS.items()}
+
+
 def get_exclusion_reason(sample: Sample, genome_build: Optional[GenomeBuild],
                          keep_replaced: bool = False) -> Optional[str]:
     """ genome_build restricts to an analysis's build - an analysis has exactly one, so a sample from

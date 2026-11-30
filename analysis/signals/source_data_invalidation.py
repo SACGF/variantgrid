@@ -19,7 +19,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from analysis.models.nodes.analysis_node import AnalysisNode
-from analysis.models.nodes.node_utils import get_nodes_reading_sample_q
+from analysis.models.nodes.node_utils import get_nodes_reading_samples_q
 from analysis.tasks.analysis_update_tasks import create_and_launch_analysis_tasks
 
 
@@ -53,7 +53,7 @@ def _schedule_analysis_updates(analysis_ids):
 
 
 def handle_sample_pre_delete(sender, instance, **kwargs):
-    _schedule_analysis_updates(_bump_nodes(get_nodes_reading_sample_q(instance)))
+    _schedule_analysis_updates(_bump_nodes(get_nodes_reading_samples_q([instance.pk])))
 
 
 def handle_cohort_pre_delete(sender, instance, **kwargs):

@@ -122,6 +122,14 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         """ A deployment with no patient data can trim the levels it offers """
         return [level for level in cls.SOURCE_LEVEL_FIELDS if level in settings.ANALYSIS_SAMPLE_NODE_LEVELS]
 
+    @classmethod
+    def get_reading_sources_q(cls, source_ids: dict[str, set[int]], prefix: str = "") -> Q:
+        """ SampleNodes on one of the objects in source_ids (patients.sample_grouping.get_source_ids_for_samples)
+            at its own level - a group level node leaves sample null and resolves its samples when it loads.
+            prefix is the path to the SampleNode, eg "samplenode__" from AnalysisNode """
+        return reduce(operator.or_, [Q(**{f"{prefix}source_level": level, f"{prefix}{field}__in": source_ids[level]})
+                                     for level, field in cls.SOURCE_LEVEL_FIELDS.items()])
+
     # ── What samples this node reads ──────────────────────────────────────────
 
     @property

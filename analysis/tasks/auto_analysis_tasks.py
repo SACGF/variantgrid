@@ -10,7 +10,7 @@ from analysis.enums import AnalysisTemplateRunTrigger
 from analysis.models.models_analysis import CohortAnalysisTemplateRun, SampleAnalysisTemplateRun
 from analysis.models.nodes.analysis_node import AnalysisNode
 from analysis.models.nodes.node_utils import (
-    get_nodes_reading_sample_q,
+    get_nodes_reading_samples_q,
     reload_analysis_nodes,
     update_node_warnings,
 )
@@ -73,10 +73,7 @@ def reload_auto_analyses_for_vcf(vcf_id: int):
 def update_node_warnings_for_replaced_vcfs(vcf_id: int):
     """ The VCFs this one replaced (#2929): an analysis left reading one isn't reloaded, so its nodes' cards
         would only show the replacement warning once they next load """
-    q = Q()
-    for replaced_vcf in VCF.objects.filter(replaced_by=vcf_id):
-        q |= Q(cohortnode__cohort__vcf=replaced_vcf)
-        for sample in replaced_vcf.sample_set.select_related("extraction__specimen"):
-            q |= get_nodes_reading_sample_q(sample)
-    if q:
+    replaced_vcfs = VCF.objects.filter(replaced_by=vcf_id)
+    if sample_ids := list(Sample.objects.filter(vcf__in=replaced_vcfs).values_list("pk", flat=True)):
+        q = Q(cohortnode__cohort__vcf__in=replaced_vcfs) | get_nodes_reading_samples_q(sample_ids)
         update_node_warnings(AnalysisNode.objects.filter(q).distinct())
