@@ -139,7 +139,7 @@ class TestVCFProcessors(TestCase):
         genome_build = GenomeBuild.grch38()
         _write_placeholder_fasta_grch38(genome_build)
         source_filename = os.path.join(self.TEST_DATA_DIR, "dragen_ploidy", "trisomy21.ploidy.vcf")
-        vcf_filename = os.path.join(tempfile.mkdtemp(), "trisomy21.cleaned.vcf")
+        vcf_filename = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "trisomy21.cleaned.vcf")
         with open(vcf_filename, "w", encoding="utf-8") as f, redirect_stdout(f):
             call_command("vcf_clean_and_filter", vcf=source_filename, genome_build=genome_build.name)
 

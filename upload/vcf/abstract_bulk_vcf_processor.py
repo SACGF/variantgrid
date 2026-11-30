@@ -15,7 +15,7 @@ from library.django_utils.django_file_utils import get_import_processing_filenam
 from library.log_utils import report_message
 from snpdb.models import Variant, VariantCoordinate
 from snpdb.variant_pk_lookup import VariantPKLookup
-from snpdb.vcf_utils import vcf_get_import_ref_alt_svlen_and_modification
+from snpdb.vcf_utils import vcf_get_ref_alt_svlen_and_modification
 from snpdb.whole_chromosome_variants import WHOLE_CHROMOSOME_ALT_FOR_SV_ALT
 from upload.enums import ModifiedImportedVariantOperation, UploadStepTaskType, VCFPipelineStage
 from upload.models import ModifiedImportedVariant, SimpleVCFImportInfo, UploadStep
@@ -88,7 +88,7 @@ class AbstractBulkVCFProcessor(abc.ABC):
         """ Ensures SVLEN fits symbolic alt, some callers eg Manta (non-Dragen) write positive SVLEN for dels
             We don't do this in vcf_clean_and_filter as we don't pull apart the INFO there
         """
-        ref, alt, svlen, modification = vcf_get_import_ref_alt_svlen_and_modification(
+        ref, alt, svlen, modification = vcf_get_ref_alt_svlen_and_modification(
             self.genome_build, variant, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
         if modification:
             self.svlen_modifications[modification] += 1
@@ -134,7 +134,7 @@ class AbstractBulkVCFProcessor(abc.ABC):
     def add_modified_imported_variant(self, variant: cyvcf2.Variant, variant_hash, miv_hash_list=None, miv_list=None):
         # Reads the bcftools OLD_VARIANT tag
         if bcftools_old_variant := variant.INFO.get(ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG):
-            ref, alt, svlen, _modification = vcf_get_import_ref_alt_svlen_and_modification(
+            ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(
                 self.genome_build, variant, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             # svlen = variant.INFO.get("SVLEN")
 

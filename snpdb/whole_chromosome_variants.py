@@ -40,7 +40,7 @@ single chrX is euploid - and "tested and normal for chr21" is worth keeping. A r
 slack (is_whole_chromosome_span) is stored as <CNV:CHROM>, the spec's CNV being a "region of uniform copy
 number (may be deletion, duplication or copy number neutral)": vcf_clean_and_filter keeps it where it skips
 any other reference span, and every import step reads it as <CNV:CHROM>
-(snpdb/vcf_utils.py:vcf_get_import_ref_alt_svlen_and_modification). Its
+(snpdb/vcf_utils.py:vcf_get_ref_alt_svlen_and_modification). Its
 genotype is HOM_REF, as for any ALT '.' record in a VCF without GT
 (upload/vcf/bulk_genotype_vcf_processor.py), so SampleNode shows it only with ref ticked
 (analysis/models/nodes/sources/sample_node.py:SampleNode._get_zygosities) and it is not a call in the sample's stats.

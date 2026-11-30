@@ -1,8 +1,7 @@
 """
 VCF reading and writing helpers shared by import and export: iterate cyvcf2 records as
 VariantCoordinates, detect the caller and version from the header, VCFSortChecker (streaming
-sort check), vcf_get_ref_alt_svlen_and_modification (undo bcftools norm's old-record tag) and
-vcf_get_import_ref_alt_svlen_and_modification (the variant an import stores a record as), contig
+sort check), vcf_get_ref_alt_svlen_and_modification (the variant an import stores a record as), contig
 header lines per build, write_cleaned_vcf_header and a last-resort INFO column parser.
 """
 import logging
@@ -178,12 +177,17 @@ class VCFSortChecker:
         self._position = position
 
 
-def vcf_get_ref_alt_svlen_and_modification(variant: cyvcf2.Variant, old_variant_info: str) -> tuple[str, str, Optional[int], Optional[str]]:
-    """ old_variant_info: name of INFO created via bcftools norm --old-rec-tag=INFO_NAME
+def vcf_get_ref_alt_svlen_and_modification(genome_build: GenomeBuild, variant: cyvcf2.Variant,
+                                           old_variant_info: str) -> tuple[str, str, Optional[int], Optional[str]]:
+    """ The variant a VCF record is stored as. Every import step reads records through this, so the step that
+        creates unknown variants creates the ones the genotype step looks up
+
+        old_variant_info: name of INFO created via bcftools norm --old-rec-tag=INFO_NAME
 
         Looks like 'NC_000022.11|1544211|N|<DUP>,<DEL>|2' - we use the final index (1/2)
 
-
+        A euploid chromosome's reference span (ALT '.', END over the whole chromosome, no SVTYPE) is <CNV:CHROM> -
+        @see snpdb.whole_chromosome_variants
     """
     ref = variant.REF.strip().upper()
     if variant.ALT:
@@ -234,22 +238,12 @@ def vcf_get_ref_alt_svlen_and_modification(variant: cyvcf2.Variant, old_variant_
                 modification = f"SVLEN - inverted positive value for {alt=}"
     else:
         svlen = None
-    return ref, alt, svlen, modification
-
-
-def vcf_get_import_ref_alt_svlen_and_modification(genome_build: GenomeBuild, variant: cyvcf2.Variant,
-                                                   old_variant_info: str) -> tuple[str, str, Optional[int], Optional[str]]:
-    """ The variant a VCF import stores a record as: vcf_get_ref_alt_svlen_and_modification, with a euploid
-        chromosome's reference span (ALT '.', END over the whole chromosome, no SVTYPE) as <CNV:CHROM> -
-        @see snpdb.whole_chromosome_variants. Every import step reads records through this, so the step that
-        creates unknown variants creates the ones the genotype step looks up """
-    ref, alt, svlen, modification = vcf_get_ref_alt_svlen_and_modification(variant, old_variant_info=old_variant_info)
-    if alt == Variant.REFERENCE_ALT and (end := variant.INFO.get("END")) is not None \
-            and variant.INFO.get("SVTYPE") is None:
-        contig = genome_build.chrom_contig_mappings[variant.CHROM]
-        span = Cytoband.get_whole_chromosome_span(genome_build, contig)
-        if reference_alt := whole_chromosome_reference_alt(variant.POS, int(end), span):
-            alt, svlen = reference_alt, int(end) - variant.POS
+        is_reference_span = alt == Variant.REFERENCE_ALT and variant.INFO.get("SVTYPE") is None
+        if is_reference_span and (end := variant.INFO.get("END")) is not None:
+            contig = genome_build.chrom_contig_mappings[variant.CHROM]
+            span = Cytoband.get_whole_chromosome_span(genome_build, contig)
+            if reference_alt := whole_chromosome_reference_alt(variant.POS, int(end), span):
+                alt, svlen = reference_alt, int(end) - variant.POS
     return ref, alt, svlen, modification
 
 
