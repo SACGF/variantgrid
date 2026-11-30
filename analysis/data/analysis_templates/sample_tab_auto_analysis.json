@@ -90,7 +90,7 @@
         "min_dp": 0,
         "min_gq": 0,
         "max_pl": null,
-        "zygosity_ref": true,
+        "zygosity_ref": false,
         "zygosity_het": true,
         "zygosity_hom": true,
         "zygosity_unk": true,
