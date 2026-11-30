@@ -14,6 +14,7 @@ from annotation.annotation_version_querysets import (
     is_vep_too_long,
 )
 from annotation.enums import VariantAnnotationPipelineType
+from annotation.enums.annotation_enums import VEP_TOO_LONG_REASONS
 from annotation.models import AnnotationRun, VEPSkippedReason
 from annotation.vcf_files.bulk_vep_vcf_annotation_inserter import BulkVEPVCFAnnotationInserter
 from annotation.vep_annotation import vep_check_annotated_file_version_match
@@ -178,7 +179,7 @@ def handle_vep_skipped(annotation_run: AnnotationRun, bulk_inserter):
         # This pulls down any un-annotated variants (which after running VEP + inserting means were skipped)
         for v in _get_unannotated_variants_qs(annotation_run):
             if _is_vep_too_long(annotation_run, v, sv_max_size):
-                reason = VEPSkippedReason.TOO_LONG  # Never dumped, so VEP can't have said anything about it
+                reason = _too_long_reason(v)  # Never dumped, so VEP can't have said anything about it
             elif v.locus.contig.name in skipped_contigs:
                 reason = VEPSkippedReason.UNKNOWN_CONTIG
             elif v.pk in incomplete_variant_ids:
@@ -189,7 +190,7 @@ def handle_vep_skipped(annotation_run: AnnotationRun, bulk_inserter):
     else:
         # vep_skipped_count only counts what was dumped, which leaves out the too-long SVs (#2104)
         for v in _get_vep_too_long_variants(annotation_run, sv_max_size):
-            _add_vep_skipped_variant(annotation_run, bulk_inserter, v, VEPSkippedReason.TOO_LONG)
+            _add_vep_skipped_variant(annotation_run, bulk_inserter, v, _too_long_reason(v))
     _insert_vep_skipped_variants(bulk_inserter)
 
 
@@ -202,7 +203,7 @@ def insert_vep_too_long_skipped(annotation_run: AnnotationRun, sv_max_size: Opti
     if variants:
         bulk_inserter = BulkVEPVCFAnnotationInserter(annotation_run, validate_columns=False, vep_skipped_only=True)
         for v in variants:
-            _add_vep_skipped_variant(annotation_run, bulk_inserter, v, VEPSkippedReason.TOO_LONG)
+            _add_vep_skipped_variant(annotation_run, bulk_inserter, v, _too_long_reason(v))
         _insert_vep_skipped_variants(bulk_inserter)
         if settings.IMPORT_PROCESSING_DELETE_TEMP_FILES_ON_SUCCESS:
             bulk_inserter.remove_processing_files()
@@ -231,11 +232,17 @@ def _get_vep_too_long_variants(annotation_run: AnnotationRun, sv_max_size: Optio
     return list(filter_vep_sv_max_size(_get_unannotated_variants_qs(annotation_run), sv_max_size, too_long=True))
 
 
+def _too_long_reason(v: Variant) -> VEPSkippedReason:
+    if v.is_whole_chromosome:
+        return VEPSkippedReason.ALWAYS_TOO_LONG
+    return VEPSkippedReason.TOO_LONG
+
+
 def _add_vep_skipped_variant(annotation_run: AnnotationRun, bulk_inserter, v: Variant, reason: VEPSkippedReason):
     va = {"version_id": annotation_run.annotation_range_lock.version_id, "variant_id": v.pk,
           "annotation_run_id": annotation_run.pk, "vep_skipped_reason": reason,
           "predictions_num_pathogenic": 0, "predictions_num_benign": 0}
-    if reason == VEPSkippedReason.TOO_LONG:
+    if reason in VEP_TOO_LONG_REASONS:
         # VEP never saw it, so resolve gene overlaps locally (#1271)
         variant_coordinate = VariantCoordinate(chrom=v.locus.contig.name,
                                                position=v.locus.position,

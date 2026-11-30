@@ -9,6 +9,7 @@ from django.utils.html import format_html
 from django.utils.timesince import timesince
 
 from annotation.enums import NMDEscapeStatus
+from annotation.enums.annotation_enums import VEP_TOO_LONG_REASONS
 from annotation.models import AnnotationStatus, VEPSkippedReason
 from annotation.models.models import VariantAnnotation, VariantTranscriptAnnotation
 from annotation.models.models_annotation_run import AnnotationRun
@@ -103,7 +104,7 @@ class VariantTranscriptSelections:
             self.variant_annotation = variant.variantannotation_set.get(version=vav)
             if self.variant_annotation.gene_id is None:
                 self.gene_overlaps = self._get_gene_overlaps(variant, vav)
-            if self.variant_annotation.vep_skipped_reason == VEPSkippedReason.TOO_LONG:
+            if self.variant_annotation.vep_skipped_reason in VEP_TOO_LONG_REASONS:
                 # Deliberate - gene overlaps were still resolved locally (#1271)
                 if variant.is_whole_chromosome:
                     warning = self._whole_chromosome_warning(len(self.gene_overlaps))
@@ -189,7 +190,7 @@ class VariantTranscriptSelections:
         if va is None or va.transcript_id:
             return None
         many_unavailable = "Many annotations will not be available."
-        if va.vep_skipped_reason == VEPSkippedReason.TOO_LONG:
+        if va.vep_skipped_reason in VEP_TOO_LONG_REASONS:
             return (f"Not annotated by VEP, so has no transcript. {self._gene_overlaps_summary(len(self.gene_overlaps))}. "
                     f"{many_unavailable}")
         if va.vep_skipped_reason:

@@ -12,6 +12,7 @@ from django.db.models import BooleanField, ExpressionWrapper, F, Q, Value
 
 from annotation.annotation_version_querysets import get_variant_queryset_for_annotation_version
 from annotation.enums import ClinVarOncogenicity, Pathogenicity, PathogenicityImpact
+from annotation.enums.annotation_enums import VEPSkippedReason
 from annotation.models import (
     AnnotationVersion,
     CohortGenotypeClinVarAnnotationStats,
@@ -826,7 +827,9 @@ _HGVS_TOKEN_BITS_SQL = " | ".join(f"CASE WHEN strpos(v.hgvs_g, '{token}') > 0 TH
 _NOT_GENE_LEVEL_SQL = f"v.contig_role <> '{SequenceRole.VG_GENE_LEVEL_FAKE_CONTIG}'"
 _HAS_LENGTH_SQL = f"{_NOT_GENE_LEVEL_SQL} AND NOT ({_BOOLEAN_FLAGS_SQL['is_snp']})"
 # Columns 5-7 of the cohort stats temp table, over the with_vcf_stats columns of get_cohort_rows_queryset
-VCF_STATS_SQL = (f"{_NOT_GENE_LEVEL_SQL} AND coalesce(v.vep_skipped_reason, '') <> '' AS vep_skipped, "
+# A variant VEP is never given (VEPSkippedReason.ALWAYS_TOO_LONG) isn't one it was unable to annotate
+VCF_STATS_SQL = (f"{_NOT_GENE_LEVEL_SQL} AND coalesce(v.vep_skipped_reason, '') "
+                 f"NOT IN ('', '{VEPSkippedReason.ALWAYS_TOO_LONG}') AS vep_skipped, "
                  f"CASE WHEN {_HAS_LENGTH_SQL} THEN ({_HGVS_TOKEN_BITS_SQL}) END AS hgvs_tokens, "
                  f"CASE WHEN {_HAS_LENGTH_SQL} THEN coalesce(nullif(abs(v.svlen_value), 0), "
                  "greatest(length(v.ref_seq), length(v.alt_seq))) END AS length")
