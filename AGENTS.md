@@ -214,6 +214,9 @@ to a subagent carries the problem, not an issue's proposed fix.
 ### Testing
 Write as many tests as you like while developing; when the code is finished, keep only the ones that earn their keep
 (`claude/guides/testing.md#which-tests-to-keep`, which also has the base classes and the fixture index).
+A test checks what the code is supposed to do, not what it currently outputs: no asserting on a string copied from
+its output, the text of a generated query, or which helper got called - ask what bug the assertion would catch. That
+holds for a test you are reviewing or suggesting as much as one you are writing.
 
 ### Reuse before build
 The codebase already has a helper for most things: permissions (`library/guardian_utils.py`), collections and
