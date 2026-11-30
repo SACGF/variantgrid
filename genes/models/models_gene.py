@@ -48,6 +48,7 @@ from library.django_utils.django_object_managers import ObjectManagerCachingRequ
 from library.preview_request import PreviewData, PreviewModelMixin
 from library.utils.collection_utils import batch_iterator
 from library.utils.text_utils import clean_string
+from snpdb.enums.snpdb_enums import SequenceRole
 from snpdb.models import GenomicCoordinates, Wiki
 from snpdb.models.models_genome import Contig, GenomeBuild
 
@@ -1324,13 +1325,22 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         return self.CANONICAL_SCORES.get(self.canonical_tag, 0)
 
     def get_contigs(self) -> set[Contig]:
-        contigs = {self.genome_build_data["contig"]}
-        if other_contigs := self.genome_build_data.get("other_chroms"):
+        """ Every contig the transcript aligns to: its primary contig, the chrY copy of a PAR transcript, alt loci
+            and patches. cdot data before 0.2.37 has no 'alt_alignments', only the contigs in 'other_chroms' """
+        build_data = self.genome_build_data
+        contigs = {build_data["contig"]}
+        if alt_alignments := build_data.get("alt_alignments"):
+            contigs.update(alt_alignments)
+        elif other_contigs := build_data.get("other_chroms"):
             contigs.update(other_contigs)
         return {self.genome_build.chrom_contig_mappings[c] for c in contigs}
 
+    def get_chromosome_contigs(self) -> set[Contig]:
+        """ get_contigs() without alt loci and patches, which most genes with an alternate haplotype are also on """
+        return {c for c in self.get_contigs() if c.role == SequenceRole.ASSEMBLED_MOLECULE}
+
     def get_chromosomes(self) -> set[str]:
-        return {c.name for c in self.get_contigs()}
+        return {c.name for c in self.get_chromosome_contigs()}
 
     def _validate_cdna_match(self) -> list[str]:
         cdna_match_errors = []

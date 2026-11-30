@@ -292,8 +292,9 @@ botocore==1.43.89 \
     # via
     #   boto3
     #   s3transfer
-cdot==0.2.37 \
-    --hash=sha256:8200e2ba950b83dc747daefdc7fa0fbf0541ef2d6bba518b45e5ef7e96e21e26
+cdot==0.2.38 \
+    --hash=sha256:62fd5568a52b900505ebba4d2813cfeb027c19aab3a88b9efbff74c74584ad0a \
+    --hash=sha256:9d76733e96e02e1265ed55fdc2b832e40e454e27ab3a8a41e1c4ef32d26e0cc4
     # via -r requirements.in
 celery==5.6.3 \
     --hash=sha256:0808f42f80909c4d5833202360ffafb2a4f83f4d8e23e1285d926610e9a7afa6 \

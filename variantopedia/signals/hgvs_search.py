@@ -177,7 +177,7 @@ def _label_reference_contigs(reference: str, genome_build: GenomeBuild) -> list[
             return [contig]
     contigs = set()
     for tv in TranscriptVersion.objects.filter(genome_build=genome_build, gene_version__gene_symbol_id=reference):
-        contigs.update(tv.get_contigs())
+        contigs.update(tv.get_chromosome_contigs())
     return sorted(contigs, key=lambda c: c.pk)
 
 
