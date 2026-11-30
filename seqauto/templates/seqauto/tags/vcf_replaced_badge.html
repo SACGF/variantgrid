@@ -1,0 +1,2 @@
+{# The run page's mark on a VCF a re-send replaced (#2929): it keeps its sample sheet row, so every tab that lists it says so #}
+{% if vcf.replaced_by_id %}<span class="badge badge-warning" title="Re-sent on {{ vcf.replaced_date|date:'Y-m-d' }} - existing analyses and classifications still read it">replaced</span>{% endif %}

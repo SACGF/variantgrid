@@ -235,7 +235,8 @@
                 <td>{{ ss.enrichment_kit|default_if_none:"-" }}</td>
                 <td>
                     {% for sfss in ss.samplefromsequencingsample_set.all %}
-                        <div><a href="{% url 'view_sample' sfss.sample.pk %}">{{ sfss.sample }}</a></div>
+                        <div><a href="{% url 'view_sample' sfss.sample.pk %}">{{ sfss.sample }}</a>
+                            {% include "seqauto/tags/vcf_replaced_badge.html" with vcf=sfss.sample.vcf %}</div>
                     {% empty %}
                         -
                     {% endfor %}

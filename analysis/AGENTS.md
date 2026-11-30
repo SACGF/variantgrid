@@ -319,7 +319,13 @@ Gotchas:
   (`analysis/models/models_analysis.py:AnalysisTemplateRun.populate_arguments`); a source node's editor gets the variable
   widget only when `analysis.template_type == TEMPLATE` (`analysis/views/nodes/node_view.py:NodeView.get_form`).
 - Auto-launch is `analysis/auto_launch.py`. A group-level rule's analysis is keyed per sequencing run, but its SampleNode
-  reads every sample the group has, so a specimen re-sequenced on a second run shows both runs' calls in both analyses.
+  reads every sample the group has when it loads, so a specimen re-sequenced on a second run shows both runs' calls in the
+  second run's analysis, and in the first run's once that is reloaded.
+- A group level SampleNode keeps the samples it loaded with in `NodeVersion.load_data["source_samples"]`
+  (`analysis/models/nodes/sources/sample_node.py:SampleNode._get_loaded_sample_ids`): a sample linked or a VCF re-sent
+  later is only a warning until the node's version is bumped, so an analysis someone is working from doesn't change
+  under them (#2929). Something that changes a node's warnings without bumping it rewrites the card's copy with
+  `analysis/models/nodes/node_utils.py:update_node_warnings`.
 - Cache keys are pks (`analysis/models/nodes/node_query_mixin.py` keys node Q dicts on `node_version.pk`), so cached
   entries survive a deploy. One whose pickled class was since renamed, moved or removed is a miss
   (`library/django_utils/redis_cache.py:UnpickleTolerantRedisCache`); a change that leaves old entries unpickling but

@@ -19,9 +19,8 @@ from django.db import transaction
 from django.db.models import Q
 
 from analysis.models.nodes.analysis_node import AnalysisNode
+from analysis.models.nodes.node_utils import get_nodes_reading_samples_q
 from analysis.tasks.analysis_update_tasks import create_and_launch_analysis_tasks
-from patients.enums import SampleSourceLevel
-from patients.sample_grouping import get_patient_for_source
 
 
 def _bump_nodes(q):
@@ -54,32 +53,7 @@ def _schedule_analysis_updates(analysis_ids):
 
 
 def handle_sample_pre_delete(sender, instance, **kwargs):
-    # Source SampleNode + AncestorSampleMixin filter nodes (Zygosity/GeneList/AlleleFrequency/MOI)
-    # all carry a `sample` FK. Walk them via the multi-table inheritance reverse relations
-    # on AnalysisNode in a single query.
-    # A group level SampleNode, and a filter node applying to a patient, resolve their samples at
-    # query time, so deleting one changes their result without touching any of their FKs - they have
-    # to be bumped via the object the sample belonged to (#1855).
-    q = (
-        Q(samplenode__sample=instance)
-        | Q(zygositynode__sample=instance)
-        | Q(genelistnode__sample=instance)
-        | Q(allelefrequencynode__sample=instance)
-        | Q(moinode__sample=instance)
-    )
-    if instance.extraction_id:
-        specimen = instance.extraction.specimen
-        q |= Q(samplenode__extraction=instance.extraction_id) | Q(samplenode__specimen=specimen)
-        # A patient level node reaches samples via the extraction's patient as well as Sample.patient
-        q |= Q(samplenode__patient=specimen.patient_id)
-    if patient := get_patient_for_source(SampleSourceLevel.SAMPLE, instance):
-        q |= Q(samplenode__patient=patient) | (
-            Q(zygositynode__patient=patient)
-            | Q(genelistnode__patient=patient)
-            | Q(allelefrequencynode__patient=patient)
-            | Q(moinode__patient=patient)
-        )
-    _schedule_analysis_updates(_bump_nodes(q))
+    _schedule_analysis_updates(_bump_nodes(get_nodes_reading_samples_q([instance.pk])))
 
 
 def handle_cohort_pre_delete(sender, instance, **kwargs):

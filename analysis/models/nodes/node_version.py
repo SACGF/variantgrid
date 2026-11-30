@@ -34,6 +34,7 @@ class NodeVersion(TimeStampedModel):
     #   "counts":  {node count label: count} - the DAG badge counts, eg {"T": 1234, "C": 4, "tag_artefact": 3}.
     #              Labels only ever live under this key, so they can never collide with the keys beside it
     #   "timings": {phase: seconds} of the load - where load_seconds went @see AnalysisNode.load
+    #   "warnings": drawn on the node card, "source_samples": the samples a group level SampleNode read
     load_data = models.JSONField(default=dict)
 
     class Meta:

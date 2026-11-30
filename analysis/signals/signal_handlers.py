@@ -13,6 +13,7 @@ from analysis.tasks.auto_analysis_tasks import (
     auto_run_group_analyses_for_failed_file,
     auto_run_group_analyses_for_sample,
     reload_auto_analyses_for_vcf,
+    update_node_warnings_for_replaced_vcfs,
 )
 from analysis.tasks.variant_tag_tasks import (
     analysis_tag_nodes_set_dirty,
@@ -59,10 +60,12 @@ def handle_vcf_import_success(*args, **kwargs):
 
     # Launch tasks using celery, so that it doesn't take down the VCF import if something fails
     # Chain: create new auto-analyses for samples that don't have one, then reload nodes in any
-    # existing auto-analyses (handles re-imports where node counts may be stale)
+    # existing auto-analyses (handles re-imports where node counts may be stale), then warn on the
+    # cards of the nodes left reading a VCF this one replaced
     celery.chain(
         auto_run_analyses_for_vcf.si(vcf.pk, AnalysisTemplateRunTrigger.VCF_IMPORT, skip_already_analysed=True),
         reload_auto_analyses_for_vcf.si(vcf.pk),
+        update_node_warnings_for_replaced_vcfs.si(vcf.pk),
     ).apply_async()
 
 
