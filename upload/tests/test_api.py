@@ -117,6 +117,21 @@ class UploadFileAPITest(UploadAPITestBase):
         self.assertIn("empty", response.json()["error"])
         self.assertFalse(FileUpload.objects.filter(user=self.owner, name="empty.csv").exists())
 
+    def test_unreadable_vcf_is_accepted_as_a_vcf(self):
+        """ The ClinVar check reads every .vcf's header - one it can't read is left to the VCF import to fail,
+            reported through upload_status, rather than a 500 """
+        self.client.force_authenticate(user=self.owner)
+        with patch("upload.views.views_json.upload_processing.process_uploaded_file"):
+            response = self.client.post(
+                reverse("api_file_upload"),
+                {"file": SimpleUploadedFile("not_a_vcf.vcf", b"not a vcf\n")},
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        file_upload = FileUpload.objects.get(pk=response.json()["file_upload_id"])
+        self._temp_upload_paths.append(file_upload.get_filename())
+        self.assertEqual(file_upload.file_type, UploadedFileTypes.VCF)
+
     def test_empty_file_rejected_web(self):
         """ FilePond endpoint returns the message as text so the upload page can show it """
         self.client.force_login(self.owner)
