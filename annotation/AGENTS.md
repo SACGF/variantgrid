@@ -70,6 +70,10 @@ Patterns here:
   annotation/tasks/annotate_variants.py:annotate_variants on annotation_workers (dump + VEP, stops at
   ANNOTATION_COMPLETED) → import_annotation_run on db_workers bulk-inserts through
   annotation/vcf_files/bulk_vep_vcf_annotation_inserter.py:BulkVEPVCFAnnotationInserter.
+- Every way a run reaches FINISHED sends annotation_run_complete_signal: the import lane, annotate_variants when
+  annotate() finished the run itself (an empty dump, gene-level), and the count lane's empty finish
+  (annotation/tasks/annotation_scheduler_task.py:count_annotation_runs). Uploads waiting for annotation are only
+  re-checked from it, so a new finish path that skips it leaves them at Processing (#2932).
 - New VEP install: `manage.py create_new_variant_annotation_version`
   (annotation/annotation_versions.py:get_or_create_variant_annotation_version_from_current_vep, status NEW) → link a
   GeneAnnotationRelease (annotation/models/models_version.py:VariantAnnotationVersion.link_gene_annotation_release) →

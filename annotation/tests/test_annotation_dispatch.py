@@ -681,6 +681,25 @@ class AnnotationDispatchTestCase(TestCase):
         import_mock.assert_not_called()  # upload deferred to the import lane
         signal.send.assert_not_called()  # not complete until imported
 
+    def test_annotate_variants_empty_dump_signals(self):
+        # #2932: a dump that finds nothing finishes the run in the VEP lane - it never reaches the import
+        # lane, so this is where uploads waiting on it hear it is complete
+        run = self._make_lock(0, 0, count=100).annotationrun_set.first()
+
+        def empty_dump(annotation_run, lease_heartbeat=None):
+            annotation_run.dump_start = annotation_run.dump_end = timezone.now()
+            annotation_run.dump_count = 0
+            annotation_run.save_if_owner(annotation_run.task_id)
+
+        with mock.patch.object(VEPRunner, "annotate", side_effect=empty_dump), \
+             mock.patch.object(VariantAnnotationVersion, "get_annotation_run_blocker", return_value=None), \
+             mock.patch("annotation.tasks.annotate_variants.annotation_run_complete_signal") as signal, \
+             mock.patch("annotation.tasks.annotate_variants._trigger_dispatch"):
+            annotate_variants.apply((run.pk,)).get()
+        run.refresh_from_db()
+        self.assertEqual(run.status, AnnotationStatus.FINISHED)
+        signal.send.assert_called_once()
+
     def test_import_annotation_run_imports_and_signals(self):
         # #1649: import_annotation_run bulk-loads the annotated VCF and sends the complete signal once.
         run = self._make_past_vep_run(annotated_filename=self._real_annotated_file())

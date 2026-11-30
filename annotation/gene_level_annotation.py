@@ -28,7 +28,6 @@ hold. The kit's own choice is served by the per-transcript rows, which the grid 
 against a CanonicalTranscriptCollection (@see analysis.grid_export).
 """
 import logging
-import os
 from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
@@ -44,7 +43,6 @@ from annotation.models.models import (
     VariantTranscriptAnnotation,
 )
 from annotation.models.models_version import VariantAnnotationVersion
-from annotation.signals.manual_signals import annotation_run_complete_signal
 from genes.enums import GeneCopyNumberEventKind
 from genes.gene_copy_number import create_gene_copy_number_events_for_variants
 from genes.gene_fusions import create_gene_fusions_for_variants
@@ -226,11 +224,6 @@ def annotate_gene_level_run(annotation_run) -> int:
     annotation_run.annotation_end = end
     annotation_run.upload_end = end
     annotation_run.save()
-
-    annotation_run_complete_signal.send(sender=os.path.basename(__file__),
-                                        variant_annotation_version=variant_annotation_version,
-                                        pipeline_type=annotation_run.pipeline_type,
-                                        annotation_run=annotation_run)
 
     logging.info("%s gene-level annotation: %s", annotation_run, dict(results))
     return annotated_count
