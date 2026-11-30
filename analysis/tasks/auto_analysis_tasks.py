@@ -71,9 +71,9 @@ def reload_auto_analyses_for_vcf(vcf_id: int):
 
 @celery.shared_task
 def update_node_warnings_for_replaced_vcfs(vcf_id: int):
-    """ The VCFs this one replaced (#2929): an analysis left reading one isn't reloaded, so its nodes' cards
-        would only show the replacement warning once they next load """
-    replaced_vcfs = VCF.objects.filter(replaced_by=vcf_id)
+    """ The VCFs this one replaced (#2929), through every earlier re-send: an analysis left reading one isn't
+        reloaded, so its nodes' cards would only name the latest VCF once they next load """
+    replaced_vcfs = VCF.get_earlier_vcfs([vcf_id])[vcf_id]
     if sample_ids := list(Sample.objects.filter(vcf__in=replaced_vcfs).values_list("pk", flat=True)):
         q = Q(cohortnode__cohort__vcf__in=replaced_vcfs) | get_nodes_reading_samples_q(sample_ids)
         update_node_warnings(AnalysisNode.objects.filter(q).distinct())

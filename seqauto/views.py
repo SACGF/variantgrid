@@ -118,7 +118,7 @@ class RunVCF:
     vcf: Optional[VCF]
     can_view: bool
     label: Optional[str] = None
-    # Earlier VCFs this one replaced when the file was re-sent - they no longer have a run link of their own (#2929)
+    # Earlier VCFs this one replaced, newest first, through every re-send - they no longer have a run link of their own (#2929)
     replaced_vcfs: list[VCF] = field(default_factory=list)
 
     @property
@@ -192,9 +192,9 @@ def _add_replaced_vcfs(run_vcfs: dict):
     for run_vcf in _iter_run_vcfs(run_vcfs):
         if run_vcf.vcf:
             run_vcf_by_vcf_id[run_vcf.vcf.pk].append(run_vcf)
-    for replaced_vcf in VCF.objects.filter(replaced_by__in=run_vcf_by_vcf_id).order_by("pk"):
-        for run_vcf in run_vcf_by_vcf_id[replaced_vcf.replaced_by_id]:
-            run_vcf.replaced_vcfs.append(replaced_vcf)
+    for vcf_id, earlier_vcfs in VCF.get_earlier_vcfs(run_vcf_by_vcf_id).items():
+        for run_vcf in run_vcf_by_vcf_id[vcf_id]:
+            run_vcf.replaced_vcfs = earlier_vcfs
 
 
 def _get_run_upload_pipelines_qs(run_vcfs: dict) -> QuerySet[UploadPipeline]:

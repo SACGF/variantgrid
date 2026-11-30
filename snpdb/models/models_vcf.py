@@ -158,6 +158,23 @@ class VCF(GuardianPermissionsMixin, DataArchiveMixin, PreviewModelMixin):
             latest = vcf
         return latest
 
+    @staticmethod
+    def get_earlier_vcfs(vcf_ids) -> dict[int, list['VCF']]:
+        """ {vcf_id: every VCF it replaced, directly or through a chain of re-sends, newest first} - one
+            query per re-send rather than one per VCF (#2929) """
+        earlier_vcfs = {vcf_id: [] for vcf_id in vcf_ids}
+        chain_end = {vcf_id: vcf_id for vcf_id in vcf_ids}  # a replaced VCF's id -> the VCF it is listed under
+        while chain_end:
+            # replaced_by is one FK, so a chain can only loop back to a VCF it started from
+            replaced_qs = VCF.objects.filter(replaced_by__in=chain_end).exclude(pk__in=earlier_vcfs)
+            next_chain_end = {}
+            for replaced_vcf in replaced_qs.order_by("-pk"):
+                listed_under = chain_end[replaced_vcf.replaced_by_id]
+                earlier_vcfs[listed_under].append(replaced_vcf)
+                next_chain_end[replaced_vcf.pk] = listed_under
+            chain_end = next_chain_end
+        return earlier_vcfs
+
     @classmethod
     def preview_icon(cls) -> str:
         return "fa-regular fa-file-lines"

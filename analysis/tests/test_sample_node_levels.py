@@ -459,6 +459,20 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
                 load_data = NodeVersion.objects.get(node=node, version=node.version).load_data
                 self.assertTrue(any(f"replaced by VCF '{resent.vcf}'" in w for w in load_data["warnings"]))
 
+    def test_a_second_resend_updates_the_card_of_a_node_reading_the_first_vcf(self):
+        """ #2929 - nobody reads the middle VCF, so the card of the node on the first one must still move on """
+        sample_node = self._node(SampleSourceLevel.SAMPLE, self.cnv_sample)
+        sample_node.load()
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+        update_node_warnings_for_replaced_vcfs(resent.vcf_id)
+        resent_again, _ = self._create_vcf_sample("cnv_resent_again", self.grch37, self.extraction)
+        VCF.objects.filter(pk=resent.vcf_id).update(replaced_by=resent_again.vcf, replaced_date=timezone.now())
+
+        update_node_warnings_for_replaced_vcfs(resent_again.vcf_id)
+        load_data = NodeVersion.objects.get(node=sample_node, version=sample_node.version).load_data
+        self.assertTrue(any(f"replaced by VCF '{resent_again.vcf}'" in w for w in load_data["warnings"]))
+
     def test_exclusions_surface_at_specimen_and_patient_level(self):
         """ The failure mode a group has that a hand picked sample doesn't - a whole arm quietly
             dropping because its VCF was archived """

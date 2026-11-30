@@ -278,11 +278,11 @@ class ExtractionCarriedDownToSamplesTest(TestCase):
         first.vcf.refresh_from_db()
         self.assertEqual(first.vcf.latest_replacement, third.vcf)
 
-        # The run page lists the earlier VCFs under the one that replaced them
+        # The run page lists every earlier VCF under the latest, newest first
         run_vcfs = _get_sequencing_run_vcfs(self.sequencing_run, self.sample_sheet, self.user)
         run_vcf = get_single_element(run_vcfs["single_sample_vcfs"].values())
         self.assertEqual(run_vcf.vcf, third.vcf)
-        self.assertEqual(run_vcf.replaced_vcfs, [second.vcf])
+        self.assertEqual(run_vcf.replaced_vcfs, [second.vcf, first.vcf])
 
     def test_the_runs_joint_called_vcf_stays(self):
         """ A joint-called VCF holding the arm's sample isn't the arm's to replace """
