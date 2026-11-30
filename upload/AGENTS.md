@@ -63,6 +63,9 @@ Patterns here:
   the variant_id_single_worker queue. Create Variant/Locus rows only from that single worker, never from a parallel step.
   This is the only path that inserts variants (manual entry, analysis and fusion imports all come through an upload), so
   variant pks commit in order - annotation range locks rely on it.
+  It and the genotype processors read a record's ref/alt/svlen through one function,
+  snpdb/vcf_utils.py:vcf_get_ref_alt_svlen_and_modification: a conversion only one of them makes (the euploid
+  `<CNV:CHROM>`, #2922) has the genotype step looking up variants nothing created ("Variant hash None had no PK in DB!").
 - The same variant twice in one VCF's genotypes (two records that normalise to one variant) is an import or
   normalisation bug, not data to merge: when the two rows' genotypes differ, report it rather than picking one.
 - Genotypes go in via SQL COPY. upload/vcf/bulk_genotype_vcf_processor.py:BulkGenotypeVCFProcessor.process_entry

@@ -153,9 +153,10 @@ reaches FINISH (#1116).
 processor with `upload/vcf/vcf_import.py:genotype_vcf_processor_factory` (`BulkGenotypeVCFProcessor` when the VCF has
 samples, `upload/vcf/bulk_no_genotype_vcf_processor.py` otherwise) and looping `upload/vcf/vcf_import.py:import_vcf_file`.
 `upload/vcf/bulk_genotype_vcf_processor.py:BulkGenotypeVCFProcessor.process_entry` converts each record to its internal
-form (`AbstractBulkVCFProcessor.get_ref_alt_svlen`, which also forces negative SVLEN on `<DEL>` because Manta writes
-positive ones, #1245), and holds records until the locus changes (`finished_locus`) because a decomposed multi-allelic
-spreads one sample's allele depths over several rows and the reference depth has to be summed across them.
+form (`AbstractBulkVCFProcessor.get_ref_alt_svlen`, through the
+`snpdb/vcf_utils.py:vcf_get_ref_alt_svlen_and_modification` the unknown-variant step also reads with, which forces
+negative SVLEN on `<DEL>` because Manta writes positive ones, #1245), and holds records until the locus changes
+(`finished_locus`) because a decomposed multi-allelic spreads one sample's allele depths over several rows and the reference depth has to be summed across them.
 `BulkGenotypeVCFProcessor.batch_process_check` resolves the accumulated hashes to variant ids in one query, raises the
 pipeline's max variant (`AbstractBulkVCFProcessor.set_max_variant`), and calls `process_cohort_genotypes`, which drops
 duplicate variant ids (a `RMDUP` ModifiedImportedVariant each, since bcftools could not), splits rows into the common and
