@@ -272,6 +272,16 @@ class CohortStatsCountsTest(TestCase):
         calculate_sample_stats.calculate_cohort_stats(self.cohort, self.annotation_version, force=True)
         self.assertEqual(6, mother_variant_count())  # its two unknown zygosity rows are now calls
 
+    def test_vcf_stats_leave_out_variants_never_given_to_vep(self):
+        """ A whole-chromosome variant (ALWAYS_TOO_LONG) isn't one VEP was unable to annotate (#2940) """
+        vav = self.annotation_version.variant_annotation_version
+        va_table = vav.get_partition_table(VariantAnnotationVersion.REPRESENTATIVE_TRANSCRIPT_ANNOTATION)
+        with temporary_db_table(VariantAnnotation, va_table):
+            VariantAnnotation.objects.filter(version=vav, vep_skipped_reason=VEPSkippedReason.UNKNOWN).update(
+                vep_skipped_reason=VEPSkippedReason.ALWAYS_TOO_LONG)
+        counts = calculate_sample_stats._count_vcf_stats(self.cohort.vcf, self.annotation_version)
+        self.assertEqual(0, counts.vep_skipped_count)
+
     def test_vcf_stats(self):
         cohort_pass_counts = calculate_sample_stats.calculate_cohort_stats(self.cohort, self.annotation_version,
                                                                            with_vcf_stats=True)

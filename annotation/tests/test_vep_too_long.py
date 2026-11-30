@@ -119,7 +119,7 @@ class WholeChromosomeTooLongTestCase(VEPTooLongTestBase):
         handle_vep_skipped(sv_run, bulk_inserter)
 
         va = VariantAnnotation.objects.get(annotation_run=sv_run, variant=self.whole_chromosome)
-        self.assertEqual(VEPSkippedReason.TOO_LONG, va.vep_skipped_reason)
+        self.assertEqual(VEPSkippedReason.ALWAYS_TOO_LONG, va.vep_skipped_reason)
         self.assertEqual(VariantClass.COPY_NUMBER_GAIN, va.variant_class)
 
     def test_gene_overlaps_without_symbols(self):
@@ -163,7 +163,7 @@ class VariantPageNoTranscriptMessageTestCase(VEPTooLongTestBase):
         self.assertNotIn("intergenic", vts.no_transcript_message)
 
     def test_whole_chromosome(self):
-        vts = self._vts(self.whole_chromosome, vep_skipped_reason=VEPSkippedReason.TOO_LONG)
+        vts = self._vts(self.whole_chromosome, vep_skipped_reason=VEPSkippedReason.ALWAYS_TOO_LONG)
         self.assertIn("Whole chromosome - not annotated by VEP. Genes assigned by overlap (0 genes)",
                       " ".join(vts.warning_messages))
 

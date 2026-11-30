@@ -34,6 +34,7 @@ from guardian.shortcuts import get_objects_for_user
 
 from annotation.annotation_version_querysets import get_queryset_for_latest_annotation_version
 from annotation.enums import ClinVarReviewStatus
+from annotation.enums.annotation_enums import VEPSkippedReason
 from annotation.models import AnnotationVersion, ManualVariantEntryCollection, VariantAnnotation
 from library.genomics.vcf_enums import INFO_LIFTOVER_SWAPPED_REF_ALT
 from library.unit_percent import get_allele_frequency_formatter
@@ -336,7 +337,8 @@ class SamplesListColumns(DatatableConfig[Sample]):
 
 
 class AbstractSkippedAnnotationColumns(DatatableConfig[Variant]):
-    """ Shows Variants that VEP was unable to annotate (variantannotation__vep_skipped_reason set).
+    """ Shows Variants that VEP was unable to annotate (variantannotation__vep_skipped_reason set, other than
+        ALWAYS_TOO_LONG - those it is never given, so the VCF import doesn't count them either).
         Subclasses provide a variant source (VCF/Sample - anything with get_variant_qs) via
         _get_variant_source(). """
     grid_name = "Skipped Annotation"
@@ -371,7 +373,8 @@ class AbstractSkippedAnnotationColumns(DatatableConfig[Variant]):
     def get_initial_queryset(self) -> QuerySet[Variant]:
         variant_source, genome_build = self._get_variant_source()
         qs = get_queryset_for_latest_annotation_version(Variant, genome_build)
-        qs = variant_source.get_variant_qs(qs).filter(variantannotation__vep_skipped_reason__isnull=False)
+        unable_to_annotate = [reason for reason in VEPSkippedReason if reason != VEPSkippedReason.ALWAYS_TOO_LONG]
+        qs = variant_source.get_variant_qs(qs).filter(variantannotation__vep_skipped_reason__in=unable_to_annotate)
         return Variant.annotate_variant_string(qs)
 
 
