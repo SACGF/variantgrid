@@ -440,6 +440,9 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         node.save()
         node = SampleNode.objects.get(pk=node.pk)
         self.assertEqual(node.get_source_samples(), [self.snv_sample, resent])
+        warnings = " ".join(node.get_warnings())
+        self.assertIn(f"replaced by VCF '{resent.vcf}'", warnings)
+        self.assertNotIn("arrived after this node loaded", warnings)
 
     def test_a_replaced_vcf_warns_on_the_card_of_a_node_left_reading_it(self):
         """ #2929 - the card draws the warnings the load wrote, and nothing reloads the node """

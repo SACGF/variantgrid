@@ -138,10 +138,11 @@ def get_sample_group(user: User, level: str, source, genome_build: Optional[Geno
     sample_qs = Sample.filter_for_user(user).filter(q).select_related("vcf").distinct()
     for sample in sample_qs.order_by("pk"):
         all_sample_ids.discard(sample.pk)
-        if loaded_sample_ids is not None and sample.pk not in loaded_sample_ids:
+        was_loaded = loaded_sample_ids is not None and sample.pk in loaded_sample_ids
+        reason = get_exclusion_reason(sample, genome_build, keep_replaced=was_loaded)
+        if not reason and loaded_sample_ids is not None and not was_loaded:
             reason = f"VCF '{sample.vcf}' arrived after this node loaded - reload the node to read it"
-            group.excluded.append(ExcludedSample(sample, reason))
-        elif reason := get_exclusion_reason(sample, genome_build, keep_replaced=loaded_sample_ids is not None):
+        if reason:
             group.excluded.append(ExcludedSample(sample, reason))
         else:
             group.samples.append(sample)
