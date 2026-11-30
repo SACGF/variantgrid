@@ -60,6 +60,13 @@
                         {% if cov %}
                         <div class="editor-help">
                             {% include "genes/gene_list_coverage_summary.html" %}
+                            {% if summary.no_coverage_symbols or summary.unmatched_names %}
+                                <div class="text-muted">
+                                    No coverage data (a naming mismatch, not low depth):
+                                    {% if summary.no_coverage_symbols %}{{ summary.no_coverage_symbols|join:", " }}{% endif %}
+                                    {% if summary.unmatched_names %}{% if summary.no_coverage_symbols %}; {% endif %}unmatched symbols {{ summary.unmatched_names|join:", " }}{% endif %}
+                                </div>
+                            {% endif %}
                             Showing genes in gene list, below minimum depth first. <a href='{% url 'view_qc' cov.qcgenecoverage.qc.pk %}'>Full coverage</a>
                         </div>
                         <table id="gene-coverage-grid-{{ cov.pk }}" class="sticky-header" data-datatable-url="{% url 'gene_coverage_collection_gene_list_datatable' gene_coverage_collection_id=cov.pk min_depth=sample_coverage.min_coverage gene_list_id_list=gene_list_id_list %}"></table>
