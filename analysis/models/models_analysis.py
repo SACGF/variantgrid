@@ -119,6 +119,12 @@ class Analysis(GuardianPermissionsAutoInitialSaveMixin, TimeStampedModel, Previe
         is_snapshot = AnalysisTemplateVersion.objects.filter(analysis_snapshot=self).exists()
         return is_snapshot or (self.last_lock and self.last_lock.locked)
 
+    @property
+    def has_user_work(self) -> bool:
+        """ Someone has worked from its results - tagged, classified or locked it - so they mustn't change
+            underneath them (#2929) """
+        return self.varianttag_set.exists() or self.analysisclassification_set.exists() or bool(self.is_locked)
+
     def can_unlock(self, user_or_group: Union[User, Group]):
         """ Use parent to see if we have Guardian permissions to write """
         is_snapshot = AnalysisTemplateVersion.objects.filter(analysis_snapshot=self).exists()
@@ -898,7 +904,9 @@ class SampleAnalysisTemplateRun(models.Model):
 
 class GroupAnalysisTemplateRun(models.Model):
     """ An auto-launched run against the extraction, specimen or patient a sample belongs to - one per template,
-        group and sequencing run (null for VCFs with no sequencing records) @see analysis.auto_launch """
+        group and sequencing run (null for VCFs with no sequencing records), and another each time a re-sent VCF
+        arrives after someone worked in the latest. The latest is the one later imports reload
+        @see analysis.auto_launch """
     analysis_template_run = models.OneToOneField(AnalysisTemplateRun, on_delete=CASCADE)
     template = models.ForeignKey(AnalysisTemplate, on_delete=CASCADE)
     source_level = models.CharField(max_length=1, choices=SampleSourceLevel.choices)

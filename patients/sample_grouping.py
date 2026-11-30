@@ -106,6 +106,8 @@ def get_exclusion_reason(sample: Sample, genome_build: Optional[GenomeBuild]) ->
         return "import has not completed"
     if sample.data_archived:
         return f"VCF '{sample.vcf}' data is archived"
+    if latest := sample.vcf.latest_replacement:
+        return f"VCF '{sample.vcf}' was replaced by VCF '{latest}'"
     if genome_build and sample.genome_build != genome_build:
         return f"genome build {sample.genome_build} (need {genome_build})"
     return None

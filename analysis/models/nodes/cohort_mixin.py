@@ -366,6 +366,12 @@ class CohortMixin:
                 missing = ', '.join(sorted(filter_ids - vcf_filter_ids))
                 msg += f" - VCF '{vcfs[0]}' has no {missing}"
             warnings.append(msg + ". Re-select FILTERs and save.")
+        if self.is_source:
+            # A filter node reads its sample through a source that already says this
+            for cohort in self._get_configuration_check_cohorts():
+                if (vcf := cohort.get_vcf()) and (latest := vcf.latest_replacement):
+                    warnings.append(f"VCF '{vcf}' was replaced by VCF '{latest}' (id: {latest.pk}) on "
+                                    f"{vcf.replaced_date:%Y-%m-%d}. This node reads the earlier VCF")
         return warnings
 
     def get_filter_code(self):

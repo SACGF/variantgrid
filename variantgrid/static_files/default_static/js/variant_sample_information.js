@@ -77,7 +77,12 @@ var VariantSampleInformation = (function () {
         if (type !== 'display') {
             return data;
         }
-        return $('<a>', {href: row.sample_url, text: data}).prop('outerHTML');
+        let html = $('<a>', {href: row.sample_url, text: data}).prop('outerHTML');
+        if (row.vcf_replaced) {
+            html += ' ' + $('<span>', {class: 'badge badge-warning', text: 'VCF replaced',
+                title: `VCF '${row.vcf}' was re-sent - a newer VCF has this sample's calls`}).prop('outerHTML');
+        }
+        return html;
     }
 
     function renderZygosity(data, type) {
