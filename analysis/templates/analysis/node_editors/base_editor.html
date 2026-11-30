@@ -283,8 +283,8 @@
 
 				{% endblock node_filter_info %}
 				{% if form.errors %}
-					{# The editor comes back re-rendered instead of saving - show why, wherever the editor
-					   template didn't render the field's own errors #}
+					{% comment %} The editor comes back re-rendered instead of saving - show why, wherever the editor
+					   template didn't render the field's own errors {% endcomment %}
 					<div class="alert alert-danger node-editor-form-errors">
 						<b>Not saved</b> {{ form.errors }}
 					</div>
