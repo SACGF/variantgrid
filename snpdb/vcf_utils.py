@@ -1,7 +1,8 @@
 """
 VCF reading and writing helpers shared by import and export: iterate cyvcf2 records as
 VariantCoordinates, detect the caller and version from the header, VCFSortChecker (streaming
-sort check), vcf_get_ref_alt_svlen_and_modification (undo bcftools norm's old-record tag), contig
+sort check), vcf_get_ref_alt_svlen_and_modification (undo bcftools norm's old-record tag) and
+vcf_get_import_ref_alt_svlen_and_modification (the variant an import stores a record as), contig
 header lines per build, write_cleaned_vcf_header and a last-resort INFO column parser.
 """
 import logging
@@ -24,7 +25,8 @@ from library.genomics.vcf_writer import (
 )
 from library.utils import open_file_or_filename, open_handle_gzip
 from snpdb.enums import SequenceRole
-from snpdb.models import GenomeFasta, Sequence, Variant, VariantCoordinate
+from snpdb.models import Cytoband, GenomeBuild, GenomeFasta, Sequence, Variant, VariantCoordinate
+from snpdb.whole_chromosome_variants import whole_chromosome_reference_alt
 
 VCF_HEADER_FILTER_ID_PATTERN = re.compile(r'^##FILTER=<ID=([^,>]+)')
 VCF_HEADER_SOURCE_PATTERN = re.compile(r'^##source=(.*)$')
@@ -232,6 +234,22 @@ def vcf_get_ref_alt_svlen_and_modification(variant: cyvcf2.Variant, old_variant_
                 modification = f"SVLEN - inverted positive value for {alt=}"
     else:
         svlen = None
+    return ref, alt, svlen, modification
+
+
+def vcf_get_import_ref_alt_svlen_and_modification(genome_build: GenomeBuild, variant: cyvcf2.Variant,
+                                                   old_variant_info: str) -> tuple[str, str, Optional[int], Optional[str]]:
+    """ The variant a VCF import stores a record as: vcf_get_ref_alt_svlen_and_modification, with a euploid
+        chromosome's reference span (ALT '.', END over the whole chromosome, no SVTYPE) as <CNV:CHROM> -
+        @see snpdb.whole_chromosome_variants. Every import step reads records through this, so the step that
+        creates unknown variants creates the ones the genotype step looks up """
+    ref, alt, svlen, modification = vcf_get_ref_alt_svlen_and_modification(variant, old_variant_info=old_variant_info)
+    if alt == Variant.REFERENCE_ALT and (end := variant.INFO.get("END")) is not None \
+            and variant.INFO.get("SVTYPE") is None:
+        contig = genome_build.chrom_contig_mappings[variant.CHROM]
+        span = Cytoband.get_whole_chromosome_span(genome_build, contig)
+        if reference_alt := whole_chromosome_reference_alt(variant.POS, int(end), span):
+            alt, svlen = reference_alt, int(end) - variant.POS
     return ref, alt, svlen, modification
 
 

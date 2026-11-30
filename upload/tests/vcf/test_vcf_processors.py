@@ -1,10 +1,12 @@
 import os
 import tempfile
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import cyvcf2
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from annotation.fake_data import get_fake_annotation_version
@@ -12,7 +14,7 @@ from library.genomics.vcf_enums import UNDECLARED_FILTERS_INFO, VCFSymbolicAllel
 from library.utils import sha256sum_str
 from patients.enums import Zygosity
 from snpdb.enums import ImportSource
-from snpdb.models import Sequence, VCFFilter
+from snpdb.models import CohortGenotype, GenomeBuild, Sequence, VCFFilter
 from snpdb.models.models_vcf import SamplePloidy
 from upload.enums import ModifiedImportedVariantOperation, UploadedFileTypes
 from upload.models import (
@@ -23,11 +25,27 @@ from upload.models import (
     UploadPipeline,
     UploadStep,
 )
+from upload.tasks.vcf.unknown_variants_task import (
+    InsertUnknownVariantsTask,
+    SeparateUnknownVariantsTask,
+)
+from upload.tests.test_vcf_clean_and_filter import (
+    _fake_annotation_settings_grch38,
+    _write_placeholder_fasta_grch38,
+)
 from upload.vcf.bulk_genotype_vcf_processor import BulkGenotypeVCFProcessor
 from upload.vcf.bulk_no_genotype_vcf_processor import BulkNoGenotypeVCFProcessor
 from upload.vcf.sql_copy_files import COHORT_GENOTYPE_HEADER
 from upload.vcf.vcf_import import create_cohort_genotype_collection_from_vcf, create_vcf_from_vcf
 from upload.vcf.vcf_preprocess import clear_unused_format_fields
+
+
+def _run_step_in_process(upload_step, task_clazz):
+    """ UploadStep.launch_task without celery - the unknown variant insert without its cache lock """
+    if task_clazz is InsertUnknownVariantsTask:
+        InsertUnknownVariantsTask.process_items_in_lock(upload_step)
+    else:
+        task_clazz.process_items(upload_step)
 
 
 class TestVCFProcessors(TestCase):
@@ -113,26 +131,40 @@ class TestVCFProcessors(TestCase):
         vcf_filename = os.path.join(self.TEST_DATA_DIR, "sample1_hg19.vcf")
         self._test_genotype_processor(vcf_filename, BulkGenotypeVCFProcessor)
 
-    def test_dragen_ploidy_records_are_whole_chromosome(self):
-        """ #2908 - the trisomy's <DUP> over all of chr21 resolves to the <DUP:CHROM> Variant.
-            #2915 - each euploid chromosome's reference span to <CNV:CHROM>, HOM_REF as it has no GT """
-        sequence_ids = {seq: Sequence.objects.get_or_create(seq=seq, seq_sha256_hash=sha256sum_str(seq))[0].pk
-                        for seq in (VCFSymbolicAllele.DUP_CHROM, VCFSymbolicAllele.CNV_CHROM, "N")}
-        vcf_filename = os.path.join(self.TEST_DATA_DIR, "dragen_ploidy", "trisomy21.ploidy.vcf")
+    @override_settings(ANNOTATION=_fake_annotation_settings_grch38())
+    def test_dragen_ploidy_imports_into_an_empty_database(self):
+        """ #2908 - the trisomy's <DUP> over all of chr21 is the <DUP:CHROM> Variant.
+            #2915 - each euploid chromosome's reference span is <CNV:CHROM>, HOM_REF as it has no GT.
+            #2922 - the step creating unknown variants reads each record as the genotype step does """
+        genome_build = GenomeBuild.grch38()
+        _write_placeholder_fasta_grch38(genome_build)
+        source_filename = os.path.join(self.TEST_DATA_DIR, "dragen_ploidy", "trisomy21.ploidy.vcf")
+        vcf_filename = os.path.join(tempfile.mkdtemp(), "trisomy21.cleaned.vcf")
+        with open(vcf_filename, "w", encoding="utf-8") as f, redirect_stdout(f):
+            call_command("vcf_clean_and_filter", vcf=source_filename, genome_build=genome_build.name)
+
         vcf_reader = cyvcf2.VCF(vcf_filename)
         upload_step, uploaded_vcf = self._create_fake_upload_step_and_vcf(vcf_filename, vcf_reader)
-        processor = BulkGenotypeVCFProcessor(upload_step, uploaded_vcf.vcf.cohort.cohort_genotype_collection,
-                                             uploaded_vcf, None)
+        with patch("upload.tasks.vcf.unknown_variants_task.USE_THREADS", False), \
+                patch.object(UploadStep, "launch_task", _run_step_in_process):
+            SeparateUnknownVariantsTask.process_items(upload_step)
+            cohort_genotype_collection = uploaded_vcf.vcf.cohort.cohort_genotype_collection
+            processor = BulkGenotypeVCFProcessor(upload_step, cohort_genotype_collection, uploaded_vcf, None)
+            for record in vcf_reader:
+                processor.process_entry(record)
+            processor.finish()
+
         calls = {}
-        for record in vcf_reader:
-            _variant_coordinate, variant_hash = processor.process_entry(record)
-            zygosity = processor.locus_cohort_genotypes[-1][4]
-            calls[record.CHROM] = (variant_hash.position, variant_hash.alt, variant_hash.svlen, zygosity)
-        self.assertEqual((1, sequence_ids[VCFSymbolicAllele.DUP_CHROM], 46709982, Zygosity.UNKNOWN_ZYGOSITY),
-                         calls.pop("chr21"))
+        cohort_genotypes = CohortGenotype.objects.filter(collection=cohort_genotype_collection)
+        for cg in cohort_genotypes.select_related("variant__locus__contig", "variant__alt"):
+            variant = cg.variant
+            calls[variant.locus.contig.name] = (variant.locus.position, variant.alt.seq, variant.svlen, cg.samples_zygosity)
+        contig_lengths = dict(genome_build.standard_contigs.values_list("name", "length"))
+        self.assertEqual((1, VCFSymbolicAllele.DUP_CHROM, contig_lengths["21"] - 1, Zygosity.UNKNOWN_ZYGOSITY),
+                         calls.pop("21"))
         self.assertEqual(23, len(calls))
-        self.assertEqual({(1, sequence_ids[VCFSymbolicAllele.CNV_CHROM], Zygosity.HOM_REF)},
-                         {(position, alt, zygosity) for position, alt, _svlen, zygosity in calls.values()})
+        for chrom, call in calls.items():
+            self.assertEqual((1, VCFSymbolicAllele.CNV_CHROM, contig_lengths[chrom] - 1, Zygosity.HOM_REF), call)
         self.assertEqual("NDC", uploaded_vcf.vcf.copy_number_field)
         self.assertEqual([], processor.whole_chromosome_near_misses)
 

@@ -14,7 +14,7 @@ from django.db import connection
 from library.utils.file_utils import mk_path, name_from_filename
 from snpdb.models import VariantCoordinate
 from snpdb.variant_pk_lookup import VariantPKLookup
-from snpdb.vcf_utils import vcf_get_ref_alt_svlen_and_modification
+from snpdb.vcf_utils import vcf_get_import_ref_alt_svlen_and_modification
 from upload.enums import UploadStepTaskType, VCFPipelineStage
 from upload.models import ModifiedImportedVariant, UploadStep
 from upload.tasks.vcf.import_vcf_step_task import ImportVCFStepTask
@@ -61,8 +61,8 @@ class BulkUnknownVariantInserter:
     def process_vcf_record(self, variant):
         # Pre-processed by vcf_filter_unknown_contigs so only recognised contigs present
         # This has been decomposed (only be 1 alt per line)
-        ref, alt, svlen, _ = vcf_get_ref_alt_svlen_and_modification(variant,
-                                                                    old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+        ref, alt, svlen, _ = vcf_get_import_ref_alt_svlen_and_modification(
+            self.upload_step.genome_build, variant, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
         variant_coordinate = VariantCoordinate(chrom=variant.CHROM, position=variant.POS, ref=ref, alt=alt, svlen=svlen)
         self.variant_pk_lookup.add(variant_coordinate)
         self.rows_processed += 1
