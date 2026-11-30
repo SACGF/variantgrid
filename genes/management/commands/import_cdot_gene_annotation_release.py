@@ -18,7 +18,7 @@ from genes.management.commands.import_cdot_latest import (
     import_latest_combo_file,
 )
 from genes.management.commands.import_gene_annotation import Command as GeneAnnotationCommand
-from genes.management.commands.import_gene_annotation import GeneAnnotationImportManager
+from genes.management.commands.import_gene_annotation import GeneAnnotationImportManager, is_on_known_contig
 from genes.models import (
     GeneAnnotationRelease,
     GeneVersion,
@@ -64,6 +64,8 @@ def create_gene_annotation_release(genome_build: GenomeBuild, annotation_consort
         transcript_id, version = get_cdot_transcript_id_and_version(transcript_accession)
         if version is None:
             continue  # import_cdot_data skips these too
+        if not is_on_known_contig(genome_build, tv_data["genome_builds"][genome_build.name]):
+            continue  # Nor imports these
         transcript_version_id = transcript_version_ids_by_accession[f"{transcript_id}.{version}"]
         rtv = ReleaseTranscriptVersion(release=release, transcript_version_id=transcript_version_id)
         release_transcript_version_list.append(rtv)
