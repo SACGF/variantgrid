@@ -29,7 +29,7 @@ def sort_analyses_by_date_and_merge_details(all_analysis_details) -> list[tuple[
 
 def _sample_node_q(samples) -> Q:
     """ A node on one of the samples, or on a patient / specimen / extraction the samples belong to - a
-        group level node leaves sample null and resolves its samples at query time """
+        group level node leaves sample null and resolves its samples when it loads """
     q = Q(source_level=SampleSourceLevel.SAMPLE, sample__in=samples)
     group_ids = defaultdict(set)
     sample_qs = Sample.objects.filter(pk__in=[s.pk for s in samples])

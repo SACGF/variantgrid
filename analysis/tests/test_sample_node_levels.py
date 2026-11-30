@@ -44,8 +44,10 @@ from analysis.models import (
     ZygosityNode,
 )
 from analysis.models.nodes.node_vcf_filter import NodeVCFFilter
+from analysis.models.nodes.node_version import NodeVersion
 from analysis.models.nodes.sources.sample_node import SampleNode
 from analysis.related_analyses import get_related_analysis_details_for_samples
+from analysis.tasks.auto_analysis_tasks import update_node_warnings_for_replaced_vcfs
 from analysis.templatetags.related_analyses_tags import analysis_templates_tag
 from analysis.views.views import CreateClassificationForVariantTagView
 from annotation.fake_data import get_fake_annotation_version
@@ -418,6 +420,42 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         self.assertTrue(any(f"replaced by VCF '{resent.vcf}'" in w for w in node.get_warnings()))
         self.assertNotIn(self.cnv_sample, self._extraction_node().get_source_samples())
 
+    def test_a_loaded_group_node_keeps_its_samples_until_it_reloads(self):
+        """ #2929 - a VCF re-sent after the node loaded doesn't change what an analysis someone may be working
+            from reads: the node keeps the earlier sample, says what replaced it, and switches on reload """
+        node = self._extraction_node()
+        node.load()
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+
+        node = SampleNode.objects.get(pk=node.pk)
+        self.assertEqual(node.get_source_samples(), [self.snv_sample, self.cnv_sample])
+        cohorts, _ = node.get_cohorts_and_sample_visibility()
+        self.assertNotIn(resent.vcf.cohort, cohorts)
+        warnings = " ".join(node.get_warnings())
+        self.assertIn(f"replaced by VCF '{resent.vcf}'", warnings)
+        self.assertIn(f"VCF '{resent.vcf}' arrived after this node loaded", warnings)
+
+        node.queryset_dirty = True
+        node.save()
+        node = SampleNode.objects.get(pk=node.pk)
+        self.assertEqual(node.get_source_samples(), [self.snv_sample, resent])
+
+    def test_a_replaced_vcf_warns_on_the_card_of_a_node_left_reading_it(self):
+        """ #2929 - the card draws the warnings the load wrote, and nothing reloads the node """
+        sample_node = self._node(SampleSourceLevel.SAMPLE, self.cnv_sample)
+        group_node = self._extraction_node()
+        for node in (sample_node, group_node):
+            node.load()
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+
+        update_node_warnings_for_replaced_vcfs(resent.vcf_id)
+        for node in (sample_node, group_node):
+            with self.subTest(level=node.source_level):
+                load_data = NodeVersion.objects.get(node=node, version=node.version).load_data
+                self.assertTrue(any(f"replaced by VCF '{resent.vcf}'" in w for w in load_data["warnings"]))
+
     def test_exclusions_surface_at_specimen_and_patient_level(self):
         """ The failure mode a group has that a hand picked sample doesn't - a whole arm quietly
             dropping because its VCF was archived """
@@ -477,7 +515,7 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         self.assertIsNone(node._get_cached_label_count("total"))
 
     def test_deleting_a_sample_bumps_the_group_node(self):
-        """ A group node resolves at query time, so deleting one of its samples changes its result
+        """ A group node resolves its samples through the group, so deleting one changes its result
             without touching any of its FKs """
         node = self._extraction_node()
         version = node.version

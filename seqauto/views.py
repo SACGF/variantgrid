@@ -368,7 +368,8 @@ def view_sequencing_run(request, sequencing_run_id, tab=None):
         context['has_sequencing_sample_data'] = has_sequencing_sample_data
         context["sequencing_samples"] = sample_sheet.sequencingsample_set.order_by("sample_number").select_related(
             "enrichment_kit",
-        ).prefetch_related("samplefromsequencingsample_set__sample__patient", "sequencingsampledata_set")
+        ).prefetch_related("samplefromsequencingsample_set__sample__patient",
+                           "samplefromsequencingsample_set__sample__vcf", "sequencingsampledata_set")
         run_vcfs = _get_sequencing_run_vcfs(sequencing_run, sample_sheet, request.user)
         context.update(run_vcfs)
         if settings.UPLOAD_ENABLED:

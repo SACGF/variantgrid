@@ -1,4 +1,5 @@
 import celery
+from django.db.models import Q
 
 from analysis.auto_launch import (
     auto_launch_analysis_templates_for_sample,
@@ -7,7 +8,12 @@ from analysis.auto_launch import (
 )
 from analysis.enums import AnalysisTemplateRunTrigger
 from analysis.models.models_analysis import CohortAnalysisTemplateRun, SampleAnalysisTemplateRun
-from analysis.models.nodes.node_utils import reload_analysis_nodes
+from analysis.models.nodes.analysis_node import AnalysisNode
+from analysis.models.nodes.node_utils import (
+    get_nodes_reading_sample_q,
+    reload_analysis_nodes,
+    update_node_warnings,
+)
 from annotation.models import AnnotationVersion
 from snpdb.models import VCF, Sample
 
@@ -61,3 +67,16 @@ def reload_auto_analyses_for_vcf(vcf_id: int):
     # The VCF's cohort auto-analysis may also have stale node counts
     for catr in CohortAnalysisTemplateRun.objects.filter(cohort=vcf.cohort, **current):
         reload_analysis_nodes(catr.analysis_template_run.analysis_id)
+
+
+@celery.shared_task
+def update_node_warnings_for_replaced_vcfs(vcf_id: int):
+    """ The VCFs this one replaced (#2929): an analysis left reading one isn't reloaded, so its nodes' cards
+        would only show the replacement warning once they next load """
+    q = Q()
+    for replaced_vcf in VCF.objects.filter(replaced_by=vcf_id):
+        q |= Q(cohortnode__cohort__vcf=replaced_vcf)
+        for sample in replaced_vcf.sample_set.select_related("extraction__specimen"):
+            q |= get_nodes_reading_sample_q(sample)
+    if q:
+        update_node_warnings(AnalysisNode.objects.filter(q).distinct())

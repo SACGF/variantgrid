@@ -29,6 +29,7 @@ from analysis.models.nodes.node_allele_frequency import NodeAlleleFrequencyFilte
 from analysis.models.nodes.node_audit_log_mixin import NodeAuditLogMixin
 from analysis.models.nodes.node_display import NodeChip, NodeIcon
 from analysis.models.nodes.node_vcf_filter import NodeVCFFilter
+from analysis.models.nodes.node_version import NodeVersion
 from analysis.models.nodes.stats_cache import (
     get_cached_label_count_for_cohort,
 )
@@ -54,8 +55,9 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
     """ One entry point for a single VCF sample, or every sample belonging to a grouping object
         (an Extraction - the DNA arm's small variant, CNV and exon CNV calls in one node).
 
-        Group levels resolve their samples at query time and OR a per-sample subquery, so nothing
-        is pre-built to go stale as samples are linked to an extraction.
+        Group levels resolve their samples when the node loads and OR a per-sample subquery. The
+        samples resolved are kept on the NodeVersion, so a sample linked or VCF re-sent afterwards
+        changes nothing until the node reloads (#2929) - the warnings name it meanwhile.
 
         Use restrict_to_qc_gene_list to keep track of that as sample_gene_list is cleared when a sample
         changes including in an AnalysisTemplates """
@@ -134,6 +136,23 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         """ The object this node groups on (a Sample at sample level) """
         return getattr(self, self.source_field)
 
+    def _get_source_key(self) -> str:
+        source = self.get_source_object()
+        return f"{self.source_level}:{source and source.pk}"
+
+    def _get_loaded_sample_ids(self) -> Optional[list[int]]:
+        """ The group's samples as this version loaded them - None before it has loaded, or once the
+            editor has picked another source for it """
+        if self.pk is None:
+            return None
+        try:
+            loaded = self.node_version.load_data.get("source_samples")
+        except NodeVersion.DoesNotExist:
+            return None
+        if loaded and loaded["source"] == self._get_source_key():
+            return loaded["sample_ids"]
+        return None
+
     @cached_property
     def _sample_group(self) -> SampleGroup:
         if self.source_level == SampleSourceLevel.SAMPLE:
@@ -141,7 +160,7 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
             # configuration error rather than a group silently narrowing
             return SampleGroup(samples=[self.sample] if self.sample else [])
         return get_sample_group(self.analysis.user, self.source_level, self.get_source_object(),
-                                self.analysis.genome_build)
+                                self.analysis.genome_build, loaded_sample_ids=self._get_loaded_sample_ids())
 
     def get_sample_group(self) -> SampleGroup:
         """ The one place samples are resolved - query, warnings, badge and chips all come from here.
@@ -731,6 +750,13 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         """ A sample the group silently drops - archived VCF, wrong build - is the failure mode that
             bites here, since the user didn't hand pick the samples """
         return super().get_warnings() + self.get_sample_group().warnings
+
+    def _get_load_data(self) -> dict:
+        load_data = super()._get_load_data()
+        if self.is_group_level:
+            load_data["source_samples"] = {"source": self._get_source_key(),
+                                           "sample_ids": [sample.pk for sample in self.get_source_samples()]}
+        return load_data
 
     def save_clone(self):
         sample_filters = list(self.samplenodesamplefilter_set.all())
