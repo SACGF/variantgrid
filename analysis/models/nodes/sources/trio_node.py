@@ -19,6 +19,7 @@ from analysis.models.nodes.family_inheritance import (
     FamilyMember,
     FamilyShape,
     MosaicEitherParentInheritance,
+    SharedByAllAffectedInheritance,
     SimpleFamilyInheritance,
     XLinkedRecessiveInheritance,
     _dominant_requires_affected_parent_error,
@@ -78,6 +79,10 @@ class TrioAnyAffected(AnyAffectedInheritance):
     pass
 
 
+class TrioSharedByAllAffected(SharedByAllAffectedInheritance):
+    pass
+
+
 class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
     FAMILY_SHAPE = FamilyShape(source_field="trio", members=(
         FamilyMember(MOTHER, "Mother", affected_field="mother_affected",
@@ -96,6 +101,7 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
         TrioInheritance.DENOVO: Denovo,
         TrioInheritance.XLINKED_RECESSIVE: XLinkedRecessive,
         TrioInheritance.ANY_AFFECTED: TrioAnyAffected,
+        TrioInheritance.SHARED_BY_ALL_AFFECTED: TrioSharedByAllAffected,
     }
     # Modes calculate_trio_stats precomputes counts for, as named in Trio.STATS_INHERITANCE_MODES
     STATS_INHERITANCE_MODES = {
@@ -166,6 +172,8 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
             "Mother/Father/Proband - filter for recessive/dominant/denovo inheritance. "
             "'Any Affected' returns variants present in at least one affected family "
             "member (collapsing to proband alone if no parent is affected). "
+            "'Shared by all affected' returns the variants every affected member carries, whatever "
+            "the unaffected members have. "
             "'Dominant (mosaic parent)' looks for parental alt reads at a low allele frequency, "
             "so it catches a mosaic parent the germline caller wrote off as 0/0."
         )

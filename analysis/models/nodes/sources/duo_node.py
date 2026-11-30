@@ -19,6 +19,7 @@ from analysis.models.nodes.family_inheritance import (
     FamilyInheritanceNodeMixin,
     FamilyMember,
     FamilyShape,
+    SharedByAllAffectedInheritance,
     SimpleFamilyInheritance,
     XLinkedRecessiveInheritance,
     _dominant_requires_affected_parent_error,
@@ -160,6 +161,10 @@ class DuoAnyAffected(AnyAffectedInheritance, AbstractDuoInheritance):
     pass
 
 
+class DuoSharedByAllAffected(SharedByAllAffectedInheritance, AbstractDuoInheritance):
+    pass
+
+
 def _duo_stub_node(shape: FamilyShape, relationship: DuoRelationship, relative_affected: bool) -> SimpleNamespace:
     """ Stands in for a DuoNode whose duo reads a given way - the editor's zygosity table is built
         once per mode, before any duo is loaded """
@@ -187,6 +192,7 @@ class DuoNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
         DuoInheritance.ABSENT_IN_PARENT: DuoAbsentInParent,
         DuoInheritance.XLINKED_RECESSIVE: DuoXLinkedRecessive,
         DuoInheritance.ANY_AFFECTED: DuoAnyAffected,
+        DuoInheritance.SHARED_BY_ALL_AFFECTED: DuoSharedByAllAffected,
     }
 
     duo = models.ForeignKey(Duo, null=True, on_delete=SET_NULL)
@@ -249,6 +255,8 @@ class DuoNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
             "Proband + one relative - filter for recessive/dominant inheritance, or variants absent in "
             "the parent. 'Any Affected' returns variants present in at least one affected family "
             "member (collapsing to proband alone if the relative is unaffected). "
+            "'Shared by all affected' returns the variants every affected member carries, whatever "
+            "the unaffected members have. "
             "'Dominant (mosaic parent)' looks for parental alt reads at a low allele frequency, "
             "so it catches a mosaic parent the germline caller wrote off as 0/0. "
             "With a sibling rather than a parent the modes ask what the sibling's own affected status "
