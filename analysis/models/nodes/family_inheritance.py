@@ -222,7 +222,8 @@ class AbstractFamilyInheritance(ABC):
         filters = {}
         members = zip(self.family_shape.members, member_zygosities)
         for member, zyg in sorted(members, key=lambda member_zyg: not member_zyg[0].is_proband):
-            filters[self._member_label(member)] = self._zygosity_options(zyg, member.zygosity_requirement(self.node))
+            if zyg:
+                filters[self._member_label(member)] = self._zygosity_options(zyg, member.zygosity_requirement(self.node))
         return ", ".join([f"{k}: {v}" for k, v in filters.items() if v])
 
     @classmethod
@@ -444,6 +445,18 @@ class AnyAffectedInheritance(AbstractFamilyInheritance):
     def get_method(self) -> str:
         names = [s.name for s in self._get_affected_samples()]
         return f"Variant present in at least one affected family member ({', '.join(names)})"
+
+
+class SharedByAllAffectedInheritance(SimpleFamilyInheritance):
+    """ Every affected member carries the variant - what the affected have in common, with no
+        inheritance model on top. The intersection to AnyAffectedInheritance's union: an unaffected
+        member has no zygosity set, so nothing is asked of them (their zygosity requirement included),
+        and with no other member affected it is the proband's variants (#2921) """
+
+    def _get_member_zygosities(self) -> tuple[set, ...]:
+        family = self.family
+        return tuple(self.HAS_VARIANT if member.is_affected(family) else set()
+                     for member in self.family_shape.members)
 
 
 class AbstractMosaicParentInheritance(AbstractFamilyInheritance):

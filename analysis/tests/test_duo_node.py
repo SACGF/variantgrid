@@ -256,6 +256,62 @@ class TestDuoNodeInheritance(TestCase):
         finally:
             self.duo.relative_affected = False
 
+    # ── Shared by all affected (#2921) ────────────────────────────────────────
+
+    def _make_affected_duos(self) -> dict:
+        """ The fixture's two samples as an affected pair, under each relationship """
+        duos = {DuoRelationship.SIBLING: self.duo_sibling_affected}
+        for relationship in (DuoRelationship.MOTHER, DuoRelationship.FATHER):
+            duos[relationship] = self._make_duo(self.duo.user, f"test_duo_affected_{relationship}",
+                                                relationship, relative_affected=True)
+        return duos
+
+    def test_shared_by_all_affected_affected_relative_must_carry_it(self):
+        """ [proband, relative] - mother, father or sibling read the same, with no inheritance error """
+        for relationship, duo in self._make_affected_duos().items():
+            self.assertEqual(DuoNode.get_duo_inheritance_errors(duo, DuoInheritance.SHARED_BY_ALL_AFFECTED), [])
+            node = self._make_node(DuoInheritance.SHARED_BY_ALL_AFFECTED, duo=duo)
+            ids = self._filter_variants(node)
+            self.assertIn(self.dominant_v.pk, ids, relationship)       # EE
+            self.assertIn(self.recessive_v.pk, ids, relationship)      # OE
+            self.assertIn(self.both_hom_alt_v.pk, ids, relationship)   # OO
+            self.assertNotIn(self.absent_v.pk, ids, relationship)      # ER
+            self.assertNotIn(self.parent_only_v.pk, ids, relationship)  # RE
+            self.assertNotIn(self.control_v.pk, ids, relationship)
+            self.assertEqual(f"Proband: HET, HOM_ALT, {duo.relationship_label}: HET, HOM_ALT",
+                             node._get_method_summary())
+
+    def test_shared_by_all_affected_unaffected_relative_is_the_probands_variants(self):
+        relative_no_record_v = self._make_variant("3", 9200, "E.")
+        for duo in (self.duo, self.duo_father, self.duo_sibling):
+            self.assertEqual(DuoNode.get_duo_inheritance_errors(duo, DuoInheritance.SHARED_BY_ALL_AFFECTED), [])
+            for requirement in ZygosityRequirement:
+                node = self._make_node(DuoInheritance.SHARED_BY_ALL_AFFECTED, duo=duo,
+                                       relative_zygosity_requirement=requirement)
+                ids = self._filter_variants(node)
+                for variant in (self.absent_v, self.dominant_v, self.recessive_v, self.both_hom_alt_v,
+                                self.unknown_parent_v, relative_no_record_v):
+                    self.assertIn(variant.pk, ids, (duo, requirement))
+                self.assertNotIn(self.parent_only_v.pk, ids)
+                self.assertNotIn(self.control_v.pk, ids)
+                self.assertEqual("Proband: HET, HOM_ALT", node._get_method_summary())
+
+    def test_shared_by_all_affected_holds_an_affected_relative_to_the_zygosity_requirement(self):
+        node = self._make_node(DuoInheritance.SHARED_BY_ALL_AFFECTED, duo=self.duo_sibling_affected,
+                               relative_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED)
+        self.assertNotIn(self.unknown_parent_v.pk, self._filter_variants(node))  # OU
+        node = self._make_node(DuoInheritance.SHARED_BY_ALL_AFFECTED, duo=self.duo_sibling_affected,
+                               relative_zygosity_requirement=ZygosityRequirement.ALLOW_NO_CALL)
+        ids = self._filter_variants(node)
+        self.assertIn(self.unknown_parent_v.pk, ids)
+        self.assertNotIn(self.absent_v.pk, ids)
+
+    def test_shared_by_all_affected_clone_matches_same_variants(self):
+        node = self._make_node(DuoInheritance.SHARED_BY_ALL_AFFECTED, duo=self.duo_sibling_affected)
+        clone = node.save_clone()
+        self.assertEqual(clone.inheritance, DuoInheritance.SHARED_BY_ALL_AFFECTED)
+        self.assertEqual(self._filter_variants(node), self._filter_variants(clone))
+
     # ── relative_zygosity_requirement (relative only) ─────────────────────────
 
     def test_call_required_excludes_parent_no_call(self):
@@ -377,6 +433,13 @@ class TestDuoNodeInheritance(TestCase):
         entry = data[DuoInheritance.ANY_AFFECTED]
         self.assertTrue(entry['relative_affected'])
         self.assertNotEqual(entry['relative_affected'], entry['relative_unaffected'])
+
+    def test_zygosity_table_shared_by_all_affected_filters_only_an_affected_relative(self):
+        """ Reads the same whoever the relative is, so the row carries no relationship suffix. An
+            unaffected relative's cell is empty, which the editor draws as '--' """
+        entry = DuoNode.get_zygosity_table_data()[DuoInheritance.SHARED_BY_ALL_AFFECTED]
+        self.assertEqual(entry, {"relative_affected": "HET, HOM_ALT", "relative_unaffected": "",
+                                 "proband": "HET, HOM_ALT"})
 
     def test_zygosity_table_mosaic_thresholds_are_on_the_relative_row_only(self):
         """ The relative's row carries the threshold template the editor fills in; the proband row is

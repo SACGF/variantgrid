@@ -7,6 +7,7 @@ from analysis.enums import TrioInheritance
 from analysis.models import Analysis, TrioNode
 from analysis.tests.inheritance_node_mixin import InheritanceNodeTestsMixin
 from annotation.fake_data import get_fake_annotation_version
+from patients.enums import ZygosityRequirement
 from snpdb.enums import BuiltInFilters
 from snpdb.fake_data import DEFAULT_GENOTYPE_VALUES, create_fake_trio, make_cohort_genotype
 from snpdb.models import GenomeBuild
@@ -236,6 +237,69 @@ class TestTrioNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         finally:
             self.trio.mother_affected = True
             self.trio.save()
+
+    # ── SHARED_BY_ALL_AFFECTED (#2921) ────────────────────────────────────────
+
+    def test_shared_by_all_affected_wants_the_affected_mother_to_carry_it(self):
+        """ [proband, mother, father] - the trio's mother is affected, the father isn't """
+        ids = self._filter_variants(self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED))
+        self.assertIn(self.dominant_v.pk, ids)   # EER
+        self.assertIn(self.recessive_v.pk, ids)  # OEE - HET and HOM_ALT both count
+        self.assertNotIn(self.proband_only_v.pk, ids)
+        self.assertNotIn(self.mother_only_v.pk, ids)
+        self.assertNotIn(self.father_only_v.pk, ids)
+
+    def test_shared_by_all_affected_ignores_the_unaffected_father(self):
+        """ Dominant drops what the unaffected father carries - this doesn't look at him at all """
+        father_carrier_v = self._make_variant(6300, "EEE")
+        father_hom_alt_v = self._make_variant(6400, "EOO")
+        father_no_call_v = self._make_variant(6500, "EEU")
+        father_no_record_v = self._make_variant(6600, "EE.")
+        variants = [self.dominant_v, father_carrier_v, father_hom_alt_v, father_no_call_v, father_no_record_v]
+        for requirement in ZygosityRequirement:
+            node = self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED, parent_zygosity_requirement=requirement)
+            ids = self._filter_variants(node)
+            for variant in variants:
+                self.assertIn(variant.pk, ids, requirement)
+        dominant_ids = self._filter_variants(self._make_node(TrioInheritance.DOMINANT))
+        self.assertNotIn(father_carrier_v.pk, dominant_ids)
+
+    def test_shared_by_all_affected_holds_an_affected_parent_to_the_zygosity_requirement(self):
+        mother_no_call_v = self._make_variant(6700, "EUR")
+        node = self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED,
+                               parent_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED)
+        self.assertNotIn(mother_no_call_v.pk, self._filter_variants(node))
+        node = self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED,
+                               parent_zygosity_requirement=ZygosityRequirement.ALLOW_NO_CALL)
+        ids = self._filter_variants(node)
+        self.assertIn(mother_no_call_v.pk, ids)
+        self.assertNotIn(self.proband_only_v.pk, ids)  # a called REF is still not carrying it
+
+    def test_shared_by_all_affected_collapses_to_the_proband_when_no_parent_is_affected(self):
+        self.trio.mother_affected = False
+        self.trio.save()
+        try:
+            node = self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED)
+            ids = self._filter_variants(node)
+            self.assertIn(self.proband_only_v.pk, ids)
+            self.assertIn(self.dominant_v.pk, ids)
+            self.assertNotIn(self.mother_only_v.pk, ids)
+            self.assertEqual("Proband: HET, HOM_ALT", node._get_method_summary())
+        finally:
+            self.trio.mother_affected = True
+            self.trio.save()
+
+    def test_shared_by_all_affected_method_names_the_affected_members(self):
+        node = self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED)
+        self.assertEqual("Proband: HET, HOM_ALT, Mother: HET, HOM_ALT", node._get_method_summary())
+
+    def test_shared_by_all_affected_counts_live(self):
+        """ No precomputed trio stats bucket is this mode """
+        node = self._make_node(TrioInheritance.SHARED_BY_ALL_AFFECTED)
+        with mock.patch(
+                "analysis.models.nodes.sources.cohort_node.get_cached_label_count_for_cohort",
+                return_value=999999):
+            self.assertIsNone(node._get_cached_label_count(BuiltInFilters.TOTAL))
 
     # ── Cached label counts vs parent restriction ──────────────────────────────
 

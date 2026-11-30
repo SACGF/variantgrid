@@ -66,6 +66,7 @@ class TrioInheritance(models.TextChoices):
     DENOVO = 'N', "Denovo"
     XLINKED_RECESSIVE = 'X', "X-Linked Recessive"
     ANY_AFFECTED = 'Y', 'Any Affected (variant in ≥1 affected)'
+    SHARED_BY_ALL_AFFECTED = 'S', 'Shared by all affected'
 
 
 class QuadInheritance(models.TextChoices):
@@ -77,6 +78,7 @@ class QuadInheritance(models.TextChoices):
     DENOVO = 'N', 'Denovo'
     XLINKED_RECESSIVE = 'X', 'X-Linked Recessive'
     ANY_AFFECTED = 'Y', 'Any Affected (variant in ≥1 affected)'
+    SHARED_BY_ALL_AFFECTED = 'S', 'Shared by all affected'
 
 
 class DuoInheritance(models.TextChoices):
@@ -90,6 +92,7 @@ class DuoInheritance(models.TextChoices):
     ABSENT_IN_PARENT = 'N', 'Absent in parent'
     XLINKED_RECESSIVE = 'X', 'X-Linked Recessive'
     ANY_AFFECTED = 'Y', 'Any Affected (variant in ≥1 affected)'
+    SHARED_BY_ALL_AFFECTED = 'S', 'Shared by all affected'
 
 
 class GroupOperation(models.TextChoices):

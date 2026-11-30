@@ -205,6 +205,27 @@ class InheritanceNodeTestsMixin:
     def test_any_affected_always_valid_no_errors(self):
         self.assertEqual(self._get_inheritance_errors(self.INHERITANCE.ANY_AFFECTED), [])
 
+    # ── SHARED_BY_ALL_AFFECTED (#2921) ────────────────────────────────────────
+
+    def test_shared_by_all_affected_is_a_source_node_with_no_errors(self):
+        mode = self.INHERITANCE.SHARED_BY_ALL_AFFECTED
+        self.assertEqual(self._make_node(mode).max_inputs, 0)
+        self.assertEqual(self._get_inheritance_errors(mode), [])
+
+    def test_shared_by_all_affected_needs_the_proband_to_carry_it(self):
+        ids = self._filter_variants(self._make_node(self.INHERITANCE.SHARED_BY_ALL_AFFECTED))
+        self.assertNotIn(self.control_v.pk, ids)
+
+    def test_shared_by_all_affected_node_name(self):
+        node = self._make_node(self.INHERITANCE.SHARED_BY_ALL_AFFECTED)
+        self.assertEqual("Shared by all affected", node.get_node_name().split("\n")[1])
+
+    def test_shared_by_all_affected_clone_matches_same_variants(self):
+        node = self._make_node(self.INHERITANCE.SHARED_BY_ALL_AFFECTED)
+        clone = node.save_clone()
+        self.assertEqual(clone.inheritance, self.INHERITANCE.SHARED_BY_ALL_AFFECTED)
+        self.assertEqual(self._filter_variants(node), self._filter_variants(clone))
+
     # ── Zygosity table ────────────────────────────────────────────────────────
 
     def test_zygosity_table_all_recessive_two_line_cells(self):
@@ -219,6 +240,16 @@ class InheritanceNodeTestsMixin:
     def test_zygosity_table_any_affected_proband_has_variant(self):
         data = self.NODE_CLASS.get_zygosity_table_data()
         self.assertTrue(data[self.INHERITANCE.ANY_AFFECTED]['proband'])
+
+    def test_zygosity_table_shared_by_all_affected_filters_only_the_affected(self):
+        """ An unaffected member's cell is empty, which the editor draws as '--' """
+        entry = self.NODE_CLASS.get_zygosity_table_data()[self.INHERITANCE.SHARED_BY_ALL_AFFECTED]
+        self.assertEqual(entry['proband'], "HET, HOM_ALT")
+        for member in self.NODE_CLASS.FAMILY_SHAPE.members:
+            if not member.is_proband:
+                self.assertEqual(entry[f'{member.role}_affected'], "HET, HOM_ALT", member.role)
+                self.assertEqual(entry[f'{member.role}_unaffected'], "", member.role)
+        self.assertEqual([k for k in entry if k.startswith('other_filters_')], [])
 
     def test_zygosity_table_xlinked_has_chr_x_other_filter(self):
         data = self.NODE_CLASS.get_zygosity_table_data()
