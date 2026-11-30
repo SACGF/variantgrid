@@ -29,6 +29,7 @@ from seqauto.models.models_upload import BackendVCF
 from seqauto.seqauto_permissions import can_write_seqauto
 from seqauto.signals.signals_list import backend_vcf_import_start_signal
 from snpdb.enums import ImportSource, ImportStatus, VariantOrigin
+from snpdb.models.models_vcf import VCF
 from upload.models.models import FileUpload, SimpleVCFImportInfo, UploadedVCF, UploadUserError
 
 MIXED_ENRICHMENT_KIT_MESSAGE = "Joint called VCF spans sequencing runs with different enrichment kits - " \
@@ -148,6 +149,10 @@ def link_samples_and_vcfs_to_sequencing(backend_vcf, replace_existing=False, upl
                 existing_vcfs = ", ".join([str(vfsr.vcf) for vfsr in existing])
                 logging.info("Removing existing VCFs linked against run: %s / sequencing_sample=%s",
                              existing_vcfs, sequencing_sample)
+                # The earlier VCF keeps its data for the work already done on it, marked so that work can
+                # say what replaced it (#2929). A reloaded pipeline relinks its own VCF, which replaces nothing
+                VCF.objects.filter(pk__in=existing.exclude(vcf=vcf).values("vcf")) \
+                    .update(replaced_by=vcf, replaced_date=timezone.now())
                 existing.delete()
 
             VCFFromSequencingRun.objects.create(sequencing_run=sequencing_run,

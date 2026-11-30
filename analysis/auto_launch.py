@@ -10,6 +10,10 @@ what the run is for:
     taking the group as its variable so it reads every VCF the group has. A TSO 500 pair's DNA and RNA arms
     are two extractions of one specimen, so a Specimen rule gives one analysis per case.
 
+A re-sent VCF (one that replaced an earlier VCF from the same caller on the run, #2929) reloads the group's
+analysis in place - its sample node leaves the replaced sample out - unless someone has tagged, classified
+or locked that analysis: then it is left as it was and a new analysis is launched beside it.
+
 A group launches once every file the pipeline registered for it on that run (the SingleSampleVCFs of its
 SequencingSamples) has imported. Any of those in error stops the launch, with an event saying why (logged once,
 and also checked when the import fails, so a failure on the last file to arrive is reported) - an incomplete case
@@ -258,6 +262,15 @@ def auto_launch_group_analyses_for_failed_file(path: str):
             auto_launch_group_analyses_for_sample(sample.vcf.user, sample, reload_existing=False)
 
 
+def _resent_after_work(sample: Sample, template_run: AnalysisTemplateRun) -> bool:
+    """ The sample's VCF re-sent one that template_run's analysis read, and someone has worked from that analysis.
+        It keeps the calls it was worked from (its nodes warn of the replacement), and a new analysis is launched
+        beside it (#2929) """
+    replaced_dates = sample.vcf.replaced_vcfs.values_list("replaced_date", flat=True)
+    resent_since_launch = any(d and d > template_run.created for d in replaced_dates)
+    return resent_since_launch and template_run.analysis.has_user_work
+
+
 def _launch_or_reload_group_analysis(user, sample: Sample, analysis_template: AnalysisTemplate,
                                      level: SampleSourceLevel, group, sequencing_run: Optional[SequencingRun],
                                      reload_existing: bool):
@@ -266,8 +279,8 @@ def _launch_or_reload_group_analysis(user, sample: Sample, analysis_template: An
     with advisory_lock(lock_name, group.pk):
         existing = GroupAnalysisTemplateRun.objects.filter(template=analysis_template, source_level=level,
                                                            sequencing_run=sequencing_run,
-                                                           **{group_field: group}).first()
-        if existing:
+                                                           **{group_field: group}).order_by("pk").last()
+        if existing and not _resent_after_work(sample, existing.analysis_template_run):
             if reload_existing:
                 reload_analysis_nodes(existing.analysis_template_run.analysis_id)
             return

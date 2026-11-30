@@ -12,6 +12,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from library.guardian_utils import assign_permission_to_user_and_groups
+from library.utils import get_single_element
 from patients.enums import MatchStatus, NucleicAcid
 from patients.models import Extraction, Patient, Specimen
 from seqauto.enums import DataGeneration
@@ -33,6 +34,7 @@ from seqauto.models import (
 )
 from seqauto.serializers.sequencing_serializers import SampleSheetSerializer
 from seqauto.upload_links import create_backend_vcf_links, link_samples_and_vcfs_to_sequencing
+from seqauto.views import _get_sequencing_run_vcfs
 from snpdb.enums import ImportSource
 from snpdb.models import VCF, Sample
 from upload.models import FileUpload, UploadedVCF
@@ -266,6 +268,21 @@ class ExtractionCarriedDownToSamplesTest(TestCase):
         linked = VCFFromSequencingRun.objects.filter(sequencing_run=self.sequencing_run)
         self.assertEqual([second.vcf], [vfsr.vcf for vfsr in linked])
         self.assertNotEqual(first.vcf, second.vcf)
+        # #2929 - the earlier VCF is kept and says what replaced it
+        first.vcf.refresh_from_db()
+        self.assertEqual(first.vcf.replaced_by, second.vcf)
+        self.assertIsNotNone(first.vcf.replaced_date)
+        self.assertIsNone(second.vcf.replaced_by)
+
+        third = self._send_vcf(first.vcf.uploadedvcf.file_upload.path)
+        first.vcf.refresh_from_db()
+        self.assertEqual(first.vcf.latest_replacement, third.vcf)
+
+        # The run page lists the earlier VCFs under the one that replaced them
+        run_vcfs = _get_sequencing_run_vcfs(self.sequencing_run, self.sample_sheet, self.user)
+        run_vcf = get_single_element(run_vcfs["single_sample_vcfs"].values())
+        self.assertEqual(run_vcf.vcf, third.vcf)
+        self.assertEqual(run_vcf.replaced_vcfs, [second.vcf])
 
     def test_the_runs_joint_called_vcf_stays(self):
         """ A joint-called VCF holding the arm's sample isn't the arm's to replace """

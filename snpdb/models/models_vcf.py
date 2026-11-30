@@ -1,6 +1,6 @@
 """
 The imported VCF and its samples: `VCF` (header, which FORMAT/INFO fields carried depths, genotype, copy number,
-import status, archive state), `Sample`, the header's `VCFInfo` / `VCFFormat` / `VCFFilter`, `SampleFilePath`
+import status, archive state, the VCF that replaced it when a pipeline re-sent the file), `Sample`, the header's `VCFInfo` / `VCFFormat` / `VCFFilter`, `SampleFilePath`
 (BAM/CRAM), `SamplePloidy` (a ploidy caller's sex karyotype, which `Sample.detected_sex` prefers),
 per-sample stats and locus counts, and `VCFSourceSettings` (import tweaks keyed on the `source`
 header). The `has_*` properties say which genotype data the file actually had, so callers can hide filters that
@@ -115,6 +115,12 @@ class VCF(GuardianPermissionsMixin, DataArchiveMixin, PreviewModelMixin):
     # Set if the async archive task raised; holds the error message. Cleared when a fresh
     # archive is queued (mark_vcf_archive_started) or once successfully archived.
     data_archive_error = models.TextField(null=True, blank=True)
+    # A pipeline re-sent this VCF's file (#2929). This VCF stays a successful import, as the record of what
+    # existing analyses and classifications read, so the replacement is a field beside the status, as
+    # data_archived_date is. Set where the re-send unlinks this VCF from its sequencing run
+    # (seqauto/upload_links.py:link_samples_and_vcfs_to_sequencing)
+    replaced_by = models.ForeignKey('self', null=True, blank=True, on_delete=SET_NULL, related_name="replaced_vcfs")
+    replaced_date = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = 'VCF'
@@ -140,6 +146,17 @@ class VCF(GuardianPermissionsMixin, DataArchiveMixin, PreviewModelMixin):
     def data_archive_failed(self) -> bool:
         """ True when the last archive attempt errored and the VCF is still un-archived. """
         return bool(self.data_archive_error) and not self.data_archived
+
+    @cached_property
+    def latest_replacement(self) -> Optional['VCF']:
+        """ The VCF at the end of the replaced_by chain - a file re-sent twice names the latest """
+        latest = None
+        vcf = self
+        seen = {self.pk}
+        while (vcf := vcf.replaced_by) and vcf.pk not in seen:
+            seen.add(vcf.pk)
+            latest = vcf
+        return latest
 
     @classmethod
     def preview_icon(cls) -> str:

@@ -342,6 +342,7 @@ $(document).ready(function() {
     {% vcf_history_trail vcf %}
     <h1>VCF: {{ vcf.name }}</h1>
     {% include "snpdb/data/_data_archived_banner.html" with obj=vcf restore_url_name='restore_vcf' %}
+    {% include "snpdb/data/_vcf_replaced_banner.html" %}
 {% else %}
     <h1>Cohort: {{ cohort.name }}</h1>
     {% if cohort.data_archived %}

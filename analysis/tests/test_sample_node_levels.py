@@ -409,6 +409,15 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         self.assertEqual(node.get_source_samples(), [self.snv_sample])
         self.assertTrue(any("archived" in w for w in node.get_warnings()))
 
+    def test_replaced_vcf_warned_on_a_sample_node(self):
+        """ #2929 - a hand picked sample keeps reading the earlier VCF, and says what replaced it """
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+
+        node = self._node(SampleSourceLevel.SAMPLE, Sample.objects.get(pk=self.cnv_sample.pk))
+        self.assertTrue(any(f"replaced by VCF '{resent.vcf}'" in w for w in node.get_warnings()))
+        self.assertNotIn(self.cnv_sample, self._extraction_node().get_source_samples())
+
     def test_exclusions_surface_at_specimen_and_patient_level(self):
         """ The failure mode a group has that a hand picked sample doesn't - a whole arm quietly
             dropping because its VCF was archived """

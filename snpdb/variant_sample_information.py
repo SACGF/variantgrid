@@ -303,7 +303,7 @@ class VariantZygosityCounts:
                              "patient_mondo": StringAgg(ontology_path, Value('|'), filter=q_mondo,
                                                         distinct=True, output_field=TextField())}
         samples_qs = Sample.objects.filter(pk__in=sample_ids).order_by("pk").annotate(**annotation_kwargs)
-        sample_values = samples_qs.values("vcf__allele_frequency_percent", *COPY_SAMPLE_FIELDS,
+        sample_values = samples_qs.values("vcf__allele_frequency_percent", "vcf__replaced_by", *COPY_SAMPLE_FIELDS,
                                           *SAMPLE_DETAIL_FIELDS, *list(annotation_kwargs.keys()))
         return {s_values["id"]: s_values for s_values in sample_values}
 
@@ -500,6 +500,7 @@ class VariantSampleGenotypes(VariantZygosityCounts):
             "sample_url": reverse("view_sample", kwargs={"sample_id": sample_id}),
             "patient": row["sample__patient"],  # Phenotype graphs count distinct patients, not samples
             "vcf": row["sample__vcf__name"],
+            "vcf_replaced": row["vcf__replaced_by"] is not None,  # Re-sent, a newer VCF has the sample's calls (#2929)
             "zygosity": row["zygosity"],
             "allele_frequency": row["allele_frequency"],
             "allele_frequency_unit": allele_frequency_unit,  # Graphs need a number, not the display value

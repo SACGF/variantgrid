@@ -30,4 +30,10 @@
     {% else %}
         {{ run_vcf.label }}: {{ run_vcf.vcf }}
     {% endif %}
+    {% for replaced_vcf in run_vcf.replaced_vcfs %}
+        <div class="ml-4 text-muted">
+            <span class="badge badge-warning" title="Re-sent on {{ replaced_vcf.replaced_date|date:'Y-m-d' }} - existing analyses and classifications still read it">replaced</span>
+            <a href="{% url 'view_vcf' replaced_vcf.pk %}">{{ replaced_vcf }}</a>
+        </div>
+    {% endfor %}
 </li>

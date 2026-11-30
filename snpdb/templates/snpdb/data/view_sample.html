@@ -182,6 +182,7 @@ $(document).ready(function() {
     {% vcf_history_trail sample.vcf %}
 
     <h1>Sample: {{ sample.name }}</h1>
+    {% include "snpdb/data/_vcf_replaced_banner.html" with vcf=sample.vcf %}
 
     <div id="sample-tabs">
         <ul class="nav nav-tabs mb-4" role="tablist">

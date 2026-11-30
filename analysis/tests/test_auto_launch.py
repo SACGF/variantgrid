@@ -18,6 +18,7 @@ from analysis.enums import AnalysisTemplateRunTrigger, AnalysisTemplateType
 from analysis.forms.forms import AutoLaunchAnalysisTemplateForm
 from analysis.models.models_analysis import (
     Analysis,
+    AnalysisLock,
     AnalysisTemplate,
     AnalysisTemplateRun,
     AnalysisVariable,
@@ -108,10 +109,15 @@ class AutoLaunchTestBase(TestCase):
                                 for caller in callers]
         return sequencing_run, arms
 
-    def _import(self, extraction, single_sample_vcf=None, import_status=ImportStatus.SUCCESS) -> Sample:
+    def _import(self, extraction, single_sample_vcf=None, import_status=ImportStatus.SUCCESS,
+                replaces: Sample = None) -> Sample:
+        """ replaces - the sample whose VCF this re-sends, marked as the sequencing link marks it """
         name = single_sample_vcf.path if single_sample_vcf else f"upload_{extraction and extraction.reference_id}"
         vcf = VCF.objects.create(name=name, date=timezone.now(), user=self.user, genotype_samples=1,
                                  genome_build=self.grch37, import_status=import_status, source="DRAGEN")
+        if replaces:
+            VCF.objects.filter(pk=replaces.vcf_id).update(replaced_by=vcf, replaced_date=timezone.now())
+            VCFFromSequencingRun.objects.filter(vcf=replaces.vcf).delete()
         sample = Sample.objects.create(vcf=vcf, name=name, import_status=import_status, extraction=extraction)
         assign_permission_to_user_and_groups(self.user, vcf)
         assign_permission_to_user_and_groups(self.user, sample)
@@ -210,6 +216,44 @@ class AutoLaunchGroupTestCase(AutoLaunchTestBase):
                 sample.extraction = self.dna
                 sample.save()
             task.si.assert_called_once_with(sample.pk)
+
+
+    def _launch_and_resend(self):
+        """ A whole run launched, then the DNA arm's first file re-sent """
+        _, arms = self._make_run("RUN1")
+        samples = [self._import(extraction, single_sample_vcf)
+                   for extraction, single_sample_vcfs in arms.items() for single_sample_vcf in single_sample_vcfs]
+        first_run = self._runs().get()
+        return first_run, samples[0], arms[self.dna][0]
+
+    def test_resend_reloads_an_analysis_nobody_worked_in(self):
+        """ #2929 - in place, with the group node leaving the replaced sample out """
+        first_run, replaced, single_sample_vcf = self._launch_and_resend()
+        with patch("analysis.auto_launch.reload_analysis_nodes") as reload:
+            resent = self._import(self.dna, single_sample_vcf, replaces=replaced)
+        reload.assert_called_once_with(first_run.analysis_template_run.analysis_id)
+        self.assertEqual(self._runs().count(), 1)
+
+        node = SampleNode.objects.get(analysis=first_run.analysis_template_run.analysis)
+        group = node.get_sample_group()
+        self.assertIn(resent, group.samples)
+        self.assertNotIn(replaced, group.samples)
+        self.assertIn(f"was replaced by VCF '{resent.vcf}'", " ".join(group.warnings))
+
+    def test_resend_launches_beside_a_worked_in_analysis(self):
+        """ #2929 - a locked analysis keeps the calls it was worked from, and later imports reload the new one """
+        first_run, replaced, single_sample_vcf = self._launch_and_resend()
+        AnalysisLock.objects.create(analysis=first_run.analysis_template_run.analysis, locked=True,
+                                    user=self.user, date=timezone.now())
+        with patch("analysis.auto_launch.reload_analysis_nodes") as reload:
+            resent = self._import(self.dna, single_sample_vcf, replaces=replaced)
+            reload.assert_not_called()
+            latest_run = self._runs().order_by("pk").last()
+            self.assertNotEqual(latest_run, first_run)
+
+            auto_launch_group_analyses_for_sample(self.user, resent)
+            reload.assert_called_once_with(latest_run.analysis_template_run.analysis_id)
+        self.assertEqual(self._runs().count(), 2)
 
 
 class AutoLaunchSampleAndGroupTestCase(AutoLaunchTestBase):
