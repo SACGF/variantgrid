@@ -29,19 +29,13 @@ from patients.enums import Zygosity, ZygosityRequirement
 from snpdb.models import Quad
 
 
-class SimpleQuadInheritance(SimpleFamilyInheritance):
-    def get_method(self) -> str:
-        mum_z, dad_z, prob_z, sib_z = self._get_member_zygosities()
-        return f"Mother:{mum_z} Father:{dad_z} Proband:{prob_z} Sibling:{sib_z}"
-
-
-class QuadRecessive(SimpleQuadInheritance):
+class QuadRecessive(SimpleFamilyInheritance):
     def _get_member_zygosities(self) -> tuple[set, set, set, set]:
         sibling_zyg = self.sibling_zygosities(self.node.quad.sibling_affected, {Zygosity.HOM_ALT})
         return {Zygosity.HET}, {Zygosity.HET}, {Zygosity.HOM_ALT}, sibling_zyg
 
 
-class QuadDominant(DominantInheritance, SimpleQuadInheritance):
+class QuadDominant(DominantInheritance):
     pass
 
 
@@ -49,7 +43,7 @@ class QuadMosaicParent(MosaicEitherParentInheritance):
     pass
 
 
-class QuadDenovo(DenovoInheritance, SimpleQuadInheritance):
+class QuadDenovo(DenovoInheritance):
     """ Neither parent carries it. An unaffected sibling doesn't either - the strongest de novo
         confirmation - while an affected one shares it, as parental germline mosaicism passes the
         same new variant to both children (#2920) """
@@ -59,9 +53,7 @@ class QuadDenovo(DenovoInheritance, SimpleQuadInheritance):
         return self.NO_VARIANT, self.NO_VARIANT, self.HAS_VARIANT, sibling_zyg
 
 
-class QuadXLinkedRecessive(XLinkedRecessiveInheritance, SimpleQuadInheritance):
-    get_method = SimpleQuadInheritance.get_method  # Quad modes summarise as their raw member sets
-
+class QuadXLinkedRecessive(XLinkedRecessiveInheritance):
     def _get_member_zygosities(self) -> tuple[set, set, set, set]:
         # Father not checked (set()); sibling filtered by affected status
         sibling_zyg = self.sibling_zygosities(self.node.quad.sibling_affected, {Zygosity.HOM_ALT})

@@ -422,7 +422,39 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
             node = self._make_node(mode, quad=self.quad, sibling_zygosity_requirement=sibling_requirement)
             self.assertIn(unaffected_sibling_no_call_v.pk, self._filter_variants(node), sibling_requirement)
 
+    # ── Method summary ────────────────────────────────────────────────────────
+
+    def test_method_summary_names_each_members_zygosities(self):
+        """ Every mode reads like the Trio's - zygosity names per member, not Python sets (#2933) """
+        proband_name = self.quad_aff.proband.sample.name
+        sibling_name = self.quad_aff.sibling.sample.name
+        mosaic = ("Proband: HET, HOM_ALT, and either parent (HET, REF) with ≥2 alt reads at AF ≤ 0.35 "
+                  "while the other (REF) has <2 alt reads; Sibling: HET, HOM_ALT")
+        expected = {
+            QuadInheritance.RECESSIVE: "Proband: HOM_ALT, Mother: HET, Father: HET, Sibling: HOM_ALT",
+            QuadInheritance.ALL_RECESSIVE: ("AR (Proband: HOM_ALT, Mother: HET, Father: HET, Sibling: HOM_ALT) "
+                                            "OR XLR (Proband: HOM_ALT, Mother: HET, Sibling: HOM_ALT; chrX only)"),
+            QuadInheritance.COMPOUND_HET: "Proband: HET, >=2 hits in gene from (mum OR dad), sibling HET for each hit",
+            QuadInheritance.DOMINANT: "Proband: HET, HOM_ALT, Mother: REF, Father: REF, Sibling: HET, HOM_ALT",
+            QuadInheritance.MOSAIC_PARENT: mosaic,
+            QuadInheritance.DENOVO: "Proband: HET, HOM_ALT, Mother: REF, Father: REF, Sibling: HET, HOM_ALT",
+            QuadInheritance.XLINKED_RECESSIVE: "Proband: HOM_ALT, Mother: HET, Sibling: HOM_ALT and contig name = 'X'",
+            QuadInheritance.ANY_AFFECTED: ("Variant present in at least one affected family member "
+                                           f"({proband_name}, {sibling_name})"),
+            QuadInheritance.SHARED_BY_ALL_AFFECTED: "Proband: HET, HOM_ALT, Sibling: HET, HOM_ALT",
+        }
+        self.assertEqual(set(QuadInheritance), set(expected))
+        for mode, method in expected.items():
+            handler = QuadNode.INHERITANCE_CLASSES[mode](QuadNode(quad=self.quad_aff, inheritance=mode))
+            self.assertEqual(method, handler.get_method(), mode)
+
     # ── Zygosity table ────────────────────────────────────────────────────────
+
+    def test_zygosity_table_unfiltered_member_is_blank(self):
+        """ A member a mode asks nothing of is blank, which the editor draws as '--' in every mode """
+        table = QuadNode.get_zygosity_table_data()
+        for mode in (QuadInheritance.ANY_AFFECTED, QuadInheritance.SHARED_BY_ALL_AFFECTED):
+            self.assertEqual("", table[mode]["mother_unaffected"], mode)
 
     def test_zygosity_table_all_recessive_sibling_varies_with_affected_status(self):
         """ Both branches read the sibling's affected status, so the cell is split like the modes it ORs """
