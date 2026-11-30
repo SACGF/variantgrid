@@ -69,7 +69,13 @@ class SequencerModelSerializer(serializers.ModelSerializer):
 
     @staticmethod
     def get_object(validated_data):
-        return SequencerModel.objects.get(model=validated_data["model"])
+        """ The model must already have been created (api/v1/sequencer_model) """
+        model = validated_data["model"]
+        try:
+            return SequencerModel.objects.get(model=model)
+        except SequencerModel.DoesNotExist as exc:
+            raise serializers.ValidationError(
+                f"SequencerModel '{model}' not found - create it at api/v1/sequencer_model first") from exc
 
 
 class SequencerSerializer(serializers.ModelSerializer):
