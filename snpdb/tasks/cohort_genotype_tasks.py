@@ -273,7 +273,11 @@ def common_variant_classified_task(variant_id, common_filter_id):
         variant = Variant.objects.get(pk=variant_id)
         common_filter = CohortGenotypeCommonFilterVersion.objects.get(pk=common_filter_id)
 
-        # We should only be called if CommonVariantClassified doesn't exist
+        # Callers skip variants that already have a CommonVariantClassified, but it is only created once this
+        # finishes, so a variant can be queued again while its first task waits - the later ones have nothing to do
+        if CommonVariantClassified.objects.filter(variant=variant, common_filter=common_filter).exists():
+            logging.info("common_variant_classified_task(%s, %s) already handled", variant, common_filter)
+            return
         logging.info("common_variant_classified_task(%s, %s)", str(variant), str(common_filter))
 
         delete_ids_by_partition = {}
@@ -288,7 +292,8 @@ def common_variant_classified_task(variant_id, common_filter_id):
                 cg.collection = uncommon
                 insert_sql = model_to_insert_sql([cg], ignore_fields=['id'],
                                                  db_table=uncommon.get_partition_table())[0]
-                run_sql(insert_sql)
+                # A concurrent duplicate task may have moved it already, in which case the common row is just removed
+                run_sql(insert_sql + " ON CONFLICT DO NOTHING")
             if delete_ids:
                 delete_ids_by_partition[cgc.get_partition_table()] = delete_ids
 
@@ -302,7 +307,7 @@ def common_variant_classified_task(variant_id, common_filter_id):
                 CohortGenotype.objects.filter(pk__in=delete_ids).delete()
 
         # When it's completed - we can create the record
-        CommonVariantClassified.objects.create(variant=variant, common_filter=common_filter)
+        CommonVariantClassified.objects.get_or_create(variant=variant, common_filter=common_filter)
     except:
         log_traceback()
         raise
