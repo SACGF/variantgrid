@@ -129,6 +129,7 @@ class ClassificationGroupingExportFilter:
         # could we build the ordering into AlleleOriginGrouping?
         groupings = groupings.order_by(
             allele_sort_column,
+            'allele_origin_grouping__allele__pk',
             'allele_origin_grouping__pk',
             'allele_origin_grouping__allele_origin_bucket',
             'allele_origin_grouping__testing_context_bucket',
