@@ -48,6 +48,20 @@ class ClassificationGroupingExportFilter:
     def date_str(self):
         return local_date_string()
 
+    @property
+    def summary(self):
+        parts = [f"Downloaded By: {self.user}"]
+        if lab_mode := self.lab_mode:
+            if lab_mode == "custom-labs" and self.include_sources:
+                parts.append("Lab Filter:" + ", ".join(lab.name for lab in sorted(self.include_sources)))
+            else:
+                parts.append(f"Lab Filter: {lab_mode}")
+        if allele_origin := self.allele_origin:
+            parts.append(f"Allele Origin: {allele_origin.label}")
+        if since := self.since:
+            parts.append(f"Since: {since:%Y-%m-%d}")
+        return " | ".join(parts)
+
     @classmethod
     def from_request(cls, request: HttpRequest) -> 'ClassificationGroupingExportFilter':
         exclude_sources = None
