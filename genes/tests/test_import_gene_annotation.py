@@ -5,6 +5,9 @@ import json
 from django.test import TestCase
 
 from genes.enums import AnnotationConsortium, GeneSymbolAliasSource
+from genes.management.commands.import_cdot_gene_annotation_release import (
+    create_gene_annotation_release,
+)
 from genes.management.commands.import_gene_annotation import Command as GeneAnnotationCommand
 from genes.models import (
     CdotDataVersion,
@@ -126,9 +129,11 @@ class ImportCdotDataTest(TestCase):
 
 
 class ImportCdotAltAlignmentsTest(TestCase):
-    """ cdot data from 0.2.37 has every alignment of a transcript, on contigs up to GRCh38.p14 (#2937) """
+    """ cdot data from 0.2.37 has every alignment of a transcript, on contigs up to GRCh38.p14, and a few on
+        contigs no current assembly report has, which are skipped (#2937) """
     URL = "https://ftp.ncbi.nlm.nih.gov/genomes/all/annotation_releases/9606/GCF_000001405.40-RS_2025_08/GCF_000001405.40_GRCh38.p14_genomic.gff.gz"
     P14_PATCH = "NW_025791821.1"  # HG1532_PATCH, new in GRCh38.p14
+    UNKNOWN_CONTIG = "NT_187507.1"  # In cdot's historical RefSeq GRCh38 data, not in p13 or p14
 
     def test_par_and_patch_transcripts(self):
         genome_build = GenomeBuild.grch38()
@@ -146,13 +151,16 @@ class ImportCdotAltAlignmentsTest(TestCase):
             "genes": {"1": {"gene_symbol": "PARGENE", "url": self.URL, "biotype": ["protein_coding"]}},
             "transcripts": {
                 "NM_000001.1": _transcript("NC_000023.11", {"NC_000024.10": [alignment],
-                                                            "NT_187633.1": [alignment]}),
+                                                            "NT_187633.1": [alignment],
+                                                            self.UNKNOWN_CONTIG: [alignment]}),
                 "NM_000002.1": _transcript(self.P14_PATCH),
+                "NM_000003.1": _transcript(self.UNKNOWN_CONTIG),
             },
         }
         with gzip.open(io.BytesIO(gzip.compress(json.dumps(cdot_data).encode())), "rb") as f:
             GeneAnnotationCommand.import_cdot_data_file(genome_build, AnnotationConsortium.REFSEQ, f,
                                                         GeneAnnotationCommand.read_cdot_version(f))
+        release = create_gene_annotation_release(genome_build, AnnotationConsortium.REFSEQ, 1, cdot_data, "0.2.37")
 
         par_tv = TranscriptVersion.objects.get(genome_build=genome_build, transcript_id="NM_000001")
         self.assertEqual({"NC_000023.11", "NC_000024.10", "NT_187633.1"},
@@ -162,3 +170,7 @@ class ImportCdotAltAlignmentsTest(TestCase):
         patch_tv = TranscriptVersion.objects.get(genome_build=genome_build, transcript_id="NM_000002")
         self.assertEqual(self.P14_PATCH, patch_tv.contig.refseq_accession)
         self.assertEqual(set(), patch_tv.get_chromosomes())
+
+        self.assertFalse(TranscriptVersion.objects.filter(genome_build=genome_build, transcript_id="NM_000003").exists())
+        self.assertEqual({par_tv.pk, patch_tv.pk},
+                         set(release.releasetranscriptversion_set.values_list("transcript_version", flat=True)))

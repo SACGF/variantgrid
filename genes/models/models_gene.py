@@ -1325,15 +1325,17 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         return self.CANONICAL_SCORES.get(self.canonical_tag, 0)
 
     def get_contigs(self) -> set[Contig]:
-        """ Every contig the transcript aligns to: its primary contig, the chrY copy of a PAR transcript, alt loci
-            and patches. cdot data before 0.2.37 has no 'alt_alignments', only the contigs in 'other_chroms' """
+        """ Every contig of this build the transcript aligns to: its primary contig, the chrY copy of a PAR transcript,
+            alt loci and patches (not ones the build doesn't have). cdot data before 0.2.37 has no 'alt_alignments',
+            only the contigs in 'other_chroms' """
         build_data = self.genome_build_data
         contigs = {build_data["contig"]}
         if alt_alignments := build_data.get("alt_alignments"):
             contigs.update(alt_alignments)
         elif other_contigs := build_data.get("other_chroms"):
             contigs.update(other_contigs)
-        return {self.genome_build.chrom_contig_mappings[c] for c in contigs}
+        chrom_contig_mappings = self.genome_build.chrom_contig_mappings
+        return {chrom_contig_mappings[c] for c in contigs if c in chrom_contig_mappings}
 
     def get_chromosome_contigs(self) -> set[Contig]:
         """ get_contigs() without alt loci and patches, which most genes with an alternate haplotype are also on """

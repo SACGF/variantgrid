@@ -1,5 +1,6 @@
 import logging
 import time
+from collections import Counter
 
 import ijson
 from django.core.management.base import BaseCommand
@@ -21,6 +22,12 @@ from genes.transcript_parts import get_cdot_transcript_id_and_version
 from library.utils import invert_dict
 from library.utils.file_utils import open_handle_gzip
 from snpdb.models.models_genome import GenomeBuild
+
+
+def is_on_known_contig(genome_build: GenomeBuild, build_data: dict) -> bool:
+    """ cdot's historical GFFs align a few RefSeq transcripts only to contigs no current assembly report has
+        (patches GRCh37.p13 retired). Nothing can map onto them, so they are skipped rather than added (#2937) """
+    return build_data["contig"] in genome_build.chrom_contig_mappings
 
 
 class GeneAnnotationImportManager:
@@ -286,16 +293,21 @@ class Command(BaseCommand):
                 totals["modified_transcript_versions"] += cls._update_changed_transcript_versions(existing_transcript_versions)
                 existing_transcript_versions.clear()
 
+        unknown_contig_transcripts = Counter()
         for transcript_accession, tv_data in transcripts_iter():
             transcript_id, version = get_cdot_transcript_id_and_version(transcript_accession)
             if version is None:
                 logging.info("Warning: Skipping transcript accession '%s' w/o version", transcript_accession)
                 continue
 
+            build_data = tv_data["genome_builds"][genome_build.name]  # Should always be there as single build file
+            if not is_on_known_contig(genome_build, build_data):
+                unknown_contig_transcripts[build_data["contig"]] += 1
+                continue
+
             if transcript_id not in known_transcript_ids:
                 new_transcript_ids.add(transcript_id)
 
-            build_data = tv_data["genome_builds"][genome_build.name]  # Should always be there as single build file
             gene_accession = fix_accession(tv_data.pop("gene_version"))
             gene_version_id = gene_version_ids_by_accession[gene_accession]
             import_source = ga_import_manager.get_or_create_import_source_by_url(genome_build, annotation_consortium,
@@ -323,6 +335,10 @@ class Command(BaseCommand):
                 flush_transcripts()
 
         flush_transcripts()  # Final partial batch
+        if unknown_contig_transcripts:
+            logging.warning("Skipped %d transcripts on %d contigs not in %s (eg %s)",
+                            unknown_contig_transcripts.total(), len(unknown_contig_transcripts), genome_build,
+                            ", ".join(c for c, _ in unknown_contig_transcripts.most_common(3)))
         logging.info("Created %d new transcripts, created %d transcript versions, "
                      "updated %d of %d existing transcript versions (the rest were unchanged)",
                      totals["new_transcripts"], totals["new_transcript_versions"],
