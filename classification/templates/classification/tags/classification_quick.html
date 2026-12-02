@@ -37,7 +37,7 @@
                 {% endif %}
                 {% if mode == "split" %}<br/>
                 {% endif %}
-                {% if vcm.curated_date_check.name %}: <span class="text-secondary">{{ vcm.curated_date_check.name }}</span>{% timestamp vcm.curated_date_check.value time_ago=True tooltip=vcm.curated_date_check.name %}{% endif %}
+                : <span class="text-secondary">{% if vcm.curated_date_check.name %}{{ vcm.curated_date_check.name }}{% else %}Curated{% endif %}</span>{% timestamp vcm.curated_date_check.value time_ago=True tooltip=vcm.curated_date_check.name %}
                 {% if sample %}
                     <span class="ml-2" title="Sample">{% preview_icon sample %}</span> <a class="hover-link" href="{% url 'view_sample' sample.pk %}">{{ sample.name }}</a>
                 {% endif %}
