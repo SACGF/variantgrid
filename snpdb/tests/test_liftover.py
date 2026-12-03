@@ -5,6 +5,8 @@ from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 
 from annotation.fake_data import get_fake_annotation_version
+from genes.enums import AnnotationConsortium
+from genes.fake_data import create_fake_gene_version, insert_transcript_data
 from library.guardian_utils import admin_bot
 from snpdb.bcftools_liftover import check_bcftools_destination_has_chrom
 from snpdb.clingen_allele import get_clingen_allele
@@ -26,6 +28,7 @@ from snpdb.models import (
     VariantAllele,
     VariantCoordinate,
 )
+from snpdb.models.models_clingen_allele import ClinGenAllele
 from snpdb.tasks.liftover_tasks import _allele_id_batches, queue_liftover_selected_alleles
 from snpdb.tests.utils.mock_clingen_api import MockClinGenAlleleRegistryAPI
 from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_create_test_variant
@@ -128,6 +131,73 @@ class TestLiftover(TestCase):
         mt_vc = VariantCoordinate(chrom='MT', position=3796, ref='A', alt='G')
         self.assertIsNone(check_bcftools_destination_has_chrom(mt_vc, GenomeBuild.grch37()))
         self.assertIsNotNone(check_bcftools_destination_has_chrom(mt_vc, GenomeBuild.t2tv2()))
+
+
+class TestClinGenLiftoverOffTranscript(TestCase):
+    """ GRCh37 has RPS17 twice: ClinGen puts NM_001021.6:c.47T>A on the RPS17L copy (82824497), but RefSeq aligns
+        NM_001021.6 to the other copy, so the lifted variant has no c.HGVS on it (#2955) """
+
+    # CA393409390, trimmed to the parts liftover reads
+    CLINGEN_API_RESPONSE = {
+        "@id": "http://reg.genome.network/allele/CA393409390",
+        "genomicAlleles": [
+            {"hgvs": ["NC_000015.10:g.82540089A>T"], "chromosome": "15", "referenceGenome": "GRCh38"},
+            {"hgvs": ["NC_000015.9:g.82824497A>T"], "chromosome": "15", "referenceGenome": "GRCh37"},
+        ],
+        "transcriptAlleles": [
+            {"hgvs": ["NM_001021.6:c.47T>A"], "geneSymbol": "RPS17"},
+        ],
+    }
+    NM_001021_6_EXONS = {
+        "GRCh37": [[83205500, 83205632, 4, 357, 488, None], [83207056, 83207122, 3, 291, 356, None],
+                   [83207630, 83207736, 2, 185, 290, None], [83208731, 83208883, 1, 33, 184, None],
+                   [83209176, 83209208, 0, 1, 32, None]],
+        "GRCh38": [[82536749, 82536881, 4, 357, 488, None], [82538305, 82538371, 3, 291, 356, None],
+                   [82538879, 82538985, 2, 185, 290, None], [82539980, 82540132, 1, 33, 184, None],
+                   [82540425, 82540457, 0, 1, 32, None]],
+    }
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.grch37 = GenomeBuild.grch37()
+        cls.grch38 = GenomeBuild.grch38()
+        for genome_build in [cls.grch37, cls.grch38]:
+            get_fake_annotation_version(genome_build)
+            gene_version = create_fake_gene_version(genome_build, "6218", "RPS17", AnnotationConsortium.REFSEQ)
+            exons = cls.NM_001021_6_EXONS[genome_build.name]
+            data = {"id": "NM_001021.6", "gene_name": "RPS17", "start_codon": 29, "stop_codon": 437,
+                    "genome_builds": {genome_build.name: {"contig": "15", "strand": "-", "exons": exons,
+                                                          "cds_start": exons[0][0], "cds_end": exons[-1][1]}}}
+            insert_transcript_data(genome_build, data, gene_version)
+
+        clingen_allele = ClinGenAllele.objects.create(id=393409390, api_response=cls.CLINGEN_API_RESPONSE)
+        grch38_variant = slowly_create_test_variant("15", 82540089, "A", "T", cls.grch38)
+        cls.allele = create_mock_allele(grch38_variant, cls.grch38)
+        cls.allele.clingen_allele = clingen_allele
+        cls.allele.save()
+
+    def test_falls_back_to_bcftools(self):
+        _existing, needs_pipeline = _get_build_liftover_dicts([self.allele], self.grch38, [self.grch37])
+        tools = needs_pipeline[self.grch37]
+
+        _allele, clingen_coordinate, clingen_error = tools[AlleleConversionTool.CLINGEN_ALLELE_REGISTRY][0]
+        self.assertIsNone(clingen_coordinate)
+        self.assertIn("NM_001021.6", clingen_error)
+        _allele, bcftools_coordinate, _error = tools[AlleleConversionTool.BCFTOOLS_LIFTOVER][0]
+        self.assertIsNotNone(bcftools_coordinate)
+
+    def test_clingen_used_where_on_transcript(self):
+        grch37_variant = slowly_create_test_variant("15", 82824497, "A", "T", self.grch37)
+        allele = create_mock_allele(grch37_variant, self.grch37)
+        allele.clingen_allele = self.allele.clingen_allele
+        self.allele.clingen_allele = None
+        self.allele.save()
+        allele.save()
+
+        conversion_tool, variant_coordinate, _error = next(_liftover_using_dest_variant_coordinate(allele,
+                                                                                                    self.grch38))
+        self.assertEqual(conversion_tool, AlleleConversionTool.CLINGEN_ALLELE_REGISTRY)
+        self.assertEqual(variant_coordinate, VariantCoordinate(chrom="15", position=82540089, ref="A", alt="T"))
 
 
 class TestLiftoverBatching(TestCase):

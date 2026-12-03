@@ -4,6 +4,7 @@
 import itertools
 import logging
 import os
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import lru_cache
@@ -16,12 +17,14 @@ from django.db.models import Prefetch, QuerySet
 from annotation.models.models_version import VariantAnnotationVersion
 from genes.hgvs import HGVSMatcher
 from genes.hgvs.hgvs_matcher import get_hgvs_variant_coordinate
+from genes.models import TranscriptVersion
 from library.django_utils.django_file_utils import get_import_processing_dir
 from snpdb.bcftools_liftover import (
     bcftools_liftover_variant_coordinate,
     check_bcftools_can_liftover,
 )
 from snpdb.enums import AlleleConversionTool, AlleleOrigin, ImportSource, ProcessingStatus
+from snpdb.models.models_clingen_allele import ClinGenAllele
 from snpdb.models.models_dbsnp import DbSNP
 from snpdb.models.models_genome import GenomeBuild
 from snpdb.models.models_variant import (
@@ -39,6 +42,9 @@ from upload.upload_processing import process_upload_pipeline
 
 # VariantCoordinate can be None, with an error string at the end
 LIFTOVER_TUPLE = tuple[Optional[AlleleConversionTool], Optional['VariantCoordinate'], Optional[str]]
+
+_G_HGVS_INTERVAL = re.compile(r"^(?P<contig>[^:]+):g\.(?P<start>\d+)(?:_(?P<end>\d+))?")
+_TRANSCRIPT_HGVS_POSITIONS = re.compile(r"^[^:]+:[cn]\.(?P<positions>[0-9+\-_*]+)")
 
 def create_liftover_pipelines(user: User, alleles: Iterable[Allele],
                               import_source: ImportSource,
@@ -341,6 +347,58 @@ def _liftover_whole_chromosome(variant: Variant, dest_genome_build: GenomeBuild)
     return conversion_tool, variant_coordinate, None
 
 
+def _within_transcript_body(transcript_hgvs: str) -> bool:
+    """ Whether every position of a c./n.HGVS is exonic or intronic - not before the transcript (c.-N, which can be
+        upstream) or after it (c.*N, which can be downstream) """
+    if m := _TRANSCRIPT_HGVS_POSITIONS.match(transcript_hgvs):
+        return all(position[:1].isdigit() for position in m.group("positions").split("_"))
+    return False
+
+
+def clingen_transcript_misalignment(clingen_allele: ClinGenAllele, genome_build: GenomeBuild,
+                                    g_hgvs: str) -> Optional[str]:
+    """ Why ClinGen's g_hgvs in genome_build can't be used, or None if it can.
+
+        Where a build has a region twice (GRCh37 RPS17 / RPS17L) ClinGen can place an allele on a different copy
+        than the transcript annotation does, so its transcript allele (NM_001021.6:c.47T>A) and genomic allele
+        disagree, and no c.HGVS can be made on the transcript the variant was classified against (#2955).
+        Unusable only if none of the exact transcript versions ClinGen lists that we have on that contig are
+        aligned over it - one version's alignment can be partial (an assembly gap) where another's is whole """
+    if not (m := _G_HGVS_INTERVAL.match(g_hgvs)):
+        return None
+    contig_accession = m.group("contig")
+    start = int(m.group("start"))
+    end = int(m.group("end") or start)
+
+    transcript_hgvs_by_accession = {}
+    for transcript_accession, transcript_allele in clingen_allele.transcript_alleles_by_transcript_accession.items():
+        for transcript_hgvs in transcript_allele["hgvs"]:
+            if transcript_hgvs.startswith(f"{transcript_accession}:") and _within_transcript_body(transcript_hgvs):
+                transcript_hgvs_by_accession[transcript_accession] = transcript_hgvs
+    if not transcript_hgvs_by_accession:
+        return None
+
+    transcript_ids = {TranscriptVersion.get_transcript_id_and_version(ac).identifier
+                      for ac in transcript_hgvs_by_accession}
+    tv_qs = TranscriptVersion.objects.filter(genome_build=genome_build, transcript_id__in=transcript_ids,
+                                             contig__refseq_accession=contig_accession)
+    misaligned = []
+    for transcript_id, version, tv_start, tv_end in tv_qs.order_by("transcript_id", "version").values_list(
+            "transcript_id", "version", "start", "end"):
+        transcript_accession = f"{transcript_id}.{version}"
+        if transcript_accession in transcript_hgvs_by_accession:
+            if start <= tv_end and end >= tv_start:
+                return None
+            misaligned.append(f"{transcript_accession} ({tv_start}-{tv_end})")
+    if not misaligned:
+        return None
+    shown = ", ".join(misaligned[:3])
+    if len(misaligned) > 3:
+        shown += f" and {len(misaligned) - 3} more"
+    return (f"{clingen_allele} places the variant at {g_hgvs}, outside the {genome_build} alignment of every "
+            f"transcript it lists it on: {shown}")
+
+
 def _liftover_using_dest_variant_coordinate(allele, dest_genome_build: GenomeBuild,
                                             hgvs_matcher=None,
                                             failed_tools: set[str] = None) -> Iterable[LIFTOVER_TUPLE]:
@@ -372,6 +430,11 @@ def _liftover_using_dest_variant_coordinate(allele, dest_genome_build: GenomeBui
                 conversion_tool = AlleleConversionTool.CLINGEN_ALLELE_REGISTRY
             except ValueError:  # Various contig errors all subclass from this
                 clingen_failure_message = f"{allele.clingen_allele} did not contain g.HGVS for {dest_genome_build}"
+            else:
+                if misaligned := clingen_transcript_misalignment(allele.clingen_allele, dest_genome_build, g_hgvs):
+                    clingen_failure_message = misaligned
+                    g_hgvs = None
+                    conversion_tool = None
         else:
             # allele.clingen_allele is None — ClinGen was skipped, not tried-and-failed
             # (a real failure would be stored via AlleleLiftover, caught by failed_tools above)
