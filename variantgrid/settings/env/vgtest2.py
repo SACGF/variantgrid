@@ -6,6 +6,7 @@ from variantgrid.settings.components.seqauto_settings import *  # pylint: disabl
 
 # ANNOTATION_ENTREZ_EMAIL = 'your_email@yourdomain.com'
 
+SITE_ID = 10  # test.variantgrid.com (snpdb/migrations/0005_test_variantgrid_site.py)
 WEB_HOSTNAME = 'test.variantgrid.com'
 WEB_IP = '129.127.17.180'
 
@@ -63,6 +64,7 @@ ANNOTATION[BUILD_GRCH38]["vep_config"].update({
     "avi": "annotation_data/GRCh38/alphagenome_variant_impact_score_snvs.tsv.gz",
     "alphagenome_splicing": "annotation_data/GRCh38/alphagenome_splicing_snvs.GRCh38.vcf.gz",
 })
+DEPLOYMENT_DIAGNOSTIC_USE = False  # research - AlphaGenome splicing's licence rules out diagnostic use
 
 ANNOTATION[BUILD_T2TV2]["enabled"] = True
 
@@ -89,14 +91,20 @@ SOMALIER["enabled"] = True
 SOMALIER["annotation_base_dir"] = os.path.join(ANNOTATION_BASE_DIR, "somalier")
 
 USER_CREATE_ORG_LABS = {
-    "unknown": "unknown",
+    "unknown": "user_group_%(username)s",
 }
 
 USER_CREATE_ORG_MESSAGE = {
-    "unknown": "Users must belong to a lab and organisation to perform classifications, and share data with others. "
-               "Because we don't know who you are yet, we've assinged you to 'Unknown'. If you want "
-               "to properly set things up, please contact david.lawrence@"
-               "sa.gov.au (using your institutional email). Thanks!",
+    "unknown": "Because we don't know who you are yet, we've put you in your own private lab, so data you upload is "
+               "visible only to you. To share data and classifications with colleagues, request your institution's "
+               "lab from your user settings page (using your institutional email).",
+}
+
+DATA_PRIVACY = {
+    "hosting": "ARDC Nectar Research Cloud, in its Adelaide, Australia data centre.",
+    "intended_use": "This is a test server: data may be deleted at any time, so please upload only test or public "
+                    "data, never identifiable patient data.",
+    "outside_eu": True,
 }
 
 # Latest annotation (VEP 115, columns_version 4, dbNSFP 5.x, gnomAD 4.1, ...) is the package default now (#1625)

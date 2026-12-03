@@ -2,7 +2,9 @@
 Tests for the representative Variant column and the Classifications column (variantgrid_private#686).
 
 The renderers are client side, so what's tested here is what the server has to get right for them:
-the members riding along hidden, the columns, the genomic sort and the expanded row.
+the members riding along hidden, the columns, the genomic sort and the expanded row. Whether every
+client_renderer names a function the browser has is `vg page --js-writes-to-database` on an analysis
+grid: resolveFunctionName throws on an unknown name and the harness reports it as an uncaught error.
 """
 from django.test.client import Client
 from django.urls.base import reverse
@@ -18,8 +20,11 @@ from classification.models.classification import Classification
 from genes.models import GeneSymbol
 from genes.tests.gene_fusion_test_utils import create_gene_fusion
 from library.django_utils import FakeRequest
+from library.django_utils.django_partition import temporary_db_table
+from snpdb.enums import CohortGenotypeCollectionType
 from snpdb.grid_columns.grid_sample_columns import get_available_format_columns
 from snpdb.models import (
+    CohortGenotype,
     CompositeColumnMember,
     Country,
     CustomColumnsCollection,
@@ -27,8 +32,11 @@ from snpdb.models import (
     Organization,
     UserSettings,
 )
+from snpdb.models.models_cohort import CohortGenotypeCollection
 from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_create_test_variant
+from snpdb.variant_sample_information import VariantSampleGenotypes
 from snpdb.views.datatable_view import CellData, datatable_definition, datatable_response
+from variantopedia.grids import VariantTagsColumns
 
 
 class RepresentativeVariantColumnTest(GridExportTestCase):
@@ -62,8 +70,11 @@ class RepresentativeVariantColumnTest(GridExportTestCase):
 
     def test_renderer_fields_ride_along_hidden(self):
         """ A member rides along hidden while the collection shows the cell that draws it - unless
-            it isn't annotated for this columns version, where there would be nothing to draw """
+            it isn't annotated for this columns version, where there would be nothing to draw, or the
+            collection also shows it standalone (overlapping symbols), where it is simply visible """
         columns = self._columns_by_name()
+        standalone = set(self.node.analysis.custom_columns_collection.customcolumn_set
+                         .values_list("column__variant_column", flat=True))
         self.assertEqual(columns["id"].client_renderer, "VariantGridFormat.representativeVariant")
         for composite_id, path in [("variant", "id"), ("classifications", "classifications"),
                                    ("gnomad", "gnomad"), ("spliceai", "spliceai")]:
@@ -71,7 +82,7 @@ class RepresentativeVariantColumnTest(GridExportTestCase):
             drawn = [m for m in self._member_paths(composite_id) if m in columns]
             self.assertIn(self._member_paths(composite_id)[0], drawn, composite_id)  # the headline
             for member in drawn:
-                self.assertEqual(member == path, columns[member].visible, member)
+                self.assertEqual(member == path or member in standalone, columns[member].visible, member)
         for composite_id in ["annotsv_omim", "denovo_db"]:  # not in the default collection
             for member in self._member_paths(composite_id):
                 self.assertNotIn(member, columns, member)
@@ -90,6 +101,16 @@ class RepresentativeVariantColumnTest(GridExportTestCase):
                     self.assertIn(member, row, member)
         self.assertIsNone(row["classifications"])  # renderer-only column, like tags
 
+    def test_every_label_outside_the_grid_gets_the_grid_cell_members(self):
+        """ The variant tags grid and the variant page's locus table name a variant with the grid's
+            label code, so a member they don't send is a branch they can never reach - an SV with
+            c.HGVS naming only its pick gene, not the genes it spans (#2709) """
+        members = set(self._member_paths("variant"))
+        self.assertIn("variantannotation__overlapping_symbols", members)
+        for caller, fields in [("variant tags", VariantTagsColumns.REPRESENTATIVE_VARIANT_FIELDS.values()),
+                               ("locus table", VariantSampleGenotypes.LOCUS_COUNT_VARIANT_FIELDS)]:
+            self.assertEqual(members, set(fields), caller)
+
     def test_members_reach_the_renderer_unescaped(self):
         """ The composite renderer escapes what it reads off the row - escaped on the server too, a
             symbolic alt or a g.HGVS would show '&lt;DEL&gt;' / 'm.16319G&gt;A' """
@@ -97,20 +118,6 @@ class RepresentativeVariantColumnTest(GridExportTestCase):
         for path, value in [("alt__seq", "<DEL>"), ("variantannotation__hgvs_g", "NC_012920.1:m.16319G>A")]:
             cell = CellData(all_data={path: value}, key=path)
             self.assertEqual(self.grid._render_json_cell(cell, columns[path]), value, path)
-
-    def test_composite_columns_carry_their_renderers(self):
-        columns = self._columns_by_name()
-        for name, client_renderer in [
-                ("classifications", "VariantGridFormat.classifications"),
-                ("consequence_impact", "VariantGridFormat.impactConsequence"),
-                ("gnomad", "VariantGridFormat.gnomad"),
-                ("spliceai", "VariantGridFormat.spliceai"),
-                ("maxentscan", "VariantGridFormat.maxentscan"),
-                ("mastermind", "VariantGridFormat.mastermind"),
-                ("aloft", "VariantGridFormat.aloft"),
-                ("predictions", "VariantGridFormat.predictions"),
-                ("db_zygosity", "VariantGridFormat.dbZygosityCounts")]:
-            self.assertEqual(columns[name].client_renderer, client_renderer, name)
 
     def test_composite_sort_menus_name_columns_in_the_grid(self):
         """ An entry naming a column this grid doesn't carry is dropped client side, so the menu has
@@ -156,13 +163,21 @@ class RepresentativeVariantColumnTest(GridExportTestCase):
             self.assertFalse(columns[f"sample_{sample_pk}_samples_{partner}"].visible, partner)
 
     def test_packed_genotype_columns_sort_on_their_own_value(self):
-        """ A sample column's value is packed into the cohort's array/string, so sorting annotates
-            this sample's value out of it """
-        sample_pk = self.sample.pk
-        for column in ["samples_zygosity", "samples_read_depth"]:
-            qs = self._order_by_column(f"sample_{sample_pk}_{column}")
-            self.assertIn(VariantGrid.GENOTYPE_SORT_ALIAS_PREFIX, str(qs.query), column)
-            list(qs[:1])  # ...and it has to be a query the database will run
+        """ A sample column's value is packed into the cohort's array, so sorting annotates this sample's
+            value out of it. The mother's depths run the other way, so sorting on hers would reverse it """
+        cgc = CohortGenotypeCollection.objects.get(cohort=self.cohort, cohort_version=self.cohort.version,
+                                                   collection_type=CohortGenotypeCollectionType.UNCOMMON)
+        shallow, deep, middle = self.variants[:3]
+        proband_depths = {shallow: 10, middle: 20, deep: 30}
+        with temporary_db_table(CohortGenotype, cgc.get_partition_table()):
+            for variant, depth in proband_depths.items():
+                CohortGenotype.objects.filter(collection=cgc, variant=variant).update(
+                    samples_read_depth=[depth, 100 - depth, 0])
+
+        qs = self._order_by_column(f"sample_{self.sample.pk}_samples_read_depth")
+        depth_variant_pks = {v.pk for v in proband_depths}
+        ordered_pks = [pk for pk in qs.values_list("pk", flat=True) if pk in depth_variant_pks]
+        self.assertEqual(ordered_pks, [shallow.pk, middle.pk, deep.pk])
 
     def test_two_line_rows_is_a_user_setting(self):
         self.assertEqual(["variantgrid-datatable"], self.grid.get_table_classes())

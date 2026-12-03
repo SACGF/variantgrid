@@ -1,4 +1,5 @@
 import operator
+from collections import Counter
 from functools import cached_property, reduce
 from typing import Optional
 
@@ -28,9 +29,11 @@ from analysis.models.nodes.node_allele_frequency import NodeAlleleFrequencyFilte
 from analysis.models.nodes.node_audit_log_mixin import NodeAuditLogMixin
 from analysis.models.nodes.node_display import NodeChip, NodeIcon
 from analysis.models.nodes.node_vcf_filter import NodeVCFFilter
+from analysis.models.nodes.node_version import NodeVersion
 from analysis.models.nodes.stats_cache import (
     get_cached_label_count_for_cohort,
 )
+from analysis.models.nodes.vcf_chip import get_vcf_contents, vcf_chip
 from annotation.models.models import VariantTranscriptAnnotation
 from genes.models import SampleGeneList
 from library.constants import DAY_SECS
@@ -52,8 +55,9 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
     """ One entry point for a single VCF sample, or every sample belonging to a grouping object
         (an Extraction - the DNA arm's small variant, CNV and exon CNV calls in one node).
 
-        Group levels resolve their samples at query time and OR a per-sample subquery, so nothing
-        is pre-built to go stale as samples are linked to an extraction.
+        Group levels resolve their samples when the node loads and OR a per-sample subquery. The
+        samples resolved are kept on the NodeVersion, so a sample linked or VCF re-sent afterwards
+        changes nothing until the node reloads (#2929) - the warnings name it meanwhile.
 
         Use restrict_to_qc_gene_list to keep track of that as sample_gene_list is cleared when a sample
         changes including in an AnalysisTemplates """
@@ -108,9 +112,6 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         SampleSourceLevel.SPECIMEN: NodeIcon(fa=Specimen.preview_icon()),
         SampleSourceLevel.PATIENT: NodeIcon(fa=Patient.preview_icon()),
     }
-    VCF_CHIP_ICON = "fa-solid fa-file-lines"
-    # Above this the class strip's ~45px runs out at 7px, so the card asks for the smaller rule
-    MAX_STRIP_LABEL_CHARS = 8
     # Above this many siblings in one chip group the card runs out of room, so they collapse to a count
     MAX_GROUP_CHIPS = 3
     min_inputs = 0
@@ -120,6 +121,14 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
     def implemented_source_levels(cls) -> list[str]:
         """ A deployment with no patient data can trim the levels it offers """
         return [level for level in cls.SOURCE_LEVEL_FIELDS if level in settings.ANALYSIS_SAMPLE_NODE_LEVELS]
+
+    @classmethod
+    def get_reading_sources_q(cls, source_ids: dict[str, set[int]], prefix: str = "") -> Q:
+        """ SampleNodes on one of the objects in source_ids (patients.sample_grouping.get_source_ids_for_samples)
+            at its own level - a group level node leaves sample null and resolves its samples when it loads.
+            prefix is the path to the SampleNode, eg "samplenode__" from AnalysisNode """
+        return reduce(operator.or_, [Q(**{f"{prefix}source_level": level, f"{prefix}{field}__in": source_ids[level]})
+                                     for level, field in cls.SOURCE_LEVEL_FIELDS.items()])
 
     # ── What samples this node reads ──────────────────────────────────────────
 
@@ -135,6 +144,23 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         """ The object this node groups on (a Sample at sample level) """
         return getattr(self, self.source_field)
 
+    def _get_source_key(self) -> str:
+        source = self.get_source_object()
+        return f"{self.source_level}:{source and source.pk}"
+
+    def _get_loaded_sample_ids(self) -> Optional[list[int]]:
+        """ The group's samples as this version loaded them - None before it has loaded, or once the
+            editor has picked another source for it """
+        if self.pk is None:
+            return None
+        try:
+            loaded = self.node_version.load_data.get("source_samples")
+        except NodeVersion.DoesNotExist:
+            return None
+        if loaded and loaded["source"] == self._get_source_key():
+            return loaded["sample_ids"]
+        return None
+
     @cached_property
     def _sample_group(self) -> SampleGroup:
         if self.source_level == SampleSourceLevel.SAMPLE:
@@ -142,7 +168,7 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
             # configuration error rather than a group silently narrowing
             return SampleGroup(samples=[self.sample] if self.sample else [])
         return get_sample_group(self.analysis.user, self.source_level, self.get_source_object(),
-                                self.analysis.genome_build)
+                                self.analysis.genome_build, loaded_sample_ids=self._get_loaded_sample_ids())
 
     def get_sample_group(self) -> SampleGroup:
         """ The one place samples are resolved - query, warnings, badge and chips all come from here.
@@ -306,13 +332,41 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
     # ── Query ─────────────────────────────────────────────────────────────────
 
     def _get_zygosities(self, sample: Optional[Sample] = None) -> list[str]:
-        """ Empty means no zygosity filter - a VCF without GT has nothing to filter on """
-        if sample and not sample.has_genotype:
-            return []
+        """ The zygosity codes kept - empty means no zygosity filter.
 
+            A VCF without GT has no het or hom (@see _get_possible_zygosities), so ref is the one choice that
+            applies to it: everything but its reference genotypes is kept, and those when ref is ticked """
         if sample and (override := self.get_sample_filter(sample)) and override.zygosity is not None:
-            return list(override.zygosity)
-        return list(self.get_node_zygosity())
+            zygosities = list(override.zygosity)
+        else:
+            zygosities = list(self.get_node_zygosity())
+        if sample and not sample.has_genotype:
+            return [code for _, code in self.ZYGOSITY_FIELD_CODES
+                    if code != Zygosity.HOM_REF or code in zygosities]
+        return zygosities
+
+    @classmethod
+    def _get_possible_zygosities(cls, sample: Optional[Sample] = None) -> list[str]:
+        """ What a sample's calls can be stored as. Without GT the importer writes unknown zygosity, or
+            HOM_REF for a reference genotype (ALT '.') """
+        if sample and not sample.has_genotype:
+            return [Zygosity.HOM_REF, Zygosity.UNKNOWN_ZYGOSITY]
+        return [code for _, code in cls.ZYGOSITY_FIELD_CODES]
+
+    def _get_kept_zygosities(self, sample: Optional[Sample] = None) -> list[str]:
+        """ The codes the query keeps, in checkbox order - no filter keeps them all """
+        zygosities = self._get_zygosities(sample)
+        return [code for _, code in self.ZYGOSITY_FIELD_CODES if not zygosities or code in zygosities]
+
+    def _get_shown_zygosities(self, sample: Optional[Sample] = None) -> list[str]:
+        """ The codes kept that the sample's calls can be - what the zygosity chip draws """
+        possible = self._get_possible_zygosities(sample)
+        return [code for code in self._get_kept_zygosities(sample) if code in possible]
+
+    def _get_filtered_zygosities(self, sample: Optional[Sample] = None) -> list[str]:
+        """ The codes shown, or empty when that is everything the sample's calls can be """
+        shown = self._get_shown_zygosities(sample)
+        return [] if len(shown) == len(self._get_possible_zygosities(sample)) else shown
 
     def get_zygosity_description(self, sample: Optional[Sample] = None):
         zygosities = self._get_zygosities(sample or self.sample)
@@ -338,7 +392,7 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         arg_q_dict = {}
         # The zygosity IN is also what restricts the outer join to this sample's rows, so with nothing
         # to filter on it becomes "any zygosity" rather than being left out
-        zygosity = self._get_zygosities(sample) or [code for _, code in self.ZYGOSITY_FIELD_CODES]
+        zygosity = self._get_kept_zygosities(sample)
         alias, field = sample.get_cohort_genotype_alias_and_field("zygosity")
         q = Q(**{f"{field}__in": zygosity})
         arg_q_dict[alias] = {str(q): q}
@@ -457,16 +511,16 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
             if source_object := self.get_source_object():
                 name_parts.append(str(source_object))
                 if not self.get_source_samples():  # Otherwise the chips show what the group holds
-                    name_parts.append("\n(no samples)")
+                    name_parts.append("(no samples)")
         elif self.sample:
             name_parts.append(self.sample.name)
             if self.sample.has_genotype:
                 if zyg := self.get_zygosity_description():
-                    name_parts.append(f"\n({zyg})")
+                    name_parts.append(f"({zyg})")
 
         if name_parts:
             if filter_description := self.get_filter_description():
-                name_parts.append(f"\n({filter_description})")
+                name_parts.append(f"({filter_description})")
 
         return "\n".join(name_parts)
 
@@ -514,11 +568,8 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         if filter_code not in (0, 1):
             return None  # Custom filters defeat the cache
 
-        # The query treats an empty selection as no filter, so the cache has to count everything too
-        if selected := self._get_zygosities(self.sample):
-            zygosities = [code in selected for _, code in self.ZYGOSITY_FIELD_CODES]
-        else:
-            zygosities = [True] * len(self.ZYGOSITY_FIELD_CODES)
+        kept = self._get_kept_zygosities(self.sample)
+        zygosities = [code in kept for _, code in self.ZYGOSITY_FIELD_CODES]
 
         return get_cached_label_count_for_cohort(
             cohort=self.sample.vcf.cohort,
@@ -552,12 +603,6 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
     def get_node_strip_label(self) -> str:
         return SampleSourceLevel(self.source_level).label
 
-    def get_css_classes(self):
-        css_classes = super().get_css_classes()
-        if len(self.get_node_strip_label()) > self.MAX_STRIP_LABEL_CHARS:
-            css_classes.append("node-klass-long")
-        return css_classes
-
     def _get_patient_badge(self) -> Optional[str]:
         """ The sprite symbol for the patient's pedigree shape, or None where there is no patient """
         patient = self.get_patient()
@@ -567,10 +612,13 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         deceased = "-deceased" if patient.deceased else ""
         return f"node-icon-sample-{sex}{deceased}"
 
-    @cache_memoize(DAY_SECS, args_rewrite=lambda s: (s.pk, s.version))
+    # The prefix names the shape stored, so a deploy that changes it doesn't read a day old one
+    @cache_memoize(DAY_SECS, prefix="SampleNode._get_card_data.zygosities",
+                   args_rewrite=lambda s: (s.pk, s.version))
     def _get_card_data(self) -> dict:
-        """ Everything the canvas card draws that needs the database - the pedigree badge, and the
-            specimen -> extraction -> VCF names tree of what the node actually reads.
+        """ Everything the canvas card draws that needs the database - the pedigree badge, the
+            specimen -> extraction -> VCF tree of what the node actually reads, each VCF as (pk, name),
+            and the zygosities kept: the node's, and each sample's that differs (an override, a VCF without GT).
 
             Memoized together because get_rendering_dict runs for every node on every analysis
             render, and walking to the patient is up to three FK hops """
@@ -578,31 +626,46 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         specimens = {}
         unlinked_vcfs = []
         for sample in group.samples:
-            vcf_name = str(sample.vcf)
+            vcf = (sample.vcf_id, str(sample.vcf))
             if extraction := sample.extraction:
                 specimen = extraction.specimen
                 specimen_data = specimens.setdefault(specimen.pk, {
                     "label": get_specimen_label(specimen), "title": str(specimen), "extractions": {}})
                 extraction_data = specimen_data["extractions"].setdefault(extraction.pk, {
                     "label": get_extraction_label(extraction), "title": str(extraction), "vcfs": []})
-                if vcf_name not in extraction_data["vcfs"]:  # A caller can have several samples
-                    extraction_data["vcfs"].append(vcf_name)
+                if vcf not in extraction_data["vcfs"]:  # A caller can have several samples
+                    extraction_data["vcfs"].append(vcf)
             else:
-                unlinked_vcfs.append(vcf_name)
+                unlinked_vcfs.append(vcf)
+
+        if self.source_level == SampleSourceLevel.SAMPLE:
+            zygosities = self._get_filtered_zygosities(self.sample)
+            sample_zygosities = []
+        else:
+            zygosities = self._get_filtered_zygosities()
+            node_kept = self._get_kept_zygosities()
+            sample_zygosities = []
+            for sample in group.samples:
+                possible = self._get_possible_zygosities(sample)
+                if (shown := self._get_shown_zygosities(sample)) != [z for z in node_kept if z in possible]:
+                    sample_zygosities.append((sample.name, shown))
 
         return {
             "patient_badge": self._get_patient_badge(),
-            "sample_vcf": str(self.sample.vcf) if self.sample else None,
+            "sample_vcf": (self.sample.vcf_id, str(self.sample.vcf)) if self.sample else None,
             "specimens": [dict(sp, extractions=list(sp["extractions"].values())) for sp in specimens.values()],
             "unlinked_vcfs": remove_duplicates_from_list(unlinked_vcfs),
             "warnings": group.warnings,
+            "zygosities": zygosities,
+            "sample_zygosities": sample_zygosities,
         }
 
-    @classmethod
-    def _vcf_chip(cls, vcf_names: list[str]) -> NodeChip:
-        """ Always one chip - a card has no room for a pill per caller, and the names are the hover """
-        return NodeChip(text="VCF", icon=cls.VCF_CHIP_ICON, title="\n".join(vcf_names),
-                        count=len(vcf_names) if len(vcf_names) > 1 else None)
+    @cached_property
+    def _vcf_contents(self) -> dict[int, Counter]:
+        return get_vcf_contents(self.get_source_samples())
+
+    def _vcf_chip(self, vcfs: list[tuple[int, str]]) -> NodeChip:
+        return vcf_chip(vcfs, self._vcf_contents)
 
     @classmethod
     def _group_chips(cls, items: list[dict], level: str, chip_func) -> tuple[NodeChip, ...]:
@@ -612,33 +675,40 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
                              count=len(items), title="\n".join(i["title"] for i in items)),)
         return tuple(chip_func(item) for item in items)
 
-    @classmethod
-    def _extraction_chip(cls, extraction_data: dict) -> NodeChip:
-        return NodeChip(text=extraction_data["label"], icon=cls.SOURCE_LEVEL_ICONS[SampleSourceLevel.EXTRACTION].fa,
-                        title=extraction_data["title"], children=(cls._vcf_chip(extraction_data["vcfs"]),))
+    def _extraction_chip(self, extraction_data: dict) -> NodeChip:
+        return NodeChip(text=extraction_data["label"], icon=self.SOURCE_LEVEL_ICONS[SampleSourceLevel.EXTRACTION].fa,
+                        title=extraction_data["title"], children=(self._vcf_chip(extraction_data["vcfs"]),))
 
-    @classmethod
-    def _specimen_chip(cls, specimen_data: dict) -> NodeChip:
-        children = cls._group_chips(specimen_data["extractions"], SampleSourceLevel.EXTRACTION, cls._extraction_chip)
-        return NodeChip(text=specimen_data["label"], icon=cls.SOURCE_LEVEL_ICONS[SampleSourceLevel.SPECIMEN].fa,
+    def _specimen_chip(self, specimen_data: dict) -> NodeChip:
+        children = self._group_chips(specimen_data["extractions"], SampleSourceLevel.EXTRACTION, self._extraction_chip)
+        return NodeChip(text=specimen_data["label"], icon=self.SOURCE_LEVEL_ICONS[SampleSourceLevel.SPECIMEN].fa,
                         title=specimen_data["title"], children=children)
 
+    def _get_qc_gene_list_chip(self) -> Optional[NodeChip]:
+        if not self.restrict_to_qc_gene_list:
+            return None
+        if self.sample_gene_list is None:
+            return NodeChip(text="QC gene list", icon="fa-solid fa-lock", css_class="node-chip-warning",
+                            title="Restricted to Sample Gene List, but none specified!")
+        return NodeChip(text="QC gene list", icon="fa-solid fa-lock",
+                        title=f"Restricted to sample gene list: {self.sample_gene_list.gene_list.name}")
+
     def get_node_chips(self) -> list[NodeChip]:
-        """ The hierarchy from the picked object down, nested the way the relations are. Why a group
-            node returns fewer rows than it used to - a VCF was archived - is a question only the
-            canvas can answer, so what was left out gets an amber chip """
+        """ The hierarchy from the picked object down, nested the way the relations are, then the
+            zygosities kept. Why a group node returns fewer rows than it used to - a VCF was archived -
+            is a question only the canvas can answer, so what was left out gets an amber chip """
         chips = super().get_node_chips()
+        if qc_gene_list_chip := self._get_qc_gene_list_chip():
+            chips.append(qc_gene_list_chip)
         if self.get_source_object() is None:
             return chips
 
         data = self._get_card_data()
+        specimens = data["specimens"]
         if self.source_level == SampleSourceLevel.SAMPLE:
             # A hand picked sample leaves nothing out, so there's no tree to walk
-            chips.append(NodeChip(text="VCF", icon=self.VCF_CHIP_ICON, title=data["sample_vcf"]))
-            return chips
-
-        specimens = data["specimens"]
-        if self.source_level == SampleSourceLevel.EXTRACTION:
+            chips.append(self._vcf_chip([data["sample_vcf"]]))
+        elif self.source_level == SampleSourceLevel.EXTRACTION:
             extractions = specimens[0]["extractions"] if specimens else []
             chips.extend(self._extraction_chip(e) for e in extractions)
         elif self.source_level == SampleSourceLevel.SPECIMEN:
@@ -648,10 +718,22 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
             if unlinked_vcfs := data["unlinked_vcfs"]:
                 chips.append(self._vcf_chip(unlinked_vcfs))
 
+        if zygosity_chip := self._zygosity_chip(data["zygosities"], data["sample_zygosities"]):
+            chips.append(zygosity_chip)
         if warnings := data["warnings"]:
             chips.append(NodeChip(text="", icon="fa-solid fa-triangle-exclamation", count=len(warnings),
                                   css_class="node-chip-warning", title="\n".join(warnings)))
         return chips
+
+    @classmethod
+    def _zygosity_chip(cls, zygosities: list[str], sample_zygosities: list) -> Optional[NodeChip]:
+        """ The zygosities kept, as glyphs - keeping every one isn't filtering, so it says nothing """
+        if not (zygosities or sample_zygosities):
+            return None
+        labels = dict(Zygosity.CHOICES)
+        lines = ["Zygosity " + (", ".join(labels[z] for z in zygosities) or "any")]
+        lines.extend(f"{name}: " + ", ".join(labels[z] for z in kept) for name, kept in sample_zygosities)
+        return NodeChip(text="", zygosities=tuple(labels[z] for z in zygosities), title="\n".join(lines))
 
     def _get_configuration_check_cohorts(self) -> list:
         if self.is_group_level:
@@ -676,6 +758,13 @@ class SampleNode(SampleMixin, GeneCoverageMixin, AnalysisNode):
         """ A sample the group silently drops - archived VCF, wrong build - is the failure mode that
             bites here, since the user didn't hand pick the samples """
         return super().get_warnings() + self.get_sample_group().warnings
+
+    def _get_load_data(self) -> dict:
+        load_data = super()._get_load_data()
+        if self.is_group_level:
+            load_data["source_samples"] = {"source": self._get_source_key(),
+                                           "sample_ids": [sample.pk for sample in self.get_source_samples()]}
+        return load_data
 
     def save_clone(self):
         sample_filters = list(self.samplenodesamplefilter_set.all())

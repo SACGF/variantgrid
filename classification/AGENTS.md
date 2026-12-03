@@ -14,6 +14,7 @@ Start with:
   Pages and grids show it, never the `p_hgvs` evidence, by passing it to `HGVSDisplay(p_hgvs=...)` from the same build as the c.HGVS (an imported c.HGVS takes the imported build's: `ImportedAlleleInfo.imported_hgvs_display`); `to_json` and the `p_hgvs` template tag put it inline after the c. nomen, short with the full form as tooltip, gated on `CLASSIFICATION_GRID_SHOW_PHGVS` (#19).
 - models/clinical_context_models.py + models/discordance_models.py — ClinicalContext, DiscordanceStatus, DiscordanceReport.
 - models/classification_inserter.py — BulkClassificationInserter, the one write path shared by the API, file imports and sync.
+- sample_reassignment.py — the one way a record changes sample (lab heads, the Change button on the form's summary Sample row): re-points `Classification.sample` and re-populates the sample-derived evidence keys.
 Patterns here:
 - Evidence is JSON keyed by EvidenceKey.key; each value is a blob of value/note/explain/db_refs/validation
   (models/evidence_key.py:VCBlobDict). Read it with models/evidence_mixin.py:EvidenceMixin.get and name keys via
@@ -44,6 +45,8 @@ Patterns here:
   services/overlap_calculator.py onto the enums/classification_enums.py:OverlapStatus ladder
   (enums/classification_enums.py:OverlapStatus.is_discordant is the threshold), and only records at a
   ShareLevel.is_discordant_level (logged_in_users, public) count.
+- Sample names on records shared by other labs are de-identified, so showing them across labs is fine - don't hide them
+  as patient data.
 - ClinicalContext, DiscordanceStatus and DiscordanceReport are a legacy path: rendered for existing rows
   and behind the VUS overlaps page, but nothing live assigns a ClinicalContext or opens a new DiscordanceReport.
   Bucketing on that legacy path comes from the
@@ -80,7 +83,9 @@ Patterns here:
   to keep it in step with that system writes it in Python (SA Path's TSO 500 shape) - there is no JSON template.
 - A CaseReport's permissions are its own (models/classification_report_models.py:CaseReport.can_view / can_write):
   its lab's users may build, finalise and rebuild, and anyone who can see the case may read. Every document is served
-  by views/views_case_report.py rather than a media URL - MEDIA_ROOT has no permissions of its own.
+  by views/views_case_report.py rather than a media URL - MEDIA_ROOT has no permissions of its own, so the PDF/DOCX
+  are in PrivateUploadStorage. Delivery elsewhere (SA Path to Mocha) POSTs json_output through an API; nothing reads
+  the files from a shared drive.
 Gotchas:
 - "Every edit makes a ClassificationModification" has one exception: models/classification.py:ClassificationModification.is_edit_appendable
   folds a patch into the previous unpublished modification when it is the same user and source within a minute.
@@ -97,12 +102,16 @@ Gotchas:
 - Classification.variant and .allele are nullable: a record whose ImportedAlleleInfo failed validation keeps variant=None and
   is excluded from exports (models/classification.py:Classification.include_based_on_allele_info). Filter on it rather than
   assuming every classification has a variant.
+- Converting many records with as_json (an export): pass `ClassificationJsonParams(bulk=ClassificationJsonBulk(user))` and call
+  `prepare_batch` per batch (models/classification_json.py:ClassificationJsonBulk). Without it every record rebuilds its lab's
+  evidence key map, asks Guardian for can_write and, with include_messages, refresh_from_db()s itself (#2870).
 - settings DISCORDANCE_ENABLED defaults to False: ClinicalContext.recalc_and_save still stores the status, but DiscordanceReports
   and notifications are only created when it is on. models/discordance_models.py:DiscordanceReport.is_pending_concordance is
   a live calculation, never stored.
 - Bulk-import guard: while a ClassificationImportRun is ONGOING, per-classification work (grouping, common-variant filters,
   clinical-context recalc) is skipped and caught up on classification_imports_complete_signal
-  (models/classification_import_run.py:ClassificationImportRun.ongoing_imports). An abandoned ONGOING run silently stalls all of it.
+  (models/classification_import_run.py:ClassificationImportRun.ongoing_imports). A run not added to for MAX_IMPORT_AGE (5 minutes) is closed as UNFINISHED by the next import or the
+  `close_abandoned_classification_import_runs_task` beat, so an abandoned run stalls that work for minutes, not until the next import.
 - /classification/api/* holds DRF views (views/classification_view.py:ClassificationView is the model), which the login
   middleware skips so token and basic auth reach DRF's IsAuthenticated. A plain Django view under that prefix still needs a
   session login - the path exempts nothing.
@@ -130,6 +139,9 @@ Gotchas:
   per distinct set of copied values, rendered side by side by templates/classification/tags/consensus_comparison.html
   with the fields the choices differ in first and the shared ones folded away (ConsensusComparison.of). Record
   identity (lab id, curator) is provenance, not the choice - the diff page (`?cids=...&copied_only=1`) is the full view.
+- Evidence is TOASTed jsonb (a few KB per record), and Postgres decompresses it again for every `->` in a query, so
+  SQL reading many keys per record costs one full read per key. Expand it once with `jsonb_each`, or extract into an
+  `OFFSET 0` subquery that the planner can't flatten (`classification/classification_stats.py:get_criteria_counts`).
 - Classification.clinical_significance, allele_origin_bucket and summary are denormalised caches written by patch_value / publish
   (models/evidence_mixin_summary_cache.py:ClassificationSummaryCalculator); filter and sort on them, never recompute from
   evidence in a grid.

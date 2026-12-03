@@ -11,7 +11,21 @@
         {% endif %}
 
         <div class='alert alert-warning'>
-            Variant is intergenic and has no assigned gene / transcript. Many annotations will not be available.
+            {{ vts.no_transcript_message }}
+            {% if vts.gene_overlaps %}
+                <div class="form-inline mt-2">
+                    <label for="gene-overlap-select" class="mr-2">Overlapping gene</label>
+                    <select id="gene-overlap-select" class="form-control form-control-sm">
+                        {% for gene_version in vts.gene_overlaps %}
+                            <option value="{{ gene_version.gene_symbol_id|default:'' }}" data-gene-id="{{ gene_version.gene_id }}">{{ gene_version.gene_symbol_id|default:gene_version.gene_id }}</option>
+                        {% endfor %}
+                    </select>
+                    <a id="gene-overlap-link" class="hover-link ml-2" target="_blank" href="#">Gene page</a>
+                </div>
+                <script>
+                    $(document).ready(function() { initGeneOverlapSelect(geneFunc); });
+                </script>
+            {% endif %}
         </div>
     {% endif %}
         <div class='select-transcript-container'></div>

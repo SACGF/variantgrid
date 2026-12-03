@@ -124,16 +124,9 @@ function variantGridRowDetail(rowData, ctx) {
     const actions = $('<div>', {class: 'variant-row-detail-actions'});
     actions.append($('<a>', {href: `javascript:load_variant_details(${variantId});`, text: 'Details'}));
     actions.append($('<a>', {href: Urls.view_variant(variantId), target: '_blank', text: 'Open in new tab'}));
-    const chrom = rowData["locus__contig__name"];
-    const position = rowData["locus__position"];
-    // A gene-level row's locus is a gene ID on a fake contig, not a coordinate, so there is nothing
-    // to open - a splice junction's own IGV link comes off its breakpoints instead
-    // (@see VariantGridFormat.spliceCalls, snpdb/gene_level_variants.py)
-    if (chrom != null && position != null && chrom !== GENE_LEVEL_CONTIG_NAME) {
-        const igvUrl = createIgvUrl(`${chrom}:${position}`, 'getAlignmentFiles');  // null unless the analysis shows IGV links
-        if (igvUrl) {
-            actions.append($('<a>', {href: igvUrl, text: 'IGV'}));
-        }
+    const igvUrl = variantRowIgvUrl(rowData);
+    if (igvUrl) {
+        actions.append($('<a>', {href: igvUrl, text: 'IGV'}));
     }
     detail.append(fragment, actions);
     return detail;
@@ -173,6 +166,12 @@ function restoreVariantLink() {
     const orig_href = $(this).attr('orig_href');
     $(this).attr('href', orig_href);
 }
+
+// A variant link's href is javascript:load_variant_details() so a left click opens it in the analysis editor,
+// but right/middle click (open in new tab) needs the real URL. Delegated, so every grid rendering
+// VariantGridFormat.representativeVariant gets it - not only the analysis node grids (#2608)
+$(document).on("contextmenu mouseup", "a.variant-link", setFullscreenVariantLink);
+$(document).on("click mouseout", "a.variant-link", restoreVariantLink);
 
 
 function createGridLink(title, url, contents, extraLinkClasses, extraIconClasses) {
@@ -278,6 +277,7 @@ function appendVariantTaggingPill(cell, variantId, tag, response) {
     const newTag = $(getVariantTagHtml(variantId, tag, false, options));
     newTag.click(tagClickHandler);
     cell.append(newTag);
+    fitGridTags(cell);
 }
 
 
@@ -348,7 +348,8 @@ function getVariantTagHtml(variantId, tag, readOnly, options) {
     // A tagging's own pk - the analysis grid's X removes that one tagging, not every tagging of the tag
     const pkAttr = options.variantTagId ? ` variant_tag_id='${escapeHtml(options.variantTagId)}'` : "";
     const marker = options.marker ? `<i class='grid-tag-sample-marker ${options.marker}'></i>` : "";
-    return `<span class='${outerClasses.join(' ')}' title='${escapeHtml(title)}' variant_id='${escapeHtml(variantId)}' tag_id='${escapeHtml(tag)}'${pkAttr}><span class='user-tag-colored'>${tagLabel}${marker}</span></span>`;
+    // A delay so moving the mouse across a row of tags doesn't pop up a tooltip over the rows below for each
+    return `<span class='${outerClasses.join(' ')}' title='${escapeHtml(title)}' data-delay='{"show": 500, "hide": 0}' variant_id='${escapeHtml(variantId)}' tag_id='${escapeHtml(tag)}'${pkAttr}><span class='user-tag-colored'>${tagLabel}${marker}</span></span>`;
 }
 
 
@@ -426,6 +427,24 @@ function disarmVariantTags(except) {
         armed = armed.not(except);
     }
     armed.removeClass("grid-tag-armed").children(".grid-tag-delete").remove();
+    setTagTooltipEnabled(armed, true);
+}
+
+
+// The X sits inside the tag, so moving onto it never leaves the tag - an armed tag's own tooltip is off,
+// or it shows over the X's along with it
+function setTagTooltipEnabled(gridTags, enabled) {
+    gridTags.each(function() {
+        const tooltip = $(this).data("bs.tooltip");
+        if (tooltip) {
+            if (enabled) {
+                tooltip.enable();
+            } else {
+                tooltip.hide();
+                tooltip.disable();
+            }
+        }
+    });
 }
 
 
@@ -440,13 +459,16 @@ function tagClickHandler() {
     }
     disarmVariantTags(gridTag);
     gridTag.addClass("grid-tag-armed");
+    setTagTooltipEnabled(gridTag, false);
 
     const deleteButton = $("<i/>", {"class": "grid-tag-delete fa-solid fa-circle-xmark",
                                     "title": "Remove tag"});
     deleteButton.click(function(event) {
         event.stopPropagation();
         const removeTagCallback = function () {
+            const gridTags = gridTag.parent();
             gridTag.remove();
+            fitGridTags(gridTags);
         };
         removeVariantTag(gridTag.attr('variant_id'), gridTag.attr('tag_id'),
                          gridTag.attr('variant_tag_id'), removeTagCallback);
@@ -455,9 +477,96 @@ function tagClickHandler() {
 }
 
 
+/* A cell's tags share its width rather than running past the column edge: when they don't all fit,
+   every tag is capped at the same width - the widest that still fits them all - so the longest names
+   give way first and a short one keeps its whole name. As the cap narrows past reading, a tag is just
+   its colour; the names are in the tooltips, and hovering lifts the set out at full size.
+   Measured from the tags' own widths against the cell's, and redone whenever a cell's tags change or
+   its width does - a column dragged wider or narrower, or a grid drawn while hidden getting a width
+   once it's shown. @see .grid-tags */
+const gridTagsCellWidths = new WeakMap();
+const gridTagsCellObserver = new ResizeObserver(function(entries) {
+    const resized = [];
+    for (const entry of entries) {
+        const width = entry.contentRect.width;
+        if (width !== gridTagsCellWidths.get(entry.target)) {  // Not a height change, or re-observing
+            gridTagsCellWidths.set(entry.target, width);
+            if (width > 0) {
+                resized.push(entry.target);
+            }
+        }
+    }
+    if (resized.length) {
+        fitGridTags($(resized).children(".grid-tags"));
+    }
+});
+
+// Observing a cell fits it (a first observation always reports), so this is also how a draw's cells are fitted
+function observeGridTagsCells() {
+    gridTagsCellObserver.disconnect();  // Drops the cells earlier draws removed
+    $(".grid-tags").parent().each(function() {
+        gridTagsCellObserver.observe(this);
+    });
+}
+
+function fitGridTags(containers) {
+    const MIN_TAG_WIDTH = 6;
+    const COMPACT_TAG_WIDTH = 24;  // Narrower than this a tag shows no text - an ellipsis alone reads as noise
+    // Measure every cell, then change every cell, so the grid lays out twice rather than once a cell
+    containers.removeClass("grid-tags-crowded grid-tags-compact").addClass("grid-tags-measuring");
+    const capsByContainer = containers.get().map(function(container) {
+        const cell = container.parentElement;
+        if (!cell.clientWidth) {
+            return undefined;
+        }
+        const cellStyle = getComputedStyle(cell);
+        let available = cell.clientWidth - parseFloat(cellStyle.paddingLeft) - parseFloat(cellStyle.paddingRight);
+        const tagWidths = [];
+        for (const item of container.children) {
+            if (item.classList.contains("grid-tag")) {
+                tagWidths.push(item.offsetWidth);
+            } else {
+                available -= item.offsetWidth;  // Quick tag buttons keep their size
+            }
+        }
+        return gridTagWidthCap(tagWidths, available);
+    });
+    containers.removeClass("grid-tags-measuring");
+    containers.each(function(i) {
+        const cap = capsByContainer[i];
+        if (cap !== undefined && cap !== null) {  // undefined: no width yet, the observer fits it when it has one
+            const width = Math.max(cap, MIN_TAG_WIDTH);
+            this.style.setProperty("--grid-tag-cap", width + "px");
+            $(this).addClass("grid-tags-crowded").toggleClass("grid-tags-compact", width < COMPACT_TAG_WIDTH);
+        }
+    });
+}
+
+
+/* The one width every tag is capped at so they all fit in available, or null when they fit as they are.
+   Tags narrower than the cap keep their own width and leave the rest to share what they don't use */
+function gridTagWidthCap(tagWidths, available) {
+    const total = tagWidths.reduce((sum, width) => sum + width, 0);
+    if (total <= available) {
+        return null;
+    }
+    const widths = [...tagWidths].sort((a, b) => a - b);
+    let remaining = available;
+    for (let i=0 ; i<widths.length ; ++i) {
+        const share = Math.floor(remaining / (widths.length - i));
+        if (widths[i] > share) {
+            return share;
+        }
+        remaining -= widths[i];
+    }
+    return null;
+}
+
+
 // Kicked off after every grid draw, alongside the page's own gridComplete
 function gridCompleteExtra() {
     FloatingPanel.hide();  // A tag entry or sort menu raised off the last draw's cells is stale now
+    observeGridTagsCells();
     const aWin = getAnalysisWindow();
     if (!aWin.variantTagsReadOnly) {
         $(".grid-tag-deletable").click(tagClickHandler);
@@ -469,15 +578,14 @@ function gridCompleteExtra() {
             }
         });
     }
+}
 
-    // We want to be able to right click to open full screen link new tab
-    // but normal click does JS / load() call to open in the editor.
-    const variantLink = $('a.variant-link');
-    variantLink.on("contextmenu", setFullscreenVariantLink);
-    variantLink.on("mouseup", setFullscreenVariantLink);
-    variantLink.on('click', restoreVariantLink);
-    variantLink.on('mouseout', restoreVariantLink);
 
+/* The node views and grid endpoints are cached in the browser for a week, so their URLs carry
+   settings.CACHE_VERSION - bumping it makes every client fetch them again (#382). The row requests
+   get it from the definition's postData (@see VariantGrid.post_data) */
+function cacheVersionedUrl(url, cacheVersion) {
+    return url + "?" + EncodeQueryData({cache_version: cacheVersion});
 }
 
 
@@ -513,7 +621,7 @@ function setupNodeGrid(config_url, handler_url, analysisId, nodeId, versionId, u
         },
         onData: function(json) {
             if (json.non_fatal && json.deleted_nodes) {
-                deleteNodesFromDOM(json.deleted_nodes, []);
+                deleteNodesFromDOM(json.deleted_nodes);
                 if (json.message) {
                     $("#node-editor-container").text(json.message);
                 }
@@ -592,7 +700,7 @@ function gridLoadError(jqXHR, textStatus, errorThrown) {
 
     const ec = $("#error-container");
     ec.empty();
-    ec.html("<ul class='messages'><li class='error'>Grid failed to load due to: " + errorMessage + "</li></ul>");
+    ec.html("<ul class='messages'><li class='error'>Grid failed to load due to: " + escapeHtml(errorMessage) + "</li></ul>");
     $("#node-data-container").empty();
     hideLoadingOverlay();
     if (typeof hideGridLoadingOverlay === 'function') {

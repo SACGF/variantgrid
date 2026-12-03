@@ -147,8 +147,8 @@ class AbstractVariantAnnotation(models.Model):
     mavedb_urn = models.TextField(null=True, blank=True)
 
     # UTRAnnotator and SpliceVault (#2426). Rows annotated before the plugins were switched on are null
-    # until backfilled (VariantAnnotationVersion.backfilled_utr_avi_splicevault), and the backfill only
-    # reaches VariantAnnotation, never VariantTranscriptAnnotation.
+    # until backfilled: VariantAnnotationVersion.backfilled_utr_avi_splicevault fills VariantAnnotation, and
+    # backfilled_utr_splicevault_transcripts fills the VariantTranscriptAnnotation rows.
 
     # UTRAnnotator - 5' UTR variants only
     utr_annotator_consequence = models.TextField(null=True, blank=True)  # eg 5_prime_UTR_premature_start_codon_gain_variant
@@ -184,6 +184,14 @@ class AbstractVariantAnnotation(models.Model):
         if self.transcript:
             return self.transcript.identifier
         return None
+
+    @property
+    def utr_annotator_effects(self) -> list[dict[str, str]]:
+        return vep_plugin_display.utr_annotator_effects(self.utr_annotator_annotation)
+
+    @property
+    def splicevault_top_events_list(self) -> list[str]:
+        return [e for e in (self.splicevault_top_events or "").split("&") if e]
 
     @staticmethod
     def get_domains_components(domains):
@@ -298,7 +306,7 @@ class VariantAnnotation(AbstractVariantAnnotation):
 
     # These are populated for SVs using VEP plugin StructuralVariantOverlap
     # They are text as they can have multiple entries joined via '&'
-    # SVOverlapProcessor picks one of those records (ANNOTATION_VEP_SV_OVERLAP_SINGLE_VALUE_METHOD) and copies its
+    # SVOverlapProcessor picks one of those records (VAV sv_overlap_single_value_method) and copies its
     # values onto the regular gnomad_af/gnomad_ac/gnomad_popmax_af/per-population columns, so that the analysis
     # PopulationNode (which compares floats) filters SVs the same way it does small variants. These text fields
     # keep every overlapping record, for display and to show which one was used.
@@ -385,8 +393,8 @@ class VariantAnnotation(AbstractVariantAnnotation):
     # AlphaGenome Variant Impact (#2426) - GRCh38 SNVs, VEP >= 116. Null before the backfill as above
     avi_phred = models.FloatField(null=True, blank=True)
     avi_raw = models.FloatField(null=True, blank=True)
-    # AlphaGenome merged splicing score (#2433) - GRCh38 SNVs, non-commercial data
-    # (ANNOTATION_NON_COMMERCIAL_DATA_ALLOWED). Null before the backfill as above
+    # AlphaGenome merged splicing score (#2433) - GRCh38 SNVs, licence-restricted data
+    # (vep_config.LICENCE_RESTRICTED_VEP_CONFIG_KEYS). Null before the backfill as above
     alphagenome_splicing = models.FloatField(null=True, blank=True)
     pubmed = models.TextField(null=True, blank=True)
     # Mastermind Cited Variants Reference. @see https://www.genomenon.com/cvr/
@@ -657,14 +665,6 @@ class VariantAnnotation(AbstractVariantAnnotation):
         return vep_plugin_display.protvar_pocket_parsed(self)
 
     @property
-    def utr_annotator_effects(self) -> list[dict[str, str]]:
-        return vep_plugin_display.utr_annotator_effects(self.utr_annotator_annotation)
-
-    @property
-    def splicevault_top_events_list(self) -> list[str]:
-        return [e for e in (self.splicevault_top_events or "").split("&") if e]
-
-    @property
     def gnomad4_or_later(self) -> bool:
         return self.version.gnomad_major_version >= 4
 
@@ -797,10 +797,12 @@ class VariantAnnotation(AbstractVariantAnnotation):
 
     def get_short_label(self) -> str:
         """ Falls back to g.HGVS, which only this (per-variant) annotation has - calculated for a row
-            VEP skipped (eg an SV over its size cap), which has none of its own """
+            VEP skipped (eg an SV over its size cap), which has none of its own. A whole chromosome has
+            neither, and is named by its ISCN ("+21 GAIN") """
         if self.hgvs_p or self.has_hgvs_c:
             return super().get_short_label()
-        return self.hgvs_g or VariantAnnotation.get_hgvs_g(self.variant) or str(self.variant)
+        return (self.hgvs_g or self.variant.whole_chromosome_label or VariantAnnotation.get_hgvs_g(self.variant)
+                or str(self.variant))
 
     @staticmethod
     def get_hgvs_g(variant: Variant) -> Optional[str]:

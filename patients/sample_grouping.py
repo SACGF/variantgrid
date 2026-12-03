@@ -8,6 +8,7 @@
 """
 import operator
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from functools import reduce
 from typing import Optional
@@ -99,19 +100,35 @@ def get_source_level_q(level: str, source) -> Q:
     return reduce(operator.or_, [Q(**{path: source.pk}) for path in paths])
 
 
-def get_exclusion_reason(sample: Sample, genome_build: Optional[GenomeBuild]) -> Optional[str]:
+def get_source_ids_for_samples(sample_ids: Collection[int]) -> dict[str, set[int]]:
+    """ The inverse of get_source_level_q: {level: pks of the objects at that level reaching any of the samples} """
+    all_paths = {path for source_level in SOURCE_LEVELS.values() for path in source_level.sample_paths}
+    rows = list(Sample.objects.filter(pk__in=sample_ids).values(*all_paths))
+    return {level: {row[path] for row in rows for path in source_level.sample_paths} - {None}
+            for level, source_level in SOURCE_LEVELS.items()}
+
+
+def get_exclusion_reason(sample: Sample, genome_build: Optional[GenomeBuild],
+                         keep_replaced: bool = False) -> Optional[str]:
     """ genome_build restricts to an analysis's build - an analysis has exactly one, so a sample from
-        another build is a message rather than a decision """
+        another build is a message rather than a decision.
+        keep_replaced - the sample was read before its VCF was re-sent, and still is (@see get_sample_group) """
     if sample.import_status != ImportStatus.SUCCESS:
         return "import has not completed"
     if sample.data_archived:
         return f"VCF '{sample.vcf}' data is archived"
+    if not keep_replaced and (latest := sample.vcf.latest_replacement):
+        return f"VCF '{sample.vcf}' was replaced by VCF '{latest}'"
     if genome_build and sample.genome_build != genome_build:
         return f"genome build {sample.genome_build} (need {genome_build})"
     return None
 
 
-def get_sample_group(user: User, level: str, source, genome_build: Optional[GenomeBuild] = None) -> SampleGroup:
+def get_sample_group(user: User, level: str, source, genome_build: Optional[GenomeBuild] = None,
+                     loaded_sample_ids: Optional[Collection[int]] = None) -> SampleGroup:
+    """ loaded_sample_ids - the samples an analysis node read when it loaded. The node keeps reading those
+        (a VCF re-sent since then included) until it is reloaded, so a sample that joined the group
+        afterwards is left out and says so rather than changing results someone may be working from (#2929) """
     group = SampleGroup()
     if source is None:
         return group
@@ -121,7 +138,11 @@ def get_sample_group(user: User, level: str, source, genome_build: Optional[Geno
     sample_qs = Sample.filter_for_user(user).filter(q).select_related("vcf").distinct()
     for sample in sample_qs.order_by("pk"):
         all_sample_ids.discard(sample.pk)
-        if reason := get_exclusion_reason(sample, genome_build):
+        was_loaded = loaded_sample_ids is not None and sample.pk in loaded_sample_ids
+        reason = get_exclusion_reason(sample, genome_build, keep_replaced=was_loaded)
+        if not reason and loaded_sample_ids is not None and not was_loaded:
+            reason = f"VCF '{sample.vcf}' arrived after this node loaded - reload the node to read it"
+        if reason:
             group.excluded.append(ExcludedSample(sample, reason))
         else:
             group.samples.append(sample)

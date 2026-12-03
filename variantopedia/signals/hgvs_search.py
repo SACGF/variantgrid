@@ -1,10 +1,9 @@
-""" Variant search by HGVS (the search_hgvs receiver): resolves c./n./g. HGVS through HGVSMatcher, retrying c. on a
-    non-coding transcript as n., falls back to a gene symbol's MANE transcripts when no transcript is given, and
-    reports what was substituted (transcript version, reference, normalisation) as search messages """
+""" Variant search by HGVS (the search_hgvs receiver): resolves c./n./g. HGVS through HGVSMatcher, falls back to a gene symbol's MANE transcripts when no transcript is given, reads
+    the Variant column's gene- or contig-led HGVS ("chr11 +5 genes g.1_2del") back onto its contig, and reports
+    what was substituted (transcript version, reference, normalisation) as search messages """
 import itertools
 import logging
 import re
-import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from itertools import zip_longest
@@ -24,10 +23,11 @@ from genes.hgvs import (
     HgvsOriginallyNormalized,
     VariantResolvingError,
 )
-from genes.hgvs.hgvs_converter import HgvsMatchRefAllele, HGVSNonCodingTranscriptException
+from genes.hgvs.hgvs_converter import HgvsMatchRefAllele
 from genes.hgvs.hgvs_matcher import VariantCoordinateAndDetails
 from genes.models import MANE, BadTranscript, MissingTranscript, TranscriptVersion
 from library.enums.log_level import LogLevel
+from library.genomics import format_chrom
 from library.log_utils import report_exc_info
 from snpdb.models import (
     HGVS_UNCLEANED_PATTERN,
@@ -46,6 +46,7 @@ from snpdb.search import (
 )
 from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
 from variantopedia.signals.variant_search import (
+    VARIANT_LABEL_NAMED_LEAD,
     VariantExtra,
     get_visible_variants,
     yield_no_results_for_variant_coordinate,
@@ -66,6 +67,7 @@ def _search_hgvs_using_gene_symbol(
     results_by_variant_identifier: dict[str, list[SearchResult]] = defaultdict(list)
     transcript_accessions_by_variant_identifier: dict[str, list] = defaultdict(list)
     transcript_accessions_by_exception: dict[str, list] = defaultdict(list)
+    all_exceptions_missing_transcript = True
 
     for accession, mane_status in candidates.items():
         transcript_hgvs = f"{accession}:{allele}"
@@ -85,6 +87,7 @@ def _search_hgvs_using_gene_symbol(
                         yield result
         except Exception as e:
             transcript_accessions_by_exception[str(e)].append(tv_message)
+            all_exceptions_missing_transcript &= isinstance(e, MissingTranscript)
 
     have_results = False
     for variant_identifier, results_for_record in results_by_variant_identifier.items():
@@ -111,6 +114,10 @@ def _search_hgvs_using_gene_symbol(
         yield SearchResult(preview=preview, messages=list(unique_messages))
 
     if transcript_accessions_by_exception:
+        if not have_results and all_exceptions_missing_transcript:
+            # search_hgvs reports it against the build
+            raise MissingTranscript("\n".join(transcript_accessions_by_exception))
+
         resolution_errors = []
         for exception_msg, tv_message_list in transcript_accessions_by_exception.items():
             resolution_errors.append(f"Error resolving transcripts: {', '.join(tv_message_list)}: {exception_msg}")
@@ -157,6 +164,38 @@ def _get_search_hgvs_gene_symbol_transcripts(hgvs_matcher: HGVSMatcher, gene_sym
     return candidates, has_non_mane_transcripts
 
 
+# The Variant column (VariantGridFormat.representativeVariantLabel) leads HGVS with what a reader calls the row - the
+# gene, the genes an SV spans or the contig - and gives the change without its accession: "chr11 +5 genes g.1_2del"
+VARIANT_LABEL_HGVS_PATTERN = re.compile(rf"^({VARIANT_LABEL_NAMED_LEAD})\s+([cgmn]\..*)$")
+
+
+def _label_reference_contigs(reference: str, genome_build: GenomeBuild) -> list[Contig]:
+    """ The contig a label's lead names, or the contigs a gene symbol lead's transcripts are on """
+    chrom_contig_mappings = genome_build.chrom_contig_mappings
+    for chrom in (reference, format_chrom(reference, False), format_chrom(reference, True)):
+        if contig := chrom_contig_mappings.get(chrom):
+            return [contig]
+    contigs = set()
+    for tv in TranscriptVersion.objects.filter(genome_build=genome_build, gene_version__gene_symbol_id=reference):
+        contigs.update(tv.get_chromosome_contigs())
+    return sorted(contigs, key=lambda c: c.pk)
+
+
+def _hgvs_strings_for_variant_label(search_string: str, genome_build: GenomeBuild) -> list[str]:
+    """ The HGVS a Variant column label stands for: its first gene or contig is the reference, and a g./m. change
+        goes on that contig's accession (or a gene's contig), as a genomic change on a gene symbol means nothing """
+    if not (m := VARIANT_LABEL_HGVS_PATTERN.match(search_string)):
+        return [search_string]
+    lead, change = m.groups()
+    reference = re.split(r"[,\s]", lead, maxsplit=1)[0]
+    if change[0] in "gm":
+        if contigs := _label_reference_contigs(reference, genome_build):
+            return [f"{contig.refseq_accession}:{change}" for contig in contigs]
+    if reference != lead:
+        return [f"{reference}:{change}"]
+    return [search_string]
+
+
 @search_receiver(
     search_type=Variant,
     pattern=HGVS_UNCLEANED_PATTERN,
@@ -170,15 +209,24 @@ def search_hgvs(search_input: SearchInputInstance) -> Iterable[SearchResult]:
     if search_input.search_string.lower().startswith("medgen"):
         return [INVALID_INPUT]
     for_all_genome_builds = []
+    resolved_in_a_build = False
+    missing_transcript_messages: dict[GenomeBuild, str] = {}
     for genome_build in search_input.genome_builds:
         results = []
         error_message = None
         try:
-            results =_search_hgvs(hgvs_string=search_input.search_string, user=search_input.user,
-                                  genome_build=genome_build,
-                                  visible_variants=get_visible_variants(search_input, genome_build),
-                                  classify=search_input.classify)
-            results = list(results)  # read iterator to trigger exceptions
+            for hgvs_string in _hgvs_strings_for_variant_label(search_input.search_string, genome_build):
+                if hgvs_string != search_input.search_string:
+                    results.append(SearchMessageOverall(f'Searched "{search_input.search_string}" as "{hgvs_string}"',
+                                                        severity=LogLevel.INFO))
+                results.extend(_search_hgvs(hgvs_string=hgvs_string, user=search_input.user,
+                                            genome_build=genome_build,
+                                            visible_variants=get_visible_variants(search_input, genome_build),
+                                            classify=search_input.classify))
+            resolved_in_a_build = True
+        except MissingTranscript as e:
+            # Transcript isn't in every build (eg Ensembl in T2T) - only an error if no build resolved
+            missing_transcript_messages[genome_build] = str(e)
         except (HGVSNomenclatureException, BadTranscript) as e:
             # Show errors about HGVS the user can fix
             error_message = str(e)
@@ -197,14 +245,27 @@ def search_hgvs(search_input: SearchInputInstance) -> Iterable[SearchResult]:
                 # user-friendly errors identifying themselves
 
         if error_message:
-            results = [SearchResult.error_result(error_message, genome_build)]
-            if search_input.classify:
-                results.extend(_classify_unresolved_hgvs(search_input.user, genome_build,
-                                                         search_input.search_string, error_message))
+            results = _unresolved_hgvs_results(search_input, genome_build, error_message)
         if results:
             for_all_genome_builds.append(results)
 
+    for genome_build, message in missing_transcript_messages.items():
+        if resolved_in_a_build:
+            results = [SearchMessageOverall(message, severity=LogLevel.INFO, genome_builds=[genome_build])]
+        else:
+            results = _unresolved_hgvs_results(search_input, genome_build, message)
+        for_all_genome_builds.append(results)
+
     return itertools.chain(*for_all_genome_builds)
+
+
+def _unresolved_hgvs_results(search_input: SearchInputInstance, genome_build: GenomeBuild,
+                             error_message: str) -> list[SearchResult]:
+    results = [SearchResult.error_result(error_message, genome_build)]
+    if search_input.classify:
+        results.extend(_classify_unresolved_hgvs(search_input.user, genome_build,
+                                                 search_input.search_string, error_message))
+    return results
 
 
 def _classify_unresolved_hgvs(user: User, genome_build: GenomeBuild, hgvs_string: str, error_message: str) -> Iterable[SearchResult]:
@@ -212,34 +273,12 @@ def _classify_unresolved_hgvs(user: User, genome_build: GenomeBuild, hgvs_string
         yield SearchResult(classify_no_variant, messages=[SearchMessage(f"Error reading HGVS \"{error_message}\"")])
 
 
-def _get_non_coding_c_hgvs_as_n_details(hgvs_matcher: HGVSMatcher, hgvs_string: str,
-                                        search_messages: list[SearchMessage]) -> VariantCoordinateAndDetails:
-    """ Import refuses c.HGVS on a non-coding transcript (it may be numbered from a coding model, so shifted by
-        the 5' UTR length). Search resolves it as n. with a warning, unless the provided reference doesn't match """
-    hgvs_variant = hgvs_matcher.create_hgvs_variant(hgvs_string)
-    hgvs_variant.kind = 'n'
-    n_hgvs_string = hgvs_variant.format(max_ref_length=sys.maxsize)
-    vc_details = hgvs_matcher.get_variant_coordinate_and_details(n_hgvs_string)
-    matches_reference = vc_details.matches_reference
-    if isinstance(matches_reference, HgvsMatchRefAllele) and not matches_reference:
-        raise HGVSNomenclatureException(f'c.HGVS used on non-coding transcript. Not resolved as "{n_hgvs_string}" '
-                                        'as the provided reference does not match, so it is probably numbered '
-                                        'from a coding transcript')
-    msg = f'c.HGVS used on non-coding transcript, resolved as "{n_hgvs_string}". If the c. was numbered from a ' \
-          "coding transcript, the position will be shifted by the length of its 5' UTR"
-    search_messages.append(SearchMessage(msg, LogLevel.WARNING, substituted=True))
-    return vc_details
-
-
 def _resolve_hgvs(hgvs_matcher: HGVSMatcher, hgvs_string: str) -> tuple[VariantCoordinateAndDetails, list[SearchMessage]]:
     """ Resolves hgvs_string to a coordinate, with messages for what the matcher had to change to get there.
         Raises what the matcher raises: MissingTranscript, Contig.ContigNotInBuildError, HGVSNomenclatureException,
         and ValueError / NotImplementedError for anything else (including a gene symbol in place of a transcript) """
     search_messages: list[SearchMessage] = []
-    try:
-        vc_details = hgvs_matcher.get_variant_coordinate_and_details(hgvs_string)
-    except HGVSNonCodingTranscriptException:
-        vc_details = _get_non_coding_c_hgvs_as_n_details(hgvs_matcher, hgvs_string, search_messages)
+    vc_details = hgvs_matcher.get_variant_coordinate_and_details(hgvs_string)
     logging.info("get_variant_coordinate_and_details - variant_coordinate=%s", vc_details.variant_coordinate)
 
     # reporting on the "provided" reference is slightly problematic as it's not always provided directly
@@ -415,7 +454,7 @@ def _search_hgvs(hgvs_string: str, user: User, genome_build: GenomeBuild, visibl
     try:
         vc_details, search_messages = _resolve_hgvs(hgvs_matcher, hgvs_string)
     except MissingTranscript:
-        return
+        raise  # search_hgvs reports it against the build
     except Contig.ContigNotInBuildError:
         contig_accession = hgvs_matcher.create_hgvs_variant(hgvs_string).transcript
         if message := _contig_not_in_build_message(contig_accession):

@@ -37,6 +37,10 @@ Patterns here:
   with bcftools sort when the unsorted marker file appears. Normalisation history rides in the INFO tag
   upload/models/models.py:ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG. Change record filtering in
   upload/management/commands/vcf_clean_and_filter.py:Command, not in the processors.
+- A VCF's sample fields (genotype_field, read_depth_field...) are bound from the header's FORMAT definitions, then
+  unbound by upload/vcf/vcf_preprocess.py:clear_unused_format_fields when no record uses them (DRAGEN's shared header
+  declares GT/AD/DP on a CNV VCF whose records are only FC) - before the split files are processed, so the genotype
+  processor and has_genotype / has_depth see only what the records carry.
 - upload/vcf/vcf_preprocess.py:run_pipe detects failure from a `${PIPESTATUS[*]}` status file, not pipefail, and gives
   every stage its own stderr file. The stage blamed (upload/vcf/vcf_preprocess.py:_failed_stage) is the first non-zero
   exit that is not SIGPIPE-shaped (141, or a Python `BrokenPipeError`) - those stages were killed because the one after
@@ -57,10 +61,23 @@ Patterns here:
   split file, batches coordinates through snpdb/variant_pk_lookup.py:VariantPKLookup and writes CSVs of unknowns;
   upload/tasks/vcf/unknown_variants_task.py:InsertUnknownVariantsTask re-checks and inserts them under a cache lock on
   the variant_id_single_worker queue. Create Variant/Locus rows only from that single worker, never from a parallel step.
+  This is the only path that inserts variants (manual entry, analysis and fusion imports all come through an upload), so
+  variant pks commit in order - annotation range locks rely on it.
+  It and the genotype processors read a record's ref/alt/svlen through one function,
+  snpdb/vcf_utils.py:vcf_get_ref_alt_svlen_and_modification: a conversion only one of them makes (the euploid
+  `<CNV:CHROM>`, #2922) has the genotype step looking up variants nothing created ("Variant hash None had no PK in DB!").
+- The same variant twice in one VCF's genotypes (two records that normalise to one variant) is an import or
+  normalisation bug, not data to merge: when the two rows' genotypes differ, report it rather than picking one.
 - Genotypes go in via SQL COPY. upload/vcf/bulk_genotype_vcf_processor.py:BulkGenotypeVCFProcessor.process_entry
   accumulates rows, resolves variant ids per batch (settings.SQL_BATCH_INSERT_SIZE), splits common/rare by gnomAD AF,
   writes a CSV with upload/vcf/sql_copy_files.py:write_sql_copy_csv and spawns an
-  upload/tasks/vcf/import_sql_copy_task.py:ImportCohortGenotypeSQLCopyTask step. Variants-only imports use
+  upload/tasks/vcf/import_sql_copy_task.py:ImportCohortGenotypeSQLCopyTask step. Repeated variants are dropped per
+  batch (RMDUP); the COPY task then deletes any the batch shares with another split file
+  (upload/vcf/sql_copy_files.py:delete_duplicate_cohort_genotypes), as the partition tables have no unique index.
+  bcftools norm does no dedupe: --rm-dup keeps the first record and drops the rest without trace. Both
+  paths keep the first row; a removed row whose genotype differed (a caller writing one indel at two positions,
+  often once inside a multi-allelic) is a CONFLICTING_DUPLICATE ModifiedImportedVariant whose operation_detail
+  has the differing columns, and a CONFLICTING_GENOTYPES SimpleVCFImportInfo warning on the upload. Variants-only imports use
   upload/vcf/bulk_minimal_vcf_processor.py:BulkMinimalVCFProcessor (override batch_handle_variant_ids to act on ids).
 - Every processor calls AbstractBulkVCFProcessor.set_max_variant; upload/vcf/vcf_import.py:import_vcf_file then upserts
   upload/models/models.py:UploadedVCFPipelineMaxVariant (one row per annotation pipeline type, only ever raised) —
@@ -76,6 +93,9 @@ Patterns here:
   subclass of upload/models/models.py:UploadUserError with a short `summary`: the pipeline fails with the message and
   no traceback or Rollbar report (UploadPipeline.user_error), and the upload grid shows the summary next to the cross.
   Anything else is treated as our bug and keeps its traceback.
+  A link to sequencing data the upload may not make, or a `path` or `sequencing_run` metadata matching no sequencing
+  record, is one (seqauto/upload_links.py: check_may_link_to_sequencing_data, get_sequencing_record_for_path,
+  get_sequencing_run_to_link).
 Gotchas:
 - A killed worker child (SIGTERM/SIGKILL, `revoke(terminate=True)`) never reaches `ImportVCFStepTask.run`'s except
   blocks; the master's `task_failure`/`task_revoked` receivers in `upload/tasks/vcf/import_vcf_step_task.py` fail the
@@ -97,50 +117,27 @@ Gotchas:
   (genes/gene_splice.py:SpliceEventResolver.resolve_junction, which also takes a stored coordinate Variant). A junction in
   no gene, or ambiguously in two, is skipped and counted on the import page. The header keeps `##source`, so the
   `^SpliceGirl` VCFSourceSettings row still binds AD/DP as alt/ref depth.
-- A TSO 500 pair's CombinedVariantOutput tsv is no variant source (#1903) - its `[Splice Variants]` are the VCF's PASS
-  calls on EGFR, MET and AR - and has no coordinates, so it is a single-shot import rather than a VCF pipeline
-  (import_task_factories/import_task_factories.py:DragenTSO500CombinedVariantOutputImportTaskFactory,
-  tasks/import_dragen_tso500_combined_variant_output_task.py:ImportDragenTSO500CombinedVariantOutputTask, with an
-  `UploadedDragenTSO500CombinedVariantOutput` UploadData one-to-one with the file). It writes no VCF and takes no
-  `genome_build`; `sequencing_run` is its only metadata key.
-- What that file is for is the pair's identity (tso500/dragen_combined_variant_output_records.py).
-  `[Analysis Details]` names the Patient (the code
-  `settings.TSO500_PAIR_ID_PATIENT_CODE_REGEX` reads out of `Pair ID` - the lab writes that either as the whole pair
-  sample name, whose leading sequencing sample ID changes when the patient is re-sequenced, or as the bare patient
-  code, and the default regex reads both), the Specimen
-  (the ten-digit accession inside each sample ID) and the two Extractions (its container suffix), created when absent;
-  the DNA/RNA sample IDs are exact `Sample.vcf_sample_name` and `SequencingSample.sample_name`, which links both arms'
-  samples to their extraction without seqauto's filename matching. The
-  analysis itself - `[Analysis Details]` and the `[TMB]`, `[MSI]`, `[GIS]` scalars - is one
-  seqauto/models/models_seqauto.py:DragenTSO500CombinedVariantOutput per (run, pair) (#1904), keyed on the upload's
-  `sequencing_run` metadata as the MetricsOutput is (the file names its run 'NA'); a CVO sent without it takes the run
-  whose current sheet names one of its sample IDs. The run is half the row's key, so a pair no registered run names
-  fails the import saying so, as does one naming no `Pair ID`. A chain that cannot be made does not fail it: the row
-  is still written with its specimen claim parked saying why, which the pair's page shows
-  (seqauto/views.py:view_tso500_pair).
-- The run's MetricsOutput.tsv is a separate, single-shot import (tasks/import_dragen_tso500_metrics_output_task.py,
-  tso500/dragen_metrics_output_parser.py + _records.py): it has no variants and no coordinates, and recognises itself
-  by a banner line ending 'Metrics Output' (with the module version, as the CVO's has it). One file covers a whole run
-  - the pipeline sends Results/MetricsOutput_orig.tsv, the copy the lab's run wrapper leaves untouched - and a 2.6.2
-  column is a *pair* (the CVO's Pair ID) carrying both arms, not a sample. `sequencing_run` upload metadata is
-  required and is part of the key, since a pair column alone does not identify a pair across runs. It writes one
-  seqauto/models/models_seqauto.py:LibraryQC per (run, pair, QC category), naming the arm each category is about and judging every
-  metric of a known section by the file's own LSL/USL guideline - settings.TSO500_LIBRARY_QC_GUIDELINES overrides that
-  per (section, metric) where a lab quotes its own number, and each metric records which it was judged by. The column
-  names a Specimen by its trailing ten-digit accession and never creates one (that is the CVO's job). Each row links its
-  arm's SequencingSample where the run's current sheet carries the TSO500 Pair_ID / Sample_Type columns as
-  SequencingSampleData (seqauto/models/models_seqauto.py:sequencing_sample_for_pair). A bare-patient-code Pair ID has no
-  accession, so the run supplies it: off the linked arm's name, or on a sheet without Pair_ID data off the SequencingSample
-  whose name carries the code - the sheet's names carry the code and the accession together. A column nothing on the run is named for
-  (a control, another assay on the flowcell) keeps its rows with the claim parked saying so, and an unresolvable
-  accession parks like a VCF sample's, with reconcile_pending_extractions fired after the writes.
+- A DRAGEN ploidy VCF (`##source=DRAGEN_PLOIDY`, test_data/vcf/dragen_ploidy/) is an ordinary genotype VCF with no
+  `GT`: each euploid chromosome is a reference span (ALT `.` with END) and an aneuploid one a `<DUP>`/`<DEL>` over the
+  whole contig. vcf_clean_and_filter keeps a reference span only when it covers a whole chromosome, and the importer
+  stores it as `<CNV:CHROM>` with HOM_REF genotype (an ALT `.` record without GT is HOM_REF,
+  vcf/bulk_genotype_vcf_processor.py); the canonicaliser stores the `<DUP>`/`<DEL>` as `<DUP:CHROM>`/`<DEL:CHROM>`
+  (@see snpdb.whole_chromosome_variants). Its NDC (depth against the expected ploidy, 1.5 for a trisomy) is the VCF's
+  copy ratio field, so SampleNode's gain/loss thresholds pick mosaics. The header's estimated sex karyotype, reference karyotype and autosome depth are kept as the sample's
+  SamplePloidy (vcf/vcf_import.py:set_sample_ploidy_from_header, single-sample VCFs only, replaced on reload).
+- A `<DUP>`/`<DEL>` from any caller that covers most of a chromosome without being whole-chromosome
+  (snpdb/whole_chromosome_variants.py:is_whole_chromosome_near_miss) is stored as written, with an import message and a
+  Rollbar report (vcf/abstract_bulk_vcf_processor.py:AbstractBulkVCFProcessor.get_ref_alt_svlen).
+- DRAGEN TSO 500's run-level files (CombinedVariantOutput, MetricsOutput) write sequencing records, so their importers
+  are seqauto's (seqauto/import_task_factories.py, registered through settings.IMPORT_TASK_FACTORY_IMPORTS);
+  its AllFusions, SpliceGirl and CNV VCFs write variants and are imported here.
 - Failure is one-way: UploadStep.error_exception → upload/models/models.py:UploadPipeline.error sets ERROR, marks the
   VCF/samples ImportStatus.ERROR, logs an Event and reports to Rollbar. Later steps see status != PROCESSING and mark
   themselves SKIPPED; BulkGenotypeVCFProcessor.check_pipeline_for_failures bails mid-file. Running steps are not killed.
 - Retry (upload/upload_processing.py:process_upload_pipeline, upload/tasks/vcf/genotype_vcf_tasks.py:reload_vcf_task)
   deletes only steps with origin IMPORT_TASK_FACTORY and resets the rest (USER_ADDITION steps re-run as is), so the
   create-data-from-header tasks must stay idempotent. A retry finds the VCF the first attempt created and skips
-  create_vcf_from_vcf, so the sequencing link (upload/vcf/vcf_import.py:link_uploaded_vcf_to_sequencing) is re-run
+  create_vcf_from_vcf, so uploaded_vcf_configured_signal (seqauto's sequencing link) is sent
   on that path too - it is where a sample the sheet doesn't name fails, and without it the retry imports unlinked.
   The reloaded file may add or reorder sample columns: snpdb/models/models_cohort.py:Cohort.set_vcf_samples moves each
   existing CohortSample's packed index to its new column (a stale index reads another sample's genotypes) and does the

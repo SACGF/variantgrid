@@ -6,7 +6,8 @@ from typing import Optional, Union
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
+from django.db.models.functions import Length
 from django.urls import reverse
 
 from annotation.annotation_version_querysets import get_variant_queryset_for_annotation_version
@@ -26,14 +27,17 @@ from genes.hgvs import (
 )
 from library.enums.log_level import LogLevel
 from library.genomics import format_chrom
+from library.genomics.vcf_enums import VCFSymbolicAllele
 from library.preview_request import PreviewData
 from snpdb.clingen_allele import get_clingen_allele
 from snpdb.models import (
     DBSNP_PATTERN,
     LOCUS_NO_REF_PATTERN,
     LOCUS_PATTERN,
+    VARIANT_GNOMAD_PATTERN,
     VARIANT_PATTERN,
     VARIANT_SYMBOLIC_PATTERN,
+    VARIANT_VCF_PATTERN,
     Allele,
     ClinGenAllele,
     DbSNP,
@@ -42,6 +46,7 @@ from snpdb.models import (
     Variant,
     VariantCoordinate,
 )
+from snpdb.models.models_variant import abbreviate_variant_coordinate
 from snpdb.search import (
     SearchExample,
     SearchInputInstance,
@@ -51,6 +56,11 @@ from snpdb.search import (
     search_receiver,
 )
 from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
+from snpdb.whole_chromosome_variants import (
+    WHOLE_CHROMOSOME_POSITION,
+    WHOLE_CHROMOSOME_SEARCH_PATTERN,
+    parse_whole_chromosome_search,
+)
 
 COSMIC_PATTERN = re.compile(r"^(COS[VM])[0-9]{3,}$", re.IGNORECASE)
 
@@ -81,14 +91,17 @@ class VariantExtra:
 
         kwargs = {"genome_build_name": genome_build.pk, "variants_text": variant_string}
         internal_url = reverse('create_manual_variant_entry_from_text', kwargs=kwargs)
+        identifier = abbreviate_variant_coordinate(variant_string)
         return PreviewData(
             category="Variant",
-            identifier=variant_string,
+            identifier=identifier,
+            identifier_tooltip=variant_string if identifier != variant_string else None,
             icon="fa-solid fa-circle-plus",
             title="Click to create and annotate this variant",
             internal_url=internal_url,
             genome_builds={genome_build},
-            is_operation=True
+            is_operation=True,
+            internal_url_post=True,
         )
 
     @staticmethod
@@ -96,10 +109,10 @@ class VariantExtra:
         kwargs = {"variant_id": variant.pk, "genome_build_name": genome_build.name}
         name = "create_classification_for_variant"
         internal_url = reverse(name, kwargs=kwargs)
-        parts = [str(variant)]
         return PreviewData(
             category="Variant",
-            identifier=" ".join(parts),
+            identifier=variant.abbreviated_string,
+            identifier_tooltip=variant.abbreviated_string_tooltip,
             icon="fa-solid fa-circle-plus",
             title="Click to classify variant",
             internal_url=internal_url,
@@ -304,12 +317,15 @@ def yield_no_results_for_variant_coordinate(user, genome_build: GenomeBuild, var
 
 
 def yield_search_variant_match(search_input: SearchInputInstance, get_variant_coordinate: Callable):
+    """ get_variant_coordinate is passed a match with chrom and position as its first 2 groups """
     for genome_build in search_input.genome_builds:
-        variant_coordinate = get_variant_coordinate(search_input.match, genome_build)
-        # Coordinate is explicit/symbolic according to length
-        if errors := Variant.validate(genome_build, variant_coordinate.chrom, variant_coordinate.position):
+        # Before converting, which looks the contig up and raises on one the build doesn't have (MT on T2T)
+        chrom = format_chrom(search_input.match.group(1), genome_build.reference_fasta_has_chr)
+        if errors := Variant.validate(genome_build, chrom, search_input.match.group(2)):
             yield SearchMessageOverall(", ".join(errors), genome_builds=[genome_build])
             continue
+        # Coordinate is explicit/symbolic according to length
+        variant_coordinate = get_variant_coordinate(search_input.match, genome_build)
         if message := variant_coordinate.unsupported_symbolic_alt_message:
             yield SearchMessageOverall(message, genome_builds=[genome_build])
             continue
@@ -341,9 +357,6 @@ def yield_search_variant_match(search_input: SearchInputInstance, get_variant_co
                                                                variant_coordinate, search_messages)
 
 
-VARIANT_VCF_PATTERN = re.compile(r"((?:chr)?\S*)\s+(\d+)\s+\.?\s*([GATC]+)\s+([GATC]+)", re.IGNORECASE)
-
-
 @search_receiver(
     search_type=Variant,
     pattern=VARIANT_VCF_PATTERN,
@@ -355,9 +368,6 @@ VARIANT_VCF_PATTERN = re.compile(r"((?:chr)?\S*)\s+(\d+)\s+\.?\s*([GATC]+)\s+([G
 )
 def variant_search_vcf(search_input: SearchInputInstance):
     return yield_search_variant_match(search_input, VariantCoordinate.from_variant_match)
-
-
-VARIANT_GNOMAD_PATTERN = re.compile(r"(?:chr)?(\S*)\s*-\s*(\d+)\s*-\s*([GATC]+)\s*-\s*([GATC]+)", re.IGNORECASE)
 
 
 @search_receiver(
@@ -398,6 +408,101 @@ def search_variant_symbolic(search_input: SearchInputInstance):
     return yield_search_variant_match(search_input, VariantCoordinate.from_symbolic_match)
 
 
+_WHOLE_CHROMOSOME_SEARCH_MESSAGES = {
+    VCFSymbolicAllele.DUP_CHROM: "Whole chromosome gain of chr{chrom}",
+    VCFSymbolicAllele.DEL_CHROM: "Whole chromosome loss of chr{chrom}",
+    VCFSymbolicAllele.CNV_CHROM: "chr{chrom} at the expected copy number",
+}
+
+
+@search_receiver(
+    search_type=Variant,
+    pattern=WHOLE_CHROMOSOME_SEARCH_PATTERN,
+    sub_name="Whole chromosome",
+    example=SearchExample(
+        note="A whole chromosome gained or lost - its samples are everyone with it",
+        examples=["trisomy 21", "monosomy X", "chr21 gain", "loss of chrX", "chr21 normal"]
+    )
+)
+def search_variant_whole_chromosome(search_input: SearchInputInstance):
+    """ Lookup only - @see snpdb.whole_chromosome_variants """
+    chrom, alt = parse_whole_chromosome_search(search_input.search_string)
+    for genome_build in search_input.genome_builds:
+        contig = genome_build.chrom_contig_mappings.get(chrom) or genome_build.chrom_contig_mappings.get(f"chr{chrom}")
+        if contig is None:
+            continue
+        variants_qs = get_visible_variants(search_input, genome_build)
+        for variant in variants_qs.filter(locus__contig=contig, locus__position=WHOLE_CHROMOSOME_POSITION,
+                                          alt__seq=alt):
+            message = _WHOLE_CHROMOSOME_SEARCH_MESSAGES[alt].format(chrom=chrom)
+            yield SearchResult(variant.preview, messages=[SearchMessage(message, severity=LogLevel.INFO)])
+
+
+# What the Variant column writes for a variant (VariantGridFormat.representativeVariantLabel in
+# variantgrid_formats.js), so a label read off a grid finds that variant again. An SV is led by the genes it
+# spans ("FGF3", "FGF3, FGF4", "FGF3 +4 genes") or by its contig and a count ("chr11 +5 genes"), or with
+# neither a pick nor a contig to lead, the count alone ("5 genes")
+VARIANT_LABEL_NAMED_LEAD = r"[\w.\-]+(?:,\s*[\w.\-]+)*(?:\s+\+\d+\s+genes)?"
+VARIANT_LABEL_LEAD = rf"(?:\d+\s+genes|{VARIANT_LABEL_NAMED_LEAD})"
+_LABEL_CHROM = r"((?:chr)?(?:MT|[XYM]|\d+))"
+_LABEL_ALLELE = r"([GATC]+|\[\d+bp\])"
+_ABBREVIATED_ALLELE_PATTERN = re.compile(r"^\[(\d+)bp\]$", re.IGNORECASE)
+# An allele over 10 bases is written as its length: "chr1:44827846 A>[23bp]"
+VARIANT_LABEL_ABBREVIATED_PATTERN = re.compile(
+    rf"^(?=.*\[\d+bp\]){_LABEL_CHROM}\s*:\s*(\d+)\s*{_LABEL_ALLELE}>{_LABEL_ALLELE}$", re.IGNORECASE)
+# A symbolic variant is written as its span (position to position + |SVLEN|), its kind on a badge beside it
+VARIANT_LABEL_SPAN_PATTERN = re.compile(
+    rf"^(?:{VARIANT_LABEL_LEAD}\s+)?{_LABEL_CHROM}\s*:\s*(\d+)\s*-\s*(\d+)$", re.IGNORECASE)
+
+
+def _label_allele_q(seq_path: str, length_path: str, allele: str) -> Q:
+    if m := _ABBREVIATED_ALLELE_PATTERN.match(allele):
+        return Q(**{length_path: int(m.group(1))})
+    return Q(**{seq_path: allele.upper()})
+
+
+@search_receiver(
+    search_type=Variant,
+    pattern=VARIANT_LABEL_ABBREVIATED_PATTERN,
+    sub_name="Variant label (allele length)",
+    example=SearchExample(
+        note="A long allele given by its length, as the Variant column writes it",
+        examples=["1:44827846 A>[23bp]"]
+    )
+)
+def search_variant_label_abbreviated(search_input: SearchInputInstance):
+    label_chrom, position, ref, alt = search_input.match.groups()
+    for genome_build in search_input.genome_builds:
+        chrom = format_chrom(label_chrom, genome_build.reference_fasta_has_chr)
+        yield get_visible_variants(search_input, genome_build).filter(
+            Variant.get_chrom_q(chrom), locus__position=position,
+        ).annotate(
+            ref_length=Length("locus__ref__seq"), alt_length=Length("alt__seq"),
+        ).filter(
+            _label_allele_q("locus__ref__seq", "ref_length", ref),
+            _label_allele_q("alt__seq", "alt_length", alt),
+        )
+
+
+@search_receiver(
+    search_type=Variant,
+    pattern=VARIANT_LABEL_SPAN_PATTERN,
+    sub_name="Variant label (structural variant span)",
+    example=SearchExample(
+        note="A structural variant's span, as the Variant column writes it",
+        examples=["chr7:107690218-107715442", "SLC26A4 chr7:107690218-107715442"]
+    )
+)
+def search_variant_label_span(search_input: SearchInputInstance):
+    label_chrom, start, end = search_input.match.groups()
+    size = int(end) - int(start)
+    for genome_build in search_input.genome_builds:
+        chrom = format_chrom(label_chrom, genome_build.reference_fasta_has_chr)
+        yield get_visible_variants(search_input, genome_build).filter(
+            Variant.get_chrom_q(chrom), locus__position=start, alt__seq__startswith="<", svlen__in=[size, -size],
+        )
+
+
 @search_receiver(
     search_type=Variant,
     pattern=DBSNP_PATTERN,
@@ -417,8 +522,12 @@ def search_variant_db_snp(search_input: SearchInputInstance):
             if hgvs_string := data.get("hgvs"):
                 search_message = SearchMessage(f'dbSNP "{search_input.search_string}" resolved to "{hgvs_string}"',
                                                severity=LogLevel.INFO)
-                for r in _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string):
-                    yield r, search_message
+                try:
+                    for r in _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string):
+                        yield r, search_message
+                except (ValueError, HGVSException) as e:
+                    yield SearchMessageOverall(f'dbSNP "{search_input.search_string}" resolved to "{hgvs_string}": {e}',
+                                               severity=LogLevel.ERROR, genome_builds=[genome_build])
 
 
 def _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string) -> Iterable[SearchResult]:
@@ -437,7 +546,7 @@ def _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string) -
             yield SearchResult(create_manual)
 
 
-DB_PREFIX_PATTERN = re.compile(fr"^(v|{settings.VARIANT_VCF_DB_PREFIX})(\d+)$")
+DB_PREFIX_PATTERN = re.compile(fr"^(v|{settings.VARIANT_VCF_DB_PREFIX})\s*(\d+)$")
 
 
 @search_receiver(
@@ -446,11 +555,16 @@ DB_PREFIX_PATTERN = re.compile(fr"^(v|{settings.VARIANT_VCF_DB_PREFIX})(\d+)$")
     sub_name="VCF ID",
     example=SearchExample(
         note="Provide the variant ID as it appears in VCF exports",
-        examples=["v42", f"{settings.VARIANT_VCF_DB_PREFIX}4638674"]
+        examples=["v42", "v 42", f"{settings.VARIANT_VCF_DB_PREFIX}4638674"]
     )
 )
 def search_variant_id(search_input: SearchInputInstance):
-    yield Variant.objects.filter(pk=search_input.match.group(2))
+    variant_id = search_input.match.group(2)
+    if settings.SEARCH_VARIANT_REQUIRE_CLASSIFICATION_FOR_NON_ADMIN and not search_input.user.is_superuser:
+        for genome_build in search_input.genome_builds:
+            yield get_visible_variants(search_input, genome_build).filter(pk=variant_id)
+    else:
+        yield Variant.objects.filter(pk=variant_id)
 
 
 ALLELE_ID_SEARCH_PATTERN = re.compile(r"^a(\d+)$")
@@ -465,7 +579,11 @@ ALLELE_ID_SEARCH_PATTERN = re.compile(r"^a(\d+)$")
     )
 )
 def search_allele_id(search_input: SearchInputInstance):
-    yield Allele.objects.filter(pk=search_input.match.group(1))
+    allele_qs = Allele.objects.filter(pk=search_input.match.group(1))
+    if settings.SEARCH_VARIANT_REQUIRE_CLASSIFICATION_FOR_NON_ADMIN and not search_input.user.is_superuser:
+        published_qs = Classification.objects.published_for_user(search_input.user)
+        allele_qs = allele_qs.filter(pk__in=published_qs.values("allele"))
+    yield allele_qs
 
 
 # The separators classification import accepts - never a single hyphen, which gene names contain (HLA-A)

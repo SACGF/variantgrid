@@ -63,7 +63,7 @@
                 data: "variant_tag_stale_days=" + encodeURIComponent($(this).val()),
                 url: "{{ request.path }}",
                 success: function() {
-                    msgBox.append(`<li class='alert-info'>Staleness saved successfully</li>`);
+                    msgBox.append(`<li class='success'>Staleness saved successfully</li>`);
                     msgBox.fadeIn().delay(2000).fadeOut(1000);
                 },
                 error: function() {
@@ -80,7 +80,7 @@
                 data: "show_resolved_variant_tags=" + $(this).prop("checked"),
                 url: "{{ request.path }}",
                 success: function() {
-                    msgBox.append(`<li class='alert-info'>Show resolved saved successfully</li>`);
+                    msgBox.append(`<li class='success'>Show resolved saved successfully</li>`);
                     msgBox.fadeIn().delay(2000).fadeOut(1000);
                 },
                 error: function() {
@@ -127,7 +127,7 @@
 		        url: "{{ request.path }}",
                 success: function() {
 		            nameInput.prop("disabled", false);
-		            msgBox.append(`<li class='alert-info'>Name saved successfully</li>`);
+		            msgBox.append(`<li class='success'>Name saved successfully</li>`);
                     msgBox.fadeIn().delay(2000).fadeOut(1000);
                 },
                 error: function() {
@@ -225,7 +225,7 @@
             {% for tag_id, rgb in user_tag_colors.items %}
                 <tr class="tag-color-row" tag_id="{{ tag_id }}">
                     <td><span class='grid-tag tagged-{{ tag_id }}'><span class='user-tag-colored'> {{ tag_id }}</span></span></td>
-                    <td><input class="tag-colorpicker" tag_id='{{ tag_id }}' name='tag-{{ tag_id }}-colorpicker' type="color" value="{{ rgb|default:'#ffffff' }}"/></td>
+                    <td><input class="tag-colorpicker" tag_id='{{ tag_id }}' name='tag-{{ tag_id }}-colorpicker' type="color" value="{{ rgb|default:'#ffffff' }}" {% if not has_write_permission %}disabled="disabled"{% endif %}/></td>
                     <td><input class="tag-quick-tag" tag_id='{{ tag_id }}' type="checkbox" {% if tag_id in quick_tags %}checked{% endif %} {% if not has_write_permission %}disabled="disabled"{% endif %} /></td>
                 </tr>
             {% endfor %}

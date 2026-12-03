@@ -1,3 +1,11 @@
+"""
+Variantopedia grids, each served by a `DatabaseTableView` in variantopedia/urls.py: All Variants, nearby variants,
+variant tags (tag-centric `VariantTagsColumns`, variant-centric `TaggedVariantGrid`, and the counts and detail
+grids on the variant page) and variant wikis. `variant_tags_for_user` is the one rule for which taggings a user
+sees on a variant; resolved taggings are hidden unless the tag config or `show_resolved` asks for them.
+`AllVariantsGrid` runs over the whole variant table: it is served only in genomic order, pages by pk before
+fetching columns, and reports the planner's row estimate rather than a COUNT(*).
+"""
 import json
 import operator
 from functools import cached_property, reduce
@@ -17,7 +25,8 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Coalesce, Concat
+from django.db.models.functions import Abs, Coalesce, Concat
+from django.db.models.lookups import IsNull
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 
@@ -83,11 +92,13 @@ def _format_approx_count(n: int) -> str:
 class VariantWikiColumns(DatatableConfig[VariantWiki]):
     def __init__(self, request: HttpRequest):
         super().__init__(request)
-        self.download_csv_button_enabled = True
+        self.server_csv_download = True
 
         # self.set_expand_ajax('eventlog_detail', expected_height=120)
         self.rich_columns = [
             RichColumn('variant', renderer=self.render_variant, client_renderer="renderVariantId"),
+            RichColumn(name='g_hgvs', label='g.HGVS', renderer=self.render_g_hgvs, visible=False,
+                       include_in_csv=True, csv_rendered=True),
             RichColumn(name="genome_build", renderer=self.render_genome_build, visible=False),
             RichColumn('markdown'),
             RichColumn('last_edited_by__username', name='user', orderable=True),
@@ -103,6 +114,9 @@ class VariantWikiColumns(DatatableConfig[VariantWiki]):
     def render_variant(self, cell: CellData) -> JsonDataType:
         variant_id = cell["variant"]
         return {"id": variant_id, "g_hgvs": self._page_hgvs_g.get(variant_id)}
+
+    def render_g_hgvs(self, cell: CellData) -> JsonDataType:
+        return self._page_hgvs_g.get(cell["variant"])
 
     def render_genome_build(self, _cell: CellData) -> JsonDataType:
         return self.get_query_param('genome_build')
@@ -128,6 +142,9 @@ class AllVariantsGrid(AbstractVariantGrid):
     # tiebreaker makes pagination stable. @see issue #1663
     DEFAULT_ORDER_BY = ("locus__contig_id", "locus__position", "pk")
     APPROXIMATE_COUNT_MIN = 1_000_000
+    # An OFFSET deep into a filtered scan otherwise drags every row it steps over through the annotation,
+    # ClinVar, gene and classification joins (#1887)
+    page_pks_first = True
 
     def __init__(self, request: HttpRequest, genome_build_name: Optional[str] = None,
                  extra_filters: Optional[dict] = None, **kwargs):
@@ -167,7 +184,8 @@ class AllVariantsGrid(AbstractVariantGrid):
                                  contig_ids=filters.get("contig_ids"),
                                  non_standard_contigs=filters.get("non_standard_contigs", False),
                                  gene_symbols=filters.get("gene_symbols"),
-                                 variant_types=filters.get("variant_types")),
+                                 variant_types=filters.get("variant_types"),
+                                 position_range=filters.get("position_range")),
             Variant.get_no_reference_q(),
         ]
         if min_count := int(filters.get("min_count") or 0):
@@ -181,20 +199,6 @@ class AllVariantsGrid(AbstractVariantGrid):
 
     def initial_order(self) -> Optional[list]:
         return None  # every page is served in genomic order, whatever the client asks for
-
-    def paging(self, qs: QuerySet) -> QuerySet:
-        """ Take the page's pks first, then the columns for those pks.
-
-            An OFFSET deep into a filtered scan drags every row it steps over through the annotation,
-            ClinVar, gene and classification joins. Paging on pks walks variant + locus + the filter
-            joins only, and the columns are then fetched for the 10 rows on the page (#1887).
-            Both phases are built off the same ordered queryset, so genomic order is preserved. """
-        limit = min(int(self.get_query_param('length') or 10), self.max_page_length)
-        start = int(self.get_query_param('start') or 0)
-        if limit == -1:  # if pagination is disabled ("paging": false)
-            return qs
-        page_pks = list(qs.values_list("pk", flat=True)[start:start + limit])
-        return qs.filter(pk__in=page_pks)
 
     def ordering(self, qs: QuerySet) -> QuerySet:
         """ Serve every page in genomic order regardless of any order the request supplies. Emitted as
@@ -322,9 +326,12 @@ class VariantTagCaseColumnsMixin:
 class VariantTagsColumns(VariantTagCaseColumnsMixin, DatatableConfig[VariantTag]):
     """ List VariantTags (Tag-centric) - @see variant_tags.html and base_related_analyses.html """
     GRID_NAME = 'Variant Tags'
-    # The initial queryset is every tag in the build - a DISTINCT over a dozen joins - and recordsTotal
-    # only feeds the "(filtered from N total)" text, so it isn't worth a second count of it
+    # The initial queryset is every tag in the build over a dozen joins, and recordsTotal only feeds the
+    # "(filtered from N total)" text, so it isn't worth a second count of it
     count_unfiltered = False
+    # Sorted on unindexed columns, so without this every tag is joined to its variant, annotation, gene,
+    # patient... before the page is chosen (#2878)
+    page_pks_first = True
     # The DataTable pages at 100 rows, so the CSV streams from the server
     server_csv_download = True
     csv_label_overrides = {"user": "Username"}
@@ -340,6 +347,7 @@ class VariantTagsColumns(VariantTagCaseColumnsMixin, DatatableConfig[VariantTag]
         "rv_hgvs_p": "variantannotation__hgvs_p",
         "rv_hgvs_g": "variantannotation__hgvs_g",
         "rv_symbol": "variantannotation__symbol",
+        "rv_overlapping_symbols": "variantannotation__overlapping_symbols",
     }
 
     def __init__(self, request: HttpRequest):
@@ -367,6 +375,8 @@ class VariantTagsColumns(VariantTagCaseColumnsMixin, DatatableConfig[VariantTag]
             self.user_column(name="user", label="User"),
             RichColumn("created", label="Created", orderable=True, default_sort=SortOrder.DESC,
                        client_renderer="TableFormat.timestamp"),
+            # The variant tags import resolves this first, falling back to the Variant column
+            RichColumn("rv_hgvs_g", label="g.HGVS", visible=False),
             RichColumn("variant__id", label="Variant ID", visible=False),
             RichColumn("id", label="Tag ID", visible=False),
             RichColumn("id", name="delete", label="", extra_columns=["analysis__id"],
@@ -425,8 +435,8 @@ class VariantTagsColumns(VariantTagCaseColumnsMixin, DatatableConfig[VariantTag]
         return self.annotate_patient_identity(qs)
 
     def _annotation_version_queryset(self) -> QuerySet[VariantTag]:
-        """ Join VariantAnnotation through the build's partition rather than the parent table - every
-            historical version otherwise multiplies the rows the DISTINCT has to sort through """
+        """ Join VariantAnnotation through the build's partition rather than the parent table, which
+            holds a row per variant for every historical version """
         qs = get_queryset_with_transformer_hook(klass=VariantTag)
         if self.annotation_version:
             qs.add_sql_transformer(self.annotation_version.sql_partition_transformer)
@@ -442,14 +452,21 @@ class VariantTagsColumns(VariantTagCaseColumnsMixin, DatatableConfig[VariantTag]
 
     @classmethod
     def _annotate_variant_string(cls, qs: QuerySet[VariantTag]) -> QuerySet[VariantTag]:
-        """ A "1:123321 G>C" string.
+        """ VariantCoordinate.format in SQL - "1:123321 G>C", or "3:58100830-58107262 <DEL>" for a variant
+            with an svlen - so the CSV download re-imports through VariantCoordinate.from_string.
 
             The fallback is per field because Concat renders a NULL argument as empty rather than
             returning NULL, so coalescing the finished strings would never reach the second one. """
         field = cls._build_variant_field
-        return qs.annotate(variant_string=Concat(
-            field("locus__contig__name"), Value(":"), field("locus__position"), Value(" "),
-            field("locus__ref__seq"), Value(">"), field("alt__seq"), output_field=TextField()))
+        contig = field("locus__contig__name")
+        position = field("locus__position")
+        svlen = field("svlen")
+        return qs.annotate(variant_string=Case(
+            When(IsNull(svlen, False),
+                 then=Concat(contig, Value(":"), position, Value("-"), position + Abs(svlen), Value(" "),
+                             field("alt__seq"), output_field=TextField())),
+            default=Concat(contig, Value(":"), position, Value(" "),
+                           field("locus__ref__seq"), Value(">"), field("alt__seq"), output_field=TextField())))
 
     @classmethod
     def _annotate_gene_symbol(cls, qs: QuerySet[VariantTag]) -> QuerySet[VariantTag]:

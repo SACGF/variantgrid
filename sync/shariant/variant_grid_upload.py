@@ -5,7 +5,7 @@ import socket
 import time
 from collections.abc import Iterable
 from typing import Any, Optional, TypeVar, Union
-from urllib.parse import quote, urljoin
+from urllib.parse import urljoin
 
 from django.db.models import QuerySet
 from django.urls import reverse
@@ -38,6 +38,10 @@ GENE_LEVEL_EXCLUSION_REASON = "Gene fusions and copy number events are not share
 
 
 def insert_nones(data: dict) -> dict:
+    """ Sends every evidence key we have, None where the record has no value. The destination stores an API null as
+        a blank cell that stays immutable ({"immutable": "api"}, see Classification.patch_value), so its users can't
+        fill in what the lab left empty - every uploaded record carries one per blank key. The 'overwrite' alone
+        would remove those keys, lock included """
     for e_key in EvidenceKeyMap.instance().all_keys:
         key = e_key.key
         if key not in data:
@@ -81,7 +85,6 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
         self.sync_destination: Optional[SyncDestination] = None
         self.filters = {}
         self.filter_labels = {}
-        self.remote_lab_record_url = False
         self.remote_gene_level = False
         self.lab_mappings = {}
         self.share_level_mappings = {}
@@ -94,8 +97,6 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
         config = sync_destination.config
         self.filters = config.get('filters', {})
         self.filter_labels = config.get('filter_labels', {})
-        # only true once the remote has been upgraded to a version serving view_classification_lab_record
-        self.remote_lab_record_url = config.get('remote_lab_record_url', False)
         # only true once the remote resolves 'BCR::ABL1' / 'EGFR amplification' as a gene-level Variant (#1506, #1836) -
         # an older remote accepts the record but leaves it as Matching Failed
         self.remote_gene_level = config.get('remote_gene_level', False)
@@ -203,13 +204,8 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
         if not mapped_lab_name:
             return None
 
-        lab_record_id = cm.classification.lab_record_id
-        if self.remote_lab_record_url:
-            path = reverse('view_classification_lab_record',
-                           kwargs={'classification_ref': ClassificationRef.make_lab_id_str(mapped_lab_name, lab_record_id)})
-        else:
-            # remote is on a version without view_classification_lab_record, so search for it instead
-            path = f"variantopedia/search?search={quote(lab_record_id)}"
+        lab_id_str = ClassificationRef.make_lab_id_str(mapped_lab_name, cm.classification.lab_record_id)
+        path = reverse('view_classification_lab_record', kwargs={'classification_ref': lab_id_str})
         return urljoin(self.sync_destination.sync_details["host"], path)
 
     def classification_to_json(self, vcm: ClassificationModification) -> dict:
@@ -263,6 +259,7 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
                 qs = qs[:max_rows]
                 record_count = min(record_count, max_rows)
 
+            other_variant_grid = sync_run_instance.server_auth
             site_name = socket.gethostname().lower().split('.')[0].replace('-', '')
             for batch, finished in batch_iterator_end(qs, batch_size=50):
                 # providing import_id and status:complete when we're done lets Shariant know
@@ -275,7 +272,6 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
                 if finished:
                     json_to_send["status"] = "complete"
                 json_duration = time.time() - json_start
-                other_variant_grid = sync_run_instance.server_auth()
 
                 post_start = time.time()
                 # records are upserts keyed by lab/lab_record_id, so re-sending a batch after a
@@ -292,8 +288,11 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
                 post_duration = time.time() - post_start
                 # results are sent back in an array in the same order they were sent up
                 results = response.json().get('results')
+                if not isinstance(results, list) or len(results) != len(batch):
+                    raise ValueError(f"{sync_run_instance.sync_destination}: sent {len(batch)} records, "
+                                     f"remote returned results: {str(results)[:200]}")
 
-                for record, result in zip(batch, results):
+                for record, result in zip(batch, results, strict=True):
                     rows_uploaded += 1
                     # the remote answers a record it couldn't process with {"internal_error": ...} inside the 200;
                     # an unsuccessful sync record keeps it in the next delta run

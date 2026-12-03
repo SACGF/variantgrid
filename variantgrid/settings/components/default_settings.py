@@ -27,6 +27,15 @@ from variantgrid.settings.components.settings_paths import (
 )
 from variantgrid.settings.components.tso500_settings import *  # noqa: F403 # pylint: disable=wildcard-import, unused-wildcard-import
 
+# Some settings are read only by third-party packages, so a grep of VariantGrid code finding nothing doesn't make
+# one unused - check site-packages before removing it. Known ones, set here or in env files:
+#   axes: AXES_*                                   termsandconditions: ACCEPT_TERMS_PATH, DEFAULT_TERMS_SLUG, TERMS_*
+#   django-registration-redux: ACCOUNT_ACTIVATION_DAYS, REGISTRATION_FORM    django-avatar: AVATAR_THUMB_FORMAT
+#   django-crispy-forms: CRISPY_*    django-compressor: COMPRESS_ENABLED    django-amazon-ses: AWS_SES_*
+#   django-js-reverse: JS_REVERSE_OUTPUT_PATH      drf-spectacular: SPECTACULAR_SETTINGS
+#   django-storages: AWS_S3_ACCESS_KEY_ID, AWS_S3_SECRET_ACCESS_KEY (from get_s3_secrets), AWS_DEFAULT_ACL
+#   mozilla-django-oidc: LOGIN_REDIRECT_URL_FAILURE
+
 CSRF_FAILURE_VIEW = 'variantgrid.views.csrf_error'
 
 # used by
@@ -62,12 +71,26 @@ ADMIN_EMAIL_NOTIFICATION = None
 # Enable to have contact us functionality
 CONTACT_US_ENABLED = False
 
+# Public "Data & privacy" page (#2852), linked from the login page. None hides the link and the page 404s.
+# A dict of plain text for this deployment, every key optional:
+#   "hosting": where the server and its data are, "backups": what is backed up and for how long,
+#   "intended_use": what data the server is for, "shared_data": data shared with every user (eg demo VCFs),
+#   "outside_eu": True adds the GDPR transfer warning for data from EU patients
+DATA_PRIVACY = None
+
 ACCOUNTS_EMAIL = None
 # If you change this value you should run 'recalc' for all ClinicalContexts in admin
 DISCORDANCE_ENABLED = False
 # Only applies when DISCORDANCE_ENABLED is True. When False, classifications from
 # labs flagged as research (LabClassificationSettings.research) do not participate in discordance detection.
 DISCORDANCE_RESEARCH_ENABLED = True
+
+# What this deployment is used for. Annotation data whose licence rules a use out
+# (annotation/vep_config.py:LICENCE_RESTRICTED_VEP_CONFIG_KEYS, eg AlphaGenome merged splicing - non-commercial,
+# not for diagnostic procedures) is never passed to VEP, pinned or shown, even when its file is configured.
+# A research deployment sets DEPLOYMENT_DIAGNOSTIC_USE = False
+DEPLOYMENT_COMMERCIAL_USE = False
+DEPLOYMENT_DIAGNOSTIC_USE = True
 
 ALLELE_ORIGIN_NOT_PROVIDED_BUCKET = "U"
 # If allele origin isn't provided, what bucket do we group it in
@@ -78,6 +101,8 @@ DEBUG = False  # Development environments opt-in via their env_developers settin
 # If SEND_EMAILS is False, all emails that would go through EmailLog will still be record but wont be sent
 # Good for test environments where you don't want to spam test accounts
 SEND_EMAILS = False
+# Email the recipient of each new inbox message (e.g. "VCF import complete"), as well as showing it in the inbox
+USER_MESSAGES_EMAIL_NOTIFY = False
 # Hosts/domain names that are valid for this site; required if DEBUG is False
 # See https://docs.djangoproject.com/en/1.5/ref/settings/#allowed-hosts
 ALLOWED_HOSTS = ["localhost"]
@@ -132,7 +157,7 @@ MAJOR_OPERATION_SLOT_EXPIRE_SECONDS = 10 * 60  # Safety TTL so a crashed request
 CACHE_HOURS = 48
 TIMEOUT = 60 * 60 * CACHE_HOURS
 REDIS_PORT = 6379
-CACHE_VERSION = 57  # increment to flush caches (eg if invalid due to upgrade)
+CACHE_VERSION = 59  # increment to flush caches (eg if invalid due to upgrade)
 if UNIT_TEST:
     # In-process cache, so tests don't read/write the dev Redis (state leaking between runs)
     CACHES = {
@@ -241,6 +266,10 @@ VARIANT_ZYGOSITY_COUNT_EXCLUDE_SAMPLE_NAME_REGEX = None
 PREFER_ALLELE_LINKS = False
 
 # ClinGen Allele Registry paper - https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6519371/
+# A cohort of this many samples from more than one VCF gets a size warning on the membership save bar: the
+# genotype rebuild is one long database INSERT. The joint-call advice is shown for any multi-VCF cohort (#404)
+COHORT_GENOTYPE_REBUILD_LARGE_SAMPLES = 50
+
 CLINGEN_ALLELE_REGISTRY_DOMAIN = "http://reg.genome.network"
 CLINGEN_ALLELE_REGISTRY_BATCH_SIZE = 1000
 CLINGEN_ALLELE_REGISTRY_MAX_RECORDS = 2000
@@ -437,8 +466,8 @@ VCF_IMPORT_COMMON_FILTERS = {
         "clinical_significance_max": "3",
     },
     "T2T-CHM13v2.0": {
-        "gnomad_af_filename": "annotation_data/T2T-CHM13v2.0/gnomad4.1.t2t_liftover_T2T-CHM13v2.0_af_greater_than_5.stripped.vcf.gz",
-        "gnomad_version": "4.1.t2t_liftover",
+        "gnomad_af_filename": "annotation_data/T2T-CHM13v2.0/gnomad4.1.t2t_liftover_ref_swaps_T2T-CHM13v2.0_af_greater_than_5.stripped.vcf.gz",
+        "gnomad_version": "4.1.t2t_liftover_ref_swaps",
         "gnomad_af_min": 0.05,
         "clinical_significance_max": "3",
     }
@@ -496,7 +525,8 @@ LIFTOVER_DBSNP_ENABLED = False  # Default=False - doesn't work so well due to db
 LIFTOVER_BATCH_SIZE = 10_000
 
 LIFTOVER_BCFTOOLS_ENABLED = True
-# 2025-02-13 - bcftools liftover currently gives a warning about symbolic variants
+# bcftools lifts a symbolic variant's POS only and keeps its length (freeseek/score#27), so a long one's END
+# can be off - see snpdb/bcftools_liftover.py:check_bcftools_coordinate_limits
 LIFTOVER_BCFTOOLS_SYMBOLIC = False
 # Also lets a symbolic del/dup/inv shorter than this through, lifted over as its explicit sequence (#1358)
 LIFTOVER_BCFTOOLS_MAX_LENGTH = 1000
@@ -539,8 +569,9 @@ PUBLIC_GROUP_NAME = "public"
 LOGGED_IN_USERS_GROUP_NAME = "logged_in_users"
 
 # key/value = Organization.group_name : lab group name pattern. Both are created if missing; the lab pattern is
-# filled with User values (if you want to create a group for each user). Not for OIDC deployments, where Keycloak
-# owns group membership (system check variantgrid.E003)
+# filled with User values. A pattern with user values gives each user a private lab in a holding organisation, whose
+# group they don't join, and lets them request their institution's lab (snpdb/models/models_lab_request.py).
+# Not for OIDC deployments, where Keycloak owns group membership (system check variantgrid.E003)
 USER_CREATE_ORG_LABS = {
     # "test_organization": "test_lab",
     # "test_organization": "user_group_%(username)s",
@@ -670,6 +701,7 @@ CLASSIFICATION_GRID_FADE_NON_SHARED = False  # Fade grid rows and record summari
 CLASSIFICATION_GRID_SUMMARY_COUNTS = True  # Clinical significance counts above the gene / allele / variant classification grids
 CLASSIFICATION_SHOW_SPECIMEN_ID = True
 CLASSIFICATION_GENE_CONSENSUS = True  # Offer gene content curated on other records in the gene (create page, Classify & Report, Gene Content card)
+CLASSIFICATION_DIFF_COPIED_ONLY = True  # Diff page "Only fields copied from a previous classification" toggle, for deployments that curate by copying
 CLASSIFICATION_DISTINGUISH_RESEARCH = False  # Show research marker on labs/classifications where LabClassificationSettings.research=True
 RESEARCH_ICON = "🔬"  # alt: "⚗️"
 
@@ -693,6 +725,7 @@ CLASSIFICATION_ALLOW_DELETE = True
 Is a hard-delete offered to classification owners (if false admins will have to delete from admin screen)
 """
 CLASSIFICATION_ALLOW_UNKNOWN_KEYS = True  # default to true for the sake of environments syncing from other environments
+CLASSIFICATION_MENU_LINK_TO_EVIDENCE_KEYS = True  # if there should bea  link to Evidence Keys as a menu item for regular users
 
 ONTOLOGY_EXTERNAL_LINKS = False  # Generate external or internal links for ontology terms
 
@@ -769,7 +802,7 @@ ROLLBAR = {
     'root': BASE_DIR,
     'capture_username': True,
     'code_version': GIT_HASH,
-    # pyrollbar has no threshold of its own: library.log_utils report_event/report_message drop messages below this
+    # pyrollbar has no threshold of its own: eventlog.notifications.report_event / library.log_utils.report_message drop messages below this
     'min_level': 'warning',
     'ignorable_404_urls': (
         re.compile(r'.*\.map'),
@@ -894,6 +927,7 @@ WSGI_APPLICATION = 'variantgrid.wsgi.application'
 # The following will be imported, and looked for ImportTaskFactory.__subclasses__()
 IMPORT_TASK_FACTORY_IMPORTS = (
     'annotation.import_task_factories',
+    'seqauto.import_task_factories',
     'upload.import_task_factories.import_task_factories',
 )
 
@@ -912,7 +946,7 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.BasicAuthentication',  # Needed to classification export clients
         'rest_framework.authentication.SessionAuthentication',
-        'rest_framework.authentication.TokenAuthentication',
+        'snpdb.api_token_authentication.ApiTokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -922,12 +956,23 @@ REST_FRAMEWORK = {
     #    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.LimitOffsetPagination',
 }
 
+# API tokens (snpdb/models/models_api_token.py:ApiToken, #2800) - several per user, each with an expiry, digest stored
+KNOX_TOKEN_MODEL = 'snpdb.ApiToken'
+REST_KNOX = {
+    'TOKEN_PREFIX': 'vg_',  # so a leaked key is recognisable to secret scanners
+    'TOKEN_TTL': None,  # every token is created with its own expiry
+}
+# Users create and revoke their own tokens from the API Tokens page. Tokens bypass OIDC (MFA, group checks),
+# so OIDC deployments turn this off and only admins issue them (manage.py drf_user_api_token)
+API_TOKEN_SELF_SERVICE_ENABLED = True
+API_TOKEN_MAX_LIFETIME_DAYS = 365  # the longest expiry a user can pick for their own token
+
 # drf-spectacular OpenAPI schema / Swagger docs (served at /api/schema and /api/docs)
 # The docs pages are public (DRF views, SERVE_PERMISSIONS below) but the API endpoints themselves still require auth
 SPECTACULAR_SETTINGS = {
     'TITLE': 'VariantGrid API',
     'DESCRIPTION': 'REST API for VariantGrid - variant database, annotation and classification platform. '
-                   'Authenticate with a session, HTTP basic auth, or a token from your user profile page.',
+                   'Authenticate with a session, HTTP basic auth, or a token from Settings > API Tokens.',
     'VERSION': VARIANTGRID_VERSION,
     'SERVE_INCLUDE_SCHEMA': False,
     'SERVE_PUBLIC': True,  # list all endpoints in the schema regardless of viewer permissions
@@ -1005,7 +1050,6 @@ INSTALLED_APPS = [
     'compressor',
     'avatar',
     'vcauth',
-    'datetimeutc',
     'django_json_widget',
     'django.contrib.humanize',
     'django.contrib.sites',
@@ -1031,7 +1075,8 @@ INSTALLED_APPS = [
     'guardian',
     "psqlextra",
     'rest_framework',
-    'rest_framework.authtoken',
+    'rest_framework.authtoken',  # read by snpdb 0016_api_token, which imports its keys as ApiTokens
+    'knox',
     'drf_spectacular',
     'drf_spectacular_sidecar',
     'termsandconditions',
@@ -1042,7 +1087,6 @@ INSTALLED_APPS = [
     'annotation.apps.AnnotationConfig',
     'ontology',
     'eventlog',
-    'expression',  # Empty but referenced by other migrations - can delete after squash
     'flags',
     'manual',
     'email_manager',
@@ -1261,6 +1305,9 @@ URLS_NAME_REGISTER_SETTINGS = {
     "clinvar_match": "CLINVAR_EXPORT",
     "classification_import_tool": "CLASSIFICATION_OMNI_IMPORTER_APP_DIR",
     "keycloak_admin": "KEYCLOAK_SYNC_DETAILS",
+    "api_tokens": "API_TOKEN_SELF_SERVICE_ENABLED",
+    "api_token_detail": "API_TOKEN_SELF_SERVICE_ENABLED",
+    "api_token_revoke": "API_TOKEN_SELF_SERVICE_ENABLED",
 }
 
 # The top bar and sub-menus (uicore/menus.py); a deployment repo may point this at its own tuple built on the default
@@ -1289,6 +1336,9 @@ VARIANT_DETAILS_NEARBY_RANGE = 50
 VARIANT_DETAILS_NEARBY_SHOW_GENE = False
 # The nearby tab gives up after this rather than hold a web worker until DATABASE_STATEMENT_TIMEOUT_SECONDS
 VARIANT_DETAILS_NEARBY_STATEMENT_TIMEOUT_SECONDS = 30
+# ...and isn't calculated at all for a variant longer than this (a whole chromosome, a large SV), which would
+# only wait out that timeout. 0 for no limit
+VARIANT_DETAILS_NEARBY_MAX_VARIANT_LENGTH = 10_000_000
 
 # Can only use block or allow list. Use "text" value of link (see vc_links.js)
 VARIANT_DETAILS_QUICK_LINKS_ALLOW_LIST = []
@@ -1303,10 +1353,17 @@ VARIANT_MANUAL_CREATE_BY_NON_ADMIN = True
 # pipeline it goes to is a separate cut-off, ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE
 VARIANT_SYMBOLIC_ALT_ENABLED = True
 VARIANT_SYMBOLIC_ALT_SIZE = 50
+# A <DUP>/<DEL> within this of each end of a chromosome's euchromatin is the whole chromosome, and one covering this
+# fraction of it is reported on import as possibly whole - @see snpdb.whole_chromosome_variants
+VARIANT_WHOLE_CHROMOSOME_END_SLACK = 1_000_000
+VARIANT_WHOLE_CHROMOSOME_NEAR_MISS_FRACTION = 0.9
 # Any other symbolic ALT is dropped at import (vcf_clean_alts). <INS> is left out on purpose: Manta's often has no
-# SVLEN and END=POS, so it would store with svlen 0 and unrelated insertions would collapse into one Variant
+# SVLEN and END=POS, so it would store with svlen 0 and unrelated insertions would collapse into one Variant.
+# The whole-chromosome alts are ours (@see snpdb.whole_chromosome_variants) - here so our own VCFs re-import
 VARIANT_SYMBOLIC_ALT_VALID_TYPES = {VCFSymbolicAllele.CNV, VCFSymbolicAllele.DEL,
-                                    VCFSymbolicAllele.DUP, VCFSymbolicAllele.INV}
+                                    VCFSymbolicAllele.DUP, VCFSymbolicAllele.INV,
+                                    VCFSymbolicAllele.DUP_CHROM, VCFSymbolicAllele.DEL_CHROM,
+                                    VCFSymbolicAllele.CNV_CHROM}
 
 # VCF 4.3 defines SVLEN as negative for DELs, but 4.4+ it's always positive
 # This is for our internal storage in Variant records
@@ -1388,7 +1445,9 @@ def get_keycloak_sync_secrets() -> dict:
     """
     KEYCLOAK_SYNC_DETAILS = get_keycloak_sync_secrets()
     """
-    return get_secrets("KEYCLOAK", ["username", "password", "host", "oauth_url", "client_id"])
+    keycloak_secrets = get_secrets("KEYCLOAK", ["username", "password", "host", "oauth_url", "client_id"])
+    keycloak_secrets["allow_http"] = get_secret("KEYCLOAK.allow_http", mandatory=False)
+    return keycloak_secrets
 
 
 def get_shariant_sync_secrets() -> dict:
@@ -1402,7 +1461,8 @@ def get_shariant_sync_secrets() -> dict:
     if set(sync.keys()) == set(sync_fields):
         raise ValueError("Old secret 'SYNC' detected - need to use SyncDestination.config['sync_details'] as keys")
 
-    sync_all_fields = ["enabled", "username", "password", "host", "oauth_url", "client_id", "app_username", "app_password"]
+    sync_all_fields = ["enabled", "username", "password", "host", "oauth_url", "client_id", "app_username", "app_password",
+                       "allow_http"]
     return {sd: get_secrets(f"SYNC.{sd}", sync_all_fields, False) for sd in sync}
 
 

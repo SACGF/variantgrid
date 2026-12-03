@@ -11,16 +11,16 @@ from django.conf import settings
 from django.db import IntegrityError
 from django.db.models import Max
 
-from library.django_utils import thread_safe_unique_together_get_or_create
-from library.django_utils.database_utils import postgres_arrays
+from library.django_utils.database_utils import postgres_array_quote, postgres_arrays
 from library.django_utils.django_file_utils import get_import_processing_filename
 from library.django_utils.model_utils import AsciiValue
 from library.genomics.vcf_enums import (
     UNDECLARED_FILTERS_INFO,
     UNDECLARED_FILTERS_SEPARATOR,
+    GeneLevelSymbolicAlt,
     VCFConstant,
 )
-from library.utils import double_quote, json_default_converter
+from library.utils import json_default_converter
 from library.utils.json_utils import json_dumps_nan_as_null
 from patients.enums import Zygosity
 from snpdb.common_variants import get_classified_high_frequency_variants_qs
@@ -31,13 +31,19 @@ from upload.enums import ModifiedImportedVariantOperation, UploadStepTaskType, V
 from upload.models import (
     ModifiedImportedVariant,
     PipelineFailedJobTerminateEarlyException,
+    SimpleVCFImportInfo,
     UploadPipeline,
     UploadStep,
     VCFImporter,
 )
 from upload.tasks.vcf.import_sql_copy_task import ImportCohortGenotypeSQLCopyTask
 from upload.vcf.abstract_bulk_vcf_processor import AbstractBulkVCFProcessor
-from upload.vcf.sql_copy_files import COHORT_GENOTYPE_HEADER, write_sql_copy_csv
+from upload.vcf.sql_copy_files import (
+    COHORT_GENOTYPE_GENOTYPE_COLUMNS,
+    COHORT_GENOTYPE_HEADER,
+    genotype_conflict_detail,
+    write_sql_copy_csv,
+)
 
 # BCFTOOLS_OLD_VARIANT ends in the 1-based alt index where the row was a multi-allelic, eg
 # 'NC_000001.10|145016034|A|AA,AC|2' - strip it to get back to the row all the alts came from
@@ -93,12 +99,11 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
     def get_vcf_importer_version():
         """ Get identifier for this importer """
 
-        vcf_importer, _ = thread_safe_unique_together_get_or_create(VCFImporter,
-                                                                    name="PythonKnownVariantsImporter",
-                                                                    version=BulkGenotypeVCFProcessor.VCF_IMPORTER_VERSION,
-                                                                    vcf_parser="cyvcf2",
-                                                                    vcf_parser_version=cyvcf2.__version__,
-                                                                    code_version=CodeVersion.current())
+        vcf_importer, _ = VCFImporter.objects.get_or_create(name="PythonKnownVariantsImporter",
+                                                            version=BulkGenotypeVCFProcessor.VCF_IMPORTER_VERSION,
+                                                            vcf_parser="cyvcf2",
+                                                            vcf_parser_version=cyvcf2.__version__,
+                                                            code_version=CodeVersion.current())
         return vcf_importer
 
     def __init__(self, upload_step, cohort_genotype_collection,
@@ -315,11 +320,11 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
                 for sf in s_filters:
                     sample_filters.append(self.convert_filters(sf))
                 if any([s is not None for s in sample_filters]):  # Skip if all were PASS
-                    # https://www.postgresql.org/docs/9.1/arrays.html - Postgres arrays use double quotes
+                    # Filter codes can be '\' (the 58th filter in a VCF) #2480
                     cleaned_sample_filters = []
                     for sf in sample_filters:
                         if sf is not None:
-                            sf = double_quote(sf)
+                            sf = postgres_array_quote(sf)
                         cleaned_sample_filters.append(sf)
                     samples_filters_str = postgres_arrays(cleaned_sample_filters)
         return samples_filters_str
@@ -381,7 +386,7 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
     def _add_shared_locus_modified_imported_variants(self):
         """ Separate VCF rows can land on one locus - process_entry keys it on (CHROM, POS, ref), so
             e.g. two symbolic deletions with the same start and different END join up and their depths
-            are summed into one VAF denominator.
+            are summed into one VAF denominator. Gene-level events are keyed on their alt as well (#1875).
 
             Decomposed multi-allelics are the case this summing is *for*, and they already get a
             NORMALIZATION row saying so, so only genuinely separate source rows are recorded here. """
@@ -408,6 +413,9 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
         # Pre-processed by vcf_filter_unknown_contigs so only recognised contigs present
         ref, alt, svlen = self.get_ref_alt_svlen(variant)
         locus_tuple = (variant.CHROM, variant.POS, ref)
+        if GeneLevelSymbolicAlt.parse(alt):
+            # Every event in a gene shares the gene's locus, but each is its own call, not an alt of one site
+            locus_tuple += (alt,)
         if self.last_locus_tuple:
             if self.last_locus_tuple != locus_tuple:
                 self.finished_locus()
@@ -466,6 +474,12 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
                 str(variant.num_unknown),
                 ''.join(alt_zygosity),
             ]
+        elif not variant.ALT:
+            # ALT '.' has no alt allele for any sample to carry, so without a GT every sample is reference
+            cohort_gt = [
+                str(self.num_samples), "0", "0", "0",
+                Zygosity.HOM_REF * self.num_samples
+            ]
         else:
             num_unknown = str(self.num_samples)  # All are unknown
             cohort_gt = [
@@ -523,6 +537,7 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
         if self.variant_hashes and len(self.variant_hashes) >= minimum_insert_size:
             variant_ids = self.variant_pk_lookup.get_variant_ids(self.variant_hashes)
             self.set_max_variant(self.variant_hashes, variant_ids)
+            self.batch_variant_ids_known(self.variant_hashes, variant_ids)
 
             # this can create MIVs (rmdupes)
             self.process_cohort_genotypes(self.variant_hashes, variant_ids)
@@ -544,19 +559,26 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
             if len(array) != num_variants:
                 raise ValueError(f"Number of variant ids ({num_variants}) != num {name} ({len(array)})")
 
-        seen_variant_ids = set()
+        num_genotype_columns = len(COHORT_GENOTYPE_GENOTYPE_COLUMNS)
+        genotype_by_variant_id = {}
+        num_conflicting = 0
         for variant_hash, variant_id, filters, cohort_gt, gnomad_af in zip(variant_hashes, variant_ids,
                                                                            self.variant_filters,
                                                                            self.cohort_genotypes, self.variant_gnomad_af):
             # Remove duplicates and add ModifiedImportedVariant
             # dupes may not be on subsequent lines due to normalization/multi-allelic so need check all in hash
-            if variant_id in seen_variant_ids:
+            genotype = cohort_gt[:num_genotype_columns]
+            if kept_genotype := genotype_by_variant_id.get(variant_id):
+                if conflict_detail := genotype_conflict_detail(kept_genotype, genotype):
+                    operation = ModifiedImportedVariantOperation.CONFLICTING_DUPLICATE
+                    num_conflicting += 1
+                else:
+                    operation = ModifiedImportedVariantOperation.RMDUP
                 self.modified_imported_variant_hashes.append(variant_hash)
-                self.modified_imported_variants.append((ModifiedImportedVariantOperation.RMDUP,
-                                                        None, None, None, None))
+                self.modified_imported_variants.append((operation, None, None, None, conflict_detail))
                 continue
 
-            seen_variant_ids.add(variant_id)
+            genotype_by_variant_id[variant_id] = genotype
             common = gnomad_af and variant_id not in self.uncommon_variant_ids
             if common:
                 cgc_id = self.cohort_genotype_collection.common_collection_id
@@ -566,6 +588,9 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
                 cohort_genotypes = cohort_genotypes_rare
             # If you add any columns here, need to adjust COHORT_GT_NUM_ADDED_FIELDS
             cohort_genotypes.append([cgc_id, variant_id, filters] + cohort_gt)
+
+        if num_conflicting:
+            SimpleVCFImportInfo.add_conflicting_genotypes(num_conflicting, self.upload_step)
 
         cg_destinations = {
             "common": (cohort_genotypes_common, {"base_table_name": "common"}),
@@ -586,6 +611,7 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
             self.create_cohort_genotype_job(table_name, num_cohort_genotypes, cohort_genotypes_filename)
             self.cohort_genotype_file_id += 1
 
+        self.variant_filters = []
         self.cohort_genotypes = []
         self.variant_gnomad_af = []
         self.check_pipeline_for_failures()  # Need to do this every so often

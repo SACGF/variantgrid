@@ -15,7 +15,7 @@ from django.http import HttpRequest
 from django.http.response import (
     HttpResponseRedirect,
 )
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.template.defaultfilters import pluralize
 from django.utils.html import format_html
 
@@ -88,8 +88,10 @@ from snpdb.sample_file_path import (
     resolve_sample_file_paths,
 )
 from snpdb.tasks.vcf_archive_tasks import archive_vcf_task
+from snpdb.variant_contents import get_sample_variant_contents, get_vcf_variant_contents
 from snpdb.views.vcf_cohort_page import vcf_cohort_page_context
-from upload.models import UploadedVCF
+from upload.enums import UploadedFileTypes
+from upload.models import UploadedManualVariantEntryCollection, UploadedVCF
 from upload.uploaded_file_type import retry_upload_pipeline
 from upload.views.views_json import get_remaining_annotation_runs
 
@@ -206,11 +208,16 @@ def view_vcf(request, vcf_id):
         # Banner from _data_archived_banner.html shows the message; cohort stays set if available.
         pass
 
+    has_write_permission = vcf.can_write(request.user)
+    if request.method == 'POST' and not has_write_permission:
+        raise PermissionDenied("You do not have write permission for this VCF")
+
     post = request.POST or None
     vcf_form = forms.VCFForm(post, instance=vcf)
     samples_form = VCFSampleFormSet(post, instance=vcf)
     for form in samples_form.forms:
         form.fields["vcf_sample_name"].disabled = True
+        forms.limit_sample_patient_choices(form, request.user)
     # The VCF's automatic cohort carries the phenotype - it saves with the rest of the vcf-form POST
     cohort_phenotype_form = None
     if cohort:
@@ -246,7 +253,6 @@ def view_vcf(request, vcf_id):
         for info in _get_vcf_infos(vcf):
             messages.add_message(request, messages.INFO, info, extra_tags='import-message')
 
-    has_write_permission = vcf.can_write(request.user)
     if not has_write_permission:
         set_form_read_only(vcf_form)
         for form in samples_form.forms:
@@ -290,6 +296,8 @@ def view_vcf(request, vcf_id):
         'sample_stats_het_hom_count': sample_stats_het_hom_count,
         'sample_stats_pass_het_hom_count': sample_stats_pass_het_hom_count,
         'sample_genotype_stats': sample_genotype_stats,
+        'vcf_variant_contents': get_vcf_variant_contents([vcf]).get(vcf.pk),
+        'sample_variant_contents': get_sample_variant_contents(vcf.sample_set.all()),
         'sample_names': sample_names,
         'sample_zygosities': sample_zygosities,
         'vcf_form': vcf_form,
@@ -563,6 +571,7 @@ def view_sample(request, sample_id):
         "alignment_file_list": sample.get_alignment_files(),
         "sample_stats": sample_stats,
         "sample_genotype_stats": sample_genotype_stats,
+        "variant_contents": get_sample_variant_contents([sample]).get(sample.pk),
         "skipped_annotation_count": skipped_annotation_count,
         "patient_phenotypes": patient_phenotypes_for_samples(request.user, [sample]),
         **somalier_context,
@@ -649,7 +658,8 @@ def sample_variants_tab(request, sample_id):
     context = {
         'sample': sample,
         "analysis": analysis,
-        'output_node_form': AnalysisOutputNodeChoiceForm(analysis=analysis)
+        'output_node_form': AnalysisOutputNodeChoiceForm(analysis=analysis),
+        "cache_version": settings.CACHE_VERSION,
     }
     return render(request, 'snpdb/data/sample_variants_tab.html', context)
 
@@ -750,11 +760,18 @@ def manual_variant_entry(request):
                 variants_text = form.cleaned_data['variants_text']
                 genome_build_pk = form.cleaned_data['genome_build']
                 genome_build = GenomeBuild.objects.get(pk=genome_build_pk)
+                sample_name = None
+                if form.cleaned_data['create_as_sample']:
+                    sample_name = form.cleaned_data['sample_name']
                 try:
-                    create_manual_variants(request.user, genome_build, variants_text)
+                    mvec = create_manual_variants(request.user, genome_build, variants_text,
+                                                  sample_name=sample_name)
                 except ValueError as ve:
                     messages.add_message(request, messages.ERROR, ve)
                     valid = False
+                else:
+                    if sample_name:
+                        return redirect('watch_manual_variant_entry', pk=mvec.pk)
                 form = forms.ManualVariantEntryForm(None, user=request.user)  # Reset form
 
             add_save_message(request, valid, "Manually entered variants")
@@ -775,7 +792,13 @@ def watch_manual_variant_entry(request, pk):
     mvec = ManualVariantEntryCollection.get_for_user(request.user, pk)
     # TODO: Quick redirect to variant if it's already ready
 
+    as_sample = UploadedManualVariantEntryCollection.objects.filter(
+        collection=mvec, file_upload__file_type=UploadedFileTypes.MANUAL_VARIANT_ENTRY_SAMPLE).exists()
+    if as_sample and (sample := mvec.sample) and sample.import_status == ImportStatus.SUCCESS:
+        return redirect('view_sample', sample_id=sample.pk)
+
     mvec_data = ManualVariantEntryCollectionSerializer(mvec).data
     context = {"mvec": mvec,
+               "as_sample": as_sample,
                "initial_json": json.dumps(mvec_data)}
     return render(request, 'snpdb/data/watch_manual_variant_entry.html', context=context)

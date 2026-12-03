@@ -18,6 +18,7 @@ from dateutil.tz import gettz
 from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator, StepValueValidator
 from django.db import models
 from django.db.models.deletion import CASCADE, SET_NULL
 from django.urls import reverse
@@ -25,8 +26,8 @@ from django.utils import timezone
 from model_utils.managers import InheritanceManager
 from model_utils.models import TimeStampedModel
 
-from library.django_utils import thread_safe_unique_together_get_or_create
 from library.django_utils.guardian_permissions_mixin import GuardianPermissionsAutoInitialSaveMixin
+from library.guardian_utils import user_in_group
 from library.preview_request import PreviewData, PreviewKeyValue, PreviewModelMixin
 from library.utils import rgb_contrasting_text
 from snpdb.enums import (
@@ -74,6 +75,11 @@ VARIANT_TAG_STALE_DAYS_CHOICES = [
     (730, "2 years"),
     (1825, "5 years"),
 ]
+
+# Analysis node graph zoom (#2784), as a percentage - the sliders in analysis settings and the settings forms
+ANALYSIS_NODE_ZOOM_MIN = 50
+ANALYSIS_NODE_ZOOM_MAX = 200
+ANALYSIS_NODE_ZOOM_STEP = 10
 
 
 class TagConfigCollection(GuardianPermissionsAutoInitialSaveMixin, TimeStampedModel):
@@ -187,11 +193,17 @@ class UserGridConfig(models.Model):
         unique_together = ("user", "grid_name")
 
     DEFAULT_ROWS = 10
-    DEFAULT_ROW_SELECTIONS = {DEFAULT_ROWS, 15, 20, 25, 50, 100}
+    # The largest page a grid serves (DatatableConfig.max_page_length) - every row is the server CSV
+    MAX_ROWS = 100
+    DEFAULT_ROW_SELECTIONS = {DEFAULT_ROWS, 15, 20, 25, 50, MAX_ROWS}
 
     @staticmethod
     def get(user: User, grid_name: str) -> 'UserGridConfig':
-        return thread_safe_unique_together_get_or_create(UserGridConfig, user=user, grid_name=grid_name)[0]
+        return UserGridConfig.objects.get_or_create(user=user, grid_name=grid_name)[0]
+
+    @staticmethod
+    def valid_rows(rows: int) -> bool:
+        return 1 <= rows <= UserGridConfig.MAX_ROWS
 
     @staticmethod
     def get_rows_and_selections(user: User, grid_name: str) -> tuple[int, list[int]]:
@@ -199,6 +211,8 @@ class UserGridConfig(models.Model):
         try:
             rows = UserGridConfig.objects.get(user=user, grid_name=grid_name).rows
         except UserGridConfig.DoesNotExist:
+            rows = UserGridConfig.DEFAULT_ROWS
+        if not UserGridConfig.valid_rows(rows):
             rows = UserGridConfig.DEFAULT_ROWS
         return rows, sorted(UserGridConfig.DEFAULT_ROW_SELECTIONS | {rows})
 
@@ -229,7 +243,7 @@ class AllVariantsFilter(models.Model):
 
     @staticmethod
     def get(user: User, genome_build: GenomeBuild) -> 'AllVariantsFilter':
-        return thread_safe_unique_together_get_or_create(AllVariantsFilter, user=user, genome_build=genome_build)[0]
+        return AllVariantsFilter.objects.get_or_create(user=user, genome_build=genome_build)[0]
 
     def __str__(self):
         return f"{self.user}/{self.genome_build}: {self.filters}"
@@ -262,6 +276,11 @@ class SettingsOverride(models.Model):
                                          help_text="If true, an extra tab appears in analysis node editor, with details about node settings + SQL query.")
     analysis_horizontal_mode = models.BooleanField(null=True, blank=True,
                                                    help_text="Analysis nodes connect left/right, and grid on bottom. Default=False - connect vertically top/bottom, grid in editor")
+    analysis_node_zoom = models.IntegerField(null=True, blank=True,
+                                             validators=[MinValueValidator(ANALYSIS_NODE_ZOOM_MIN),
+                                                         MaxValueValidator(ANALYSIS_NODE_ZOOM_MAX),
+                                                         StepValueValidator(ANALYSIS_NODE_ZOOM_STEP)],
+                                             help_text="Size of the analysis node graph, as a percentage. Positions scale too, so layouts keep their spacing. Default=100%")
 
     import_messages = models.BooleanField(null=True, blank=True,
                                           help_text="Get internal notification (message icon top right) when imports are done (eg VCF finished processing and annotating)")
@@ -356,7 +375,7 @@ class UserSettingsOverride(SettingsOverride):
 
             # if user no longer belongs to the group associated to the lab
             # remove their default lab record
-            if not user.groups.filter(name=group_name).exists():
+            if not user_in_group(user, group_name):
                 self.default_lab = None
 
         if not self.default_lab:
@@ -429,6 +448,7 @@ class UserSettings:
     tool_tips: bool
     node_debug_tab: bool
     analysis_horizontal_mode: bool
+    analysis_node_zoom: Optional[int]
     import_messages: bool
     igv_port: bool
     default_genome_build: GenomeBuild
@@ -449,6 +469,10 @@ class UserSettings:
         if self.tag_config is None:
             return None
         return self.tag_config.variant_tag_stale_date
+
+    @property
+    def analysis_node_zoom_percent(self) -> int:
+        return self.analysis_node_zoom or 100
 
     @staticmethod
     def parse_value(field_name: str, value: Any) -> Any:

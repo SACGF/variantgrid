@@ -386,6 +386,12 @@ const ZYGOSITY_GLYPH_CSS = {
     '?': 'zyg-unknown',
 };
 
+// One zygosity (a Zygosity.CHOICES label) as its glyph - the grid's sample cell and the analysis
+// SampleNode's zygosity chip
+function zygosityGlyph(zygosity) {
+    return `<svg class='zyg-glyph ${ZYGOSITY_GLYPH_CSS[zygosity]}' viewBox='0 0 16 16'>${ZYGOSITY_GLYPHS[zygosity]}</svg>`;
+}
+
 function _hasSampleValue(value) {
     return value != null && value !== '' && value !== '.';
 }
@@ -413,8 +419,7 @@ function _genotypeQualityCss(value, thresholds, higherIsBetter) {
 }
 
 VariantGridFormat.sampleZygosity = (zygosity, type, rowData, ctx) => {
-    const glyph = ZYGOSITY_GLYPHS[zygosity];
-    if (!glyph) {
+    if (!ZYGOSITY_GLYPHS[zygosity]) {
         // '.' - the sample has no call for this variant at all
         return '';
     }
@@ -480,7 +485,7 @@ VariantGridFormat.sampleZygosity = (zygosity, type, rowData, ctx) => {
     }
 
     return `<span class='sample-zygosity' title='${escapeHtml(detail.join(' · '))}'>`
-         + `<svg class='zyg-glyph ${ZYGOSITY_GLYPH_CSS[zygosity]}' viewBox='0 0 16 16'>${glyph}</svg>`
+         + zygosityGlyph(zygosity)
          + (values ? `<span class='zyg-values'>${values}</span>` : '')
          + copyNumberHtml + quality + filtersHtml + '</span>';
 };
@@ -871,6 +876,7 @@ const HGVS_REGEX = /^([^:(]+)(?:\(([^)]+)\))?:([cgmnopr]\..+)$/;
 const HGVS_NOT_CALCULATED = "HGVS not calculated due to length";  // VariantAnnotation.SV_HGVS_TOO_LONG_MESSAGE
 const REPRESENTATIVE_MAX_ALLELE_BASES = 10;   // longer ref/alt collapse to "[52bp]"
 const REPRESENTATIVE_MAX_HGVS_CHARS = 40;     // longer g.HGVS (inserted sequence spelled out) fall through to the coordinate
+const REPRESENTATIVE_MAX_NAMED_GENES = 3;     // an SV over more genes names the pick and counts the rest
 
 function _splitHgvs(hgvs) {
     const m = hgvs ? String(hgvs).match(HGVS_REGEX) : null;
@@ -880,6 +886,44 @@ function _splitHgvs(hgvs) {
 function _formatAllele(seq) {
     seq = seq == null ? '' : String(seq);
     return seq.length > REPRESENTATIVE_MAX_ALLELE_BASES ? `[${seq.length}bp]` : seq;
+}
+
+// The lead slot for an SV spanning several genes - {lead, genes}. The VEP pick is named first so the
+// row agrees with the consequence columns computed on its transcript; the rest are alphabetical (the
+// order overlapping_symbols comes in), so a range would read like a fusion. Past a few names the
+// others are a count, and the whole list is the tooltip. With no pick, the count follows contigLabel -
+// null where the label shows the contig anyway. genes is null when there is nothing to add
+function _svGeneLead(symbol, overlappingSymbols, contigLabel) {
+    const genes = overlappingSymbols ? String(overlappingSymbols).split(",").filter(gene => gene) : [];
+    const others = genes.filter(gene => gene !== symbol);
+    const named = symbol ? [symbol, ...others] : others;
+    if (named.length <= 1) {
+        return {lead: named[0] || null, genes: null};
+    }
+    if (named.length <= REPRESENTATIVE_MAX_NAMED_GENES) {
+        return {lead: named.join(", "), genes: named};
+    }
+    let lead = `${named.length} genes`;
+    if (symbol) {
+        lead = `${symbol} +${others.length} genes`;
+    } else if (contigLabel) {
+        lead = `${contigLabel} +${named.length} genes`;
+    }
+    return {lead: lead, genes: named};
+}
+
+// A structural variant - everything of VARIANT_SYMBOLIC_ALT_SIZE or more is stored with a symbolic alt.
+// A gene-level alt (<LOSS:HGNC:...>, a fusion) is already named for its gene, so it isn't one here
+function _isStructuralAlt(alt) {
+    if (alt == null || !String(alt).startsWith("<")) {
+        return false;
+    }
+    return !GENE_LEVEL_KINDS[String(alt).slice(1, -1).split(":")[0]];
+}
+
+// The tooltip's tail naming every gene an SV spans - '' when it spans one or none
+function _svGenesTitle(sv) {
+    return sv.genes ? ` - ${sv.genes.length} genes: ${sv.genes.join(", ")}` : '';
 }
 
 // The contig the way a reader says it - 'chr8' rather than the bare '8' the contig is named
@@ -914,7 +958,20 @@ const GENE_LEVEL_KINDS = {
     'LOSS': {code: 'LOSS', css: 'loss', title: 'Gene-level copy number loss'},
     'SPLICE': {code: 'SPLICE', css: 'splice', title: 'Splice event'},
 };
+// @see CANONICAL_COORDINATE_PATTERN and SPLICE_DISPLAY_SUFFIX in genes/gene_splice.py - the alt holds the
+// label upper-cased (GRCH37_17_58011621_58012553)
+const SPLICE_COORDINATE_LABEL = /^.+_([0-9]{1,2}|MT|M|X|Y)_[0-9]+_[0-9]+$/i;
+const SPLICE_DISPLAY_SUFFIX = / splice$/;
 const SV_KIND_CSS = {'DEL': 'del', 'DUP': 'dup', 'INV': 'inv', 'CNV': 'cnv', 'INS': 'ins'};
+// A whole chromosome gained or lost, as a gene-level one is: the label names it by ISCN ("+21") and the badge
+// says GAIN / LOSS, both in a colour that stands out from a focal SV - @see whole_chromosome_label in
+// snpdb/whole_chromosome_variants.py
+const WHOLE_CHROMOSOME_KINDS = {
+    'DUP:CHROM': {code: 'GAIN', css: 'chrom-gain', iscnSign: '+', title: 'Whole chromosome gain'},
+    'DEL:CHROM': {code: 'LOSS', css: 'chrom-loss', iscnSign: '-', title: 'Whole chromosome loss'},
+    // Euploid - a reference call, so named by its contig rather than an ISCN abnormality
+    'CNV:CHROM': {code: 'NORMAL', css: 'chrom-normal', iscnSign: null, title: 'Whole chromosome at the expected copy number'},
+};
 
 // Returns {code, cssClass, title}, or null for a variant with an explicit ref/alt
 VariantGridFormat.variantKind = (alt, svlen, chrom, position) => {
@@ -925,19 +982,27 @@ VariantGridFormat.variantKind = (alt, svlen, chrom, position) => {
     const kind = altParts[0];
     const geneLevel = GENE_LEVEL_KINDS[kind];
     if (geneLevel) {
-        // A splice alt carries the junction's label as a fourth segment (<SPLICE:HGNC:644:V7>) -
-        // which event it is, so the badge says it beside the kind
+        // A splice alt carries the junction's label as a fourth segment (<SPLICE:HGNC:644:V_7>), in its
+        // upper-case storage form - the row's label already names the event, so only the tooltip has it
         const label = (kind === 'SPLICE') ? altParts[3] : null;
         return {
-            code: label ? `${geneLevel.code} ${label}` : geneLevel.code,
+            code: geneLevel.code,
             cssClass: `rv-kind-${geneLevel.css}`,
             title: label ? `${geneLevel.title} - ${label}` : geneLevel.title,
+        };
+    }
+    const wholeChromosome = WHOLE_CHROMOSOME_KINDS[altParts.join(':')];
+    if (wholeChromosome) {
+        return {
+            code: wholeChromosome.code,
+            cssClass: `rv-kind-${wholeChromosome.css}`,
+            title: wholeChromosome.title,
         };
     }
     // An SV says how big it is - that, not the coordinate, is what a reader wants off the row
     const size = Math.abs(svlen || 0);
     const title = (chrom != null && position != null)
-                ? `${chrom}:${position}-${position + size} ${alt}` : String(alt);
+                ? `${_contigLabel(chrom)}:${position}-${position + size} ${alt}` : String(alt);
     return {
         code: size ? `${kind} ${_formatBases(size)}` : kind,
         cssClass: `rv-kind-${SV_KIND_CSS[kind] || 'other'}`,
@@ -955,11 +1020,23 @@ VariantGridFormat.variantKindBadge = (alt, svlen, chrom, position) => {
     return `<span class='rv-kind ${kind.cssClass}' title='${escapeHtml(kind.title)}'>${escapeHtml(kind.code)}</span>`;
 };
 
+// The badge for a variant a template renders (the variant page's SVLEN row):
+// <span data-variant-kind-alt="<DEL>" data-variant-kind-svlen="-11000000" data-variant-kind-chrom="11" data-variant-kind-position="100">
+registerDomProcessor('[data-variant-kind-alt]', (node) => {
+    const position = node.attr('data-variant-kind-position');
+    node.replaceWith(VariantGridFormat.variantKindBadge(node.attr('data-variant-kind-alt'),
+                                                        Number(node.attr('data-variant-kind-svlen')),
+                                                        node.attr('data-variant-kind-chrom'),
+                                                        position == null ? null : Number(position)));
+});
+
 
 // The cascade from the mockup's "Representative variant" card. Returns {html, title}; title is the
 // plain string for the link tooltip. Every key may be undefined on a row cached before these fields
 // existed - each step checks and falls through, ending at the VariantGrid id. rowData is keyed the
 // way the grid's Variant column is - the variant page's locus table sends the same keys
+// Variant search reads each label back (VARIANT_LABEL_* in variantopedia/signals/variant_search.py and
+// hgvs_search.py), so a new form here needs a search that finds it
 VariantGridFormat.representativeVariantLabel = (variantId, rowData) => {
     const chrom = rowData["locus__contig__name"];
     const position = rowData["locus__position"];
@@ -970,60 +1047,94 @@ VariantGridFormat.representativeVariantLabel = (variantId, rowData) => {
     const hgvsP = rowData["variantannotation__hgvs_p"];
     const hgvsG = rowData["variantannotation__hgvs_g"];
     const symbol = rowData["variantannotation__symbol"];
+    const overlappingSymbols = rowData["variantannotation__overlapping_symbols"];
 
-    // 1. c.HGVS on the representative transcript - gene symbol leads, transcript is in the expanded row
+    // 0. A whole chromosome gained or lost is named by its ISCN ("+21", the badge beside it says GAIN), as a
+    // gene-level copy number call is by its gene. Searching the row's "+21 GAIN" finds it
+    const wholeChromosome = (alt != null) ? WHOLE_CHROMOSOME_KINDS[String(alt).slice(1, -1)] : null;
+    if (wholeChromosome && chrom != null) {
+        const contig = _contigLabel(chrom);
+        const name = wholeChromosome.iscnSign ? wholeChromosome.iscnSign + contig.replace(/^chr/i, '') : contig;
+        const end = position + Math.abs(svlen || 0);
+        return {html: `<span class='rv-gene rv-${wholeChromosome.css}'>${escapeHtml(name)}</span>`,
+                title: `${wholeChromosome.title} - ${contig}:${position}-${end}`};
+    }
+
+    // 1. c.HGVS on the representative transcript - gene symbol leads, transcript is in the expanded row.
+    // A small variant is named for the pick alone; an SV for the genes it spans, as in 2
     if (hgvsC && hgvsC !== HGVS_NOT_CALCULATED) {
         const c = _splitHgvs(hgvsC);
         if (!c) {
             // Gene-level nomenclature has no accession prefix. A copy number call is "RAF1 loss" - the
             // kind badge already says the direction (and says GAIN where the report says amplification),
-            // so the label is the gene alone; the tooltip keeps the canonical form. A fusion is shown whole
-            const geneLevelKind = String(alt).slice(1, -1).split(":")[0];
-            if (geneLevelKind === 'GAIN' || geneLevelKind === 'LOSS') {
-                const gene = symbol || hgvsC.split(" ")[0];
+            // so the label is the gene alone; the tooltip keeps the canonical form. A splice event is
+            // named without the " splice" the badge says ("AR-V7"), and one named only by its breakpoints
+            // by its gene ("RPS6KB1", not the coordinates). A fusion is shown whole
+            const [geneLevelKind, , , spliceLabel] = String(alt).slice(1, -1).split(":");
+            const gene = symbol || hgvsC.split(" ")[0];
+            if (geneLevelKind === 'GAIN' || geneLevelKind === 'LOSS'
+                || (geneLevelKind === 'SPLICE' && SPLICE_COORDINATE_LABEL.test(spliceLabel || ''))) {
                 return {html: `<span class='rv-gene'>${escapeHtml(gene)}</span>`, title: hgvsC};
+            }
+            if (geneLevelKind === 'SPLICE') {
+                const name = hgvsC.replace(SPLICE_DISPLAY_SUFFIX, '');
+                return {html: `<span class='rv-hgvs'>${escapeHtml(name)}</span>`, title: hgvsC};
             }
             return {html: `<span class='rv-hgvs'>${escapeHtml(hgvsC)}</span>`, title: hgvsC};
         }
-        const gene = c.symbol || symbol;
-        let html = gene ? `<span class='rv-gene'>${escapeHtml(gene)}</span> ` : '';
-        html += `<span class='rv-hgvs'>${escapeHtml(c.change)}</span>`;
+        const pickGene = c.symbol || symbol;
+        const sv = _isStructuralAlt(alt) ? _svGeneLead(pickGene, overlappingSymbols, _contigLabel(chrom))
+                                         : {lead: pickGene, genes: null};
+        let html = sv.lead ? `<span class='rv-gene'>${escapeHtml(sv.lead)}</span> ` : '';
+        // A long inserted sequence is shown as its length - the title keeps the full HGVS (#2612)
+        html += `<span class='rv-hgvs'>${escapeHtml(abbreviateHgvsSequences(c.change))}</span>`;
         const p = _splitHgvs(hgvsP);
+        const pChange = p ? abbreviatePHgvsSequences(p.change) : null;
         if (p) {
-            html += ` <span class='rv-hgvs-p'>${escapeHtml(p.change)}</span>`;
+            html += ` <span class='rv-hgvs-p'>${escapeHtml(pChange)}</span>`;
         }
         // Two line rows move the accession and the protein change below the name (global.scss picks
         // which of the two shows) - the identifiers a reader wants next, without a second column
         html += `<span class='rv-line2'>${escapeHtml(c.accession)}`
-              + (p ? ` <span class='rv-hgvs-p'>${escapeHtml(p.change)}</span>` : '') + '</span>';
-        return {html: html, title: hgvsC + (hgvsP ? " " + hgvsP : "")};
+              + (p ? ` <span class='rv-hgvs-p'>${escapeHtml(pChange)}</span>` : '') + '</span>';
+        return {html: html, title: hgvsC + (hgvsP ? " " + hgvsP : "") + _svGenesTitle(sv)};
     }
-    // 2. g.HGVS (no transcript - an SV, intergenic, or annotation not run yet for this variant). The
-    // lead slot is what a reader calls the row: an SV over a gene is an event on that gene ("FGF3
-    // amplification"), so its symbol leads the way it does above; otherwise the contig stands in.
-    // Either way the accession moves to line 2
+    // 2. g.HGVS (no transcript - intergenic, or annotation not run yet for this variant). The lead slot
+    // is what a reader calls the row: a symbolic alt over a gene is an event on that gene, so its symbol
+    // leads the way it does above - or its genes, when it spans several; otherwise the contig stands in.
+    // Either way the accession moves to line 2. An SV skips to its span (3): its g.HGVS is the same
+    // coordinates plus the type the kind badge shows, and with genes leading it would not name the contig
     const g = _splitHgvs(hgvsG);
-    if (g && g.change.length <= REPRESENTATIVE_MAX_HGVS_CHARS) {
-        const geneLead = (alt != null && String(alt).startsWith("<")) ? symbol : null;
-        const lead = geneLead || _contigLabel(chrom);
+    if (g && g.change.length <= REPRESENTATIVE_MAX_HGVS_CHARS && !_isStructuralAlt(alt)) {
+        const sv = (alt != null && String(alt).startsWith("<"))
+                 ? _svGeneLead(symbol, overlappingSymbols, _contigLabel(chrom)) : {lead: null, genes: null};
+        const lead = sv.lead || _contigLabel(chrom);
         const html = (lead ? `<span class='rv-gene'>${escapeHtml(lead)}</span> ` : '')
                    + `<span class='rv-hgvs'>${escapeHtml(g.change)}</span>`
                    + `<span class='rv-line2'>${escapeHtml(g.accession)}</span>`;
-        return {html: html, title: geneLead ? `${geneLead} ${hgvsG}` : hgvsG};
+        const title = sv.genes ? hgvsG + _svGenesTitle(sv) : (sv.lead ? `${sv.lead} ${hgvsG}` : hgvsG);
+        return {html: html, title: title};
     }
     // 3/4. Coordinate - symbolic as a span with the type, otherwise ref>alt with long alleles collapsed
     if (chrom != null && position != null && alt != null) {
+        const contig = _contigLabel(chrom);
         if (String(alt).startsWith("<")) {
-            // The type and the size are on the kind badge beside the label, for every branch
+            // The type and the size are on the kind badge beside the label, for every branch. The span
+            // names the contig, so with no pick to name the lead is just the count
             const end = position + Math.abs(svlen || 0);
-            const html = `<span class='rv-hgvs'>${escapeHtml(chrom)}:${position}-${end}</span>`;
-            return {html: html, title: `${chrom}:${position}-${end} ${alt}`};
+            const span = `${contig}:${position}-${end}`;
+            const sv = _isStructuralAlt(alt) ? _svGeneLead(symbol, overlappingSymbols, null) : {lead: null, genes: null};
+            const html = (sv.lead ? `<span class='rv-gene'>${escapeHtml(sv.lead)}</span> ` : '')
+                       + `<span class='rv-hgvs'>${escapeHtml(span)}</span>`;
+            const leadTitle = (sv.lead && !sv.genes) ? `${sv.lead} ` : '';
+            // The alt goes last: the tooltip renders the title as HTML, where '<DEL>' swallows what follows
+            return {html: html, title: `${leadTitle}${span}${_svGenesTitle(sv)} ${alt}`};
         }
-        const title = `${chrom}:${position} ${ref}>${alt}`;
-        return {html: `<span class='rv-hgvs'>${escapeHtml(chrom)}:${position} ${escapeHtml(_formatAllele(ref))}&gt;${escapeHtml(_formatAllele(alt))}</span>`,
+        const title = `${contig}:${position} ${ref}>${alt}`;
+        return {html: `<span class='rv-hgvs'>${escapeHtml(contig)}:${position} ${escapeHtml(_formatAllele(ref))}&gt;${escapeHtml(_formatAllele(alt))}</span>`,
                 title: title};
     }
-    // 5. Last resort while annotation is still running - the id the old details box linked to
+    // 5. Last resort while annotation is still running
     return {html: `<span class='rv-sub'>v ${variantId}</span>`, title: `VariantGrid variant ${variantId}`};
 };
 
@@ -1044,6 +1155,11 @@ VariantGridFormat.representativeVariant = (variantId, type, rowData, ctx) => {
                                                      rowData["locus__contig__name"], rowData["locus__position"]);
     if (badge) {
         parts.push(badge);
+    }
+    // Follows the page's show_igv_links (an analysis' setting), as the row expand's IGV link does (#2893)
+    const igvUrl = variantRowIgvUrl(rowData);
+    if (igvUrl) {
+        parts.push(`<a class='rv-igv grid-link-icon igv-link' title='Open in IGV' href='${escapeHtml(igvUrl)}'></a>`);
     }
     return `<span class='variant_id-container' variant_id='${variantId}'>${parts.join('')}</span>`;
 };

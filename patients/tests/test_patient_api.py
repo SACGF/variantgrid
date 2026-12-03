@@ -6,10 +6,11 @@ from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.test import override_settings
 from django.urls import reverse
+from guardian.shortcuts import assign_perm
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from library.guardian_utils import assign_permission_to_user_and_groups
+from library.guardian_utils import DjangoPermission, assign_permission_to_user_and_groups
 from patients.enums import NucleicAcid, TissueStatus
 from patients.models import ExternalModelManager, ExternalPK, Extraction, Patient, Specimen
 from patients.tests.test_external_references import DASHED_ACCESSION_NORMALIZER
@@ -54,6 +55,52 @@ class PatientAPITest(APITestCase):
         self._create_specimen()
         return self._create_extraction()
 
+    def test_patient_without_code_or_last_name_is_rejected(self):
+        response = self._create_patient(patient_code="", last_name=None)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
+        self.assertFalse(Patient.objects.exists())
+
+    def test_update_clearing_identifiers_is_rejected(self):
+        self._create_patient(last_name=None)
+        patient = Patient.objects.get()
+        response = self.client.patch(reverse("api_patient-detail", args=[patient.pk]), {"patient_code": ""},
+                                     format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
+        patient.refresh_from_db()
+        self.assertEqual("2600000001P", patient.patient_code)
+
+    def test_code_of_another_visible_patient_is_rejected(self):
+        """ #2518 - on create (an ExternalPK naming one patient with another's code) and on PATCH """
+        external_pk = {"code": "H12345", "external_type": "HelixID", "external_manager": "HELIX"}
+        self._create_patient(patient_code="CODE-A")
+        self._create_patient(patient_code="CODE-B", external_pk=external_pk)
+        patient_b = Patient.objects.get(patient_code="CODE-B")
+
+        response = self._create_patient(patient_code="CODE-A", external_pk=external_pk)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
+        self.assertIn("patient_code", response.data)
+
+        response = self.client.patch(reverse("api_patient-detail", args=[patient_b.pk]), {"patient_code": "CODE-A"},
+                                     format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
+        patient_b.refresh_from_db()
+        self.assertEqual("CODE-B", patient_b.patient_code)
+
+    def test_existing_duplicate_code(self):
+        """ #2518 - a patient that already shares its code can still be updated by id, but a post by that code
+            can't tell which patient it means """
+        patients = [Patient.objects.create(patient_code="DUP-CODE", last_name=name) for name in ("ONE", "TWO")]
+        for patient in patients:
+            assign_permission_to_user_and_groups(self.user, patient)
+
+        response = self.client.patch(reverse("api_patient-detail", args=[patients[0].pk]),
+                                     {"patient_code": "DUP-CODE", "first_name": "UPDATED"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        response = self._create_patient(patient_code="DUP-CODE", last_name="ONE")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
+        self.assertIn(f"Patient:{patients[0].pk}, Patient:{patients[1].pk}", str(response.data["patient_code"]))
+
     def test_creates_patient_specimen_extraction(self):
         response = self._create_run()
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
@@ -63,13 +110,28 @@ class PatientAPITest(APITestCase):
         self.assertEqual(extraction.specimen.patient.patient_code, "2600000001P")
         self.assertEqual(extraction.nucleic_acid_source, NucleicAcid.DNA)
 
-    def test_re_posting_the_same_payload_yields_one_row_of_each(self):
+    def test_re_posting_updates_the_existing_rows(self):
+        """ #2641 - a re-post is an update, not a unique-together 400 """
         self._create_run()
-        self._create_run()
+        responses = [self._create_patient(first_name="UPDATED"),
+                     self._create_specimen(description="UPDATED"),
+                     self._create_extraction(nucleic_acid_source=NucleicAcid.RNA)]
+        for response in responses:
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
 
-        self.assertEqual(Patient.objects.filter(patient_code="2600000001P").count(), 1)
-        self.assertEqual(Specimen.objects.filter(reference_id="2600000001").count(), 1)
-        self.assertEqual(Extraction.objects.filter(reference_id="2600000001C").count(), 1)
+        self.assertEqual(Patient.objects.get(patient_code="2600000001P").first_name, "UPDATED")
+        self.assertEqual(Specimen.objects.get(reference_id="2600000001").description, "UPDATED")
+        self.assertEqual(Extraction.objects.get(reference_id="2600000001C").nucleic_acid_source, NucleicAcid.RNA)
+
+    def test_re_posting_a_blank_extraction_reference_makes_another_unnamed_extraction(self):
+        """ #2641 - a blank reference_id is no reference, not a second '' that breaks unique_together """
+        self._create_patient()
+        self._create_specimen()
+        for _ in range(2):
+            response = self._create_extraction(reference_id="")
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(Extraction.objects.filter(specimen__reference_id="2600000001",
+                                                   reference_id__isnull=True).count(), 2)
 
     @override_settings(PATIENT_SPECIMEN_REFERENCE_NORMALIZER=DASHED_ACCESSION_NORMALIZER)
     def test_re_posting_in_another_systems_form_updates_the_same_row(self):
@@ -237,3 +299,13 @@ class PatientAPIPermissionTest(APITestCase):
         self.client.force_authenticate(user=self.other_user)
         response = self.client.get(reverse("api_specimen-detail", kwargs={"pk": self.specimen.pk}))
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_read_only_user_cannot_delete(self):
+        assign_perm(DjangoPermission.perm(Patient, DjangoPermission.READ), self.other_user, self.patient)
+        self.client.force_authenticate(user=self.other_user)
+        for url_name, obj in (("api_extraction-detail", self.extraction),
+                              ("api_specimen-detail", self.specimen),
+                              ("api_patient-detail", self.patient)):
+            response = self.client.delete(reverse(url_name, kwargs={"pk": obj.pk}))
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, url_name)
+            self.assertTrue(type(obj).objects.filter(pk=obj.pk).exists(), url_name)

@@ -44,7 +44,7 @@ class TestXLinkedRecessiveProbandSex(TestCase):
 
     def setUp(self):
         self.proband_sample = self.trio.proband.sample
-        patient = Patient.objects.create(family_code="fam", sex=Sex.FEMALE)
+        patient = Patient.objects.create(patient_code="PROBAND", family_code="fam", sex=Sex.FEMALE)
         self.proband_sample.patient = patient
         self.proband_sample.save()
         self.trio.proband_sex = None
@@ -69,7 +69,7 @@ class TestXLinkedRecessiveProbandSex(TestCase):
         self._set_detected_male()
         errors = self._get_errors()
         self.assertEqual(1, len(errors))
-        self.assertIn("chrX genotypes detected male", errors[0])
+        self.assertIn("detected sex is male", errors[0])
 
     def test_trio_proband_sex_overrides_patient_record(self):
         """ Scientist resolved the mismatch in the trio wizard """
@@ -108,7 +108,7 @@ class TestTrioWizardProbandSex(TestCase):
         self.assertEqual(Sex.MALE, trio.effective_proband_sex)
 
     def test_no_choice_leaves_patient_record_in_charge(self):
-        self.samples[0].patient = Patient.objects.create(family_code="fam", sex=Sex.FEMALE)
+        self.samples[0].patient = Patient.objects.create(patient_code="PROBAND", family_code="fam", sex=Sex.FEMALE)
         self.samples[0].save()
         self._post("")
         trio = Trio.objects.get(cohort=self.cohort)
@@ -137,7 +137,7 @@ class TestQuadProbandSex(TestCase):
 
     def setUp(self):
         proband_sample = self.quad.proband.sample
-        proband_sample.patient = Patient.objects.create(family_code="fam", sex=Sex.FEMALE)
+        proband_sample.patient = Patient.objects.create(patient_code="PROBAND", family_code="fam", sex=Sex.FEMALE)
         proband_sample.save()
         self.quad.proband_sex = None
         self.quad.save()

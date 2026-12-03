@@ -23,6 +23,7 @@ from classification.models import (
     OverlapContributionNextStep, Overlap,
 )
 from genes.hgvs import HGVSComponents
+from library.django_utils.database_utils import iter_ordered
 from library.utils import local_date_string
 from snpdb.enums import AlleleOriginBucket
 from snpdb.models import GenomeBuild, Lab, Organization, Variant, VariantAllele
@@ -46,6 +47,20 @@ class ClassificationGroupingExportFilter:
     @cached_property
     def date_str(self):
         return local_date_string()
+
+    @property
+    def summary(self):
+        parts = [f"Downloaded By: {self.user}"]
+        if lab_mode := self.lab_mode:
+            if lab_mode == "custom-labs" and self.include_sources:
+                parts.append("Lab Filter:" + ", ".join(lab.name for lab in sorted(self.include_sources)))
+            else:
+                parts.append(f"Lab Filter: {lab_mode}")
+        if allele_origin := self.allele_origin:
+            parts.append(f"Allele Origin: {allele_origin.label}")
+        if since := self.since:
+            parts.append(f"Since: {since:%Y-%m-%d}")
+        return " | ".join(parts)
 
     @classmethod
     def from_request(cls, request: HttpRequest) -> 'ClassificationGroupingExportFilter':
@@ -97,9 +112,9 @@ class ClassificationGroupingExportFilter:
 
         if exclude_sources := self.exclude_sources:
             if exclude_orgs := [item for item in exclude_sources if isinstance(item, Organization)]:
-                groupings = groupings.filter(lab__organization__in=exclude_orgs)
+                groupings = groupings.exclude(lab__organization__in=exclude_orgs)
             if exclude_labs := [item for item in exclude_sources if isinstance(item, Lab)]:
-                groupings = groupings.filter(lab__in=exclude_labs)
+                groupings = groupings.exclude(lab__in=exclude_labs)
         if include_sources := self.include_sources:
             groupings = groupings.filter(lab__in=include_sources)
 
@@ -129,6 +144,7 @@ class ClassificationGroupingExportFilter:
         # could we build the ordering into AlleleOriginGrouping?
         groupings = groupings.order_by(
             allele_sort_column,
+            'allele_origin_grouping__allele__pk',
             'allele_origin_grouping__pk',
             'allele_origin_grouping__allele_origin_bucket',
             'allele_origin_grouping__testing_context_bucket',
@@ -176,7 +192,6 @@ class ClassificationGroupingExportFilter:
         for entry in overlap_next_steps_qs.values_list('overlap__overlap_status', 'overlap__value_type', 'contribution__classification_grouping').iterator():
             overlap_status, value_type, classification_grouping = entry
             grouping_to_value_type_to_status[classification_grouping][value_type] = overlap_status
-        print(grouping_to_value_type_to_status)
         return grouping_to_value_type_to_status
 
     def latest_date(self) -> Optional[datetime]:
@@ -291,12 +306,19 @@ class ClassificationGroupingExportFormat(ABC):
         return self.classification_grouping_filter.queryset(genome_build=genome_build)
 
     def allele_group_iterator(self) -> Iterator[ClassificationGroupingByAllele]:
-        for allele_id, cgs in itertools.groupby(self.queryset(self.genome_build).iterator(chunk_size=4000), lambda cg: cg.allele_origin_grouping.allele.pk):
+        for allele_id, cgs in itertools.groupby(iter_ordered(self.queryset(self.genome_build)), lambda cg: cg.allele_origin_grouping.allele.pk):
             yield ClassificationGroupingByAllele(
                 allele_id,
                 list(cgs),
                 genome_build=self.genome_build
             )
+
+    def prepare(self):
+        """
+        Called just before the export is served: load anything the rows need here rather than in __init__, so a
+        format can be constructed (e.g. to describe the export) without querying, and the loads happen before the
+        main queryset's cursor is open
+        """
 
     def header(self) -> list[str]:
         return []

@@ -18,7 +18,13 @@ from analysis.models.nodes.analysis_node import AnalysisNode
 from analysis.models.nodes.cohort_mixin import AncestorSampleMixin
 from analysis.models.nodes.gene_coverage_mixin import GeneCoverageMixin
 from analysis.models.nodes.node_audit_log_mixin import NodeAuditLogMixin
-from analysis.models.nodes.node_display import NodeIcon
+from analysis.models.nodes.node_display import (
+    NodeChip,
+    NodeIcon,
+    first_and_more_name_line,
+    named_chip,
+    truncate_name_line,
+)
 from annotation.models import VariantTranscriptAnnotation
 from genes.custom_text_gene_list import create_custom_text_gene_list
 from genes.enums import PanelAppConfidence
@@ -141,72 +147,63 @@ class GeneListNode(AncestorSampleMixin, GeneCoverageMixin, AnalysisNode):
             gene_names_set.update(gene_list.get_gene_names())
         return sorted(gene_names_set)
 
-    def _get_gene_list_names(self) -> list[str]:
-        gene_list_names = []
+    def _get_gene_list_names_and_titles(self) -> list[tuple[str, str]]:
+        """ (name, hover) for each selected gene list or PanelApp panel """
+        names_and_titles = []
         if self.accordion_panel == self.PANEL_APP_GENE_LIST:
-            # Panel App Panel may not have been saved here, so we don't know what version it is
-            # Just set it to be name w/o version - will change once node has loaded properly
-            for gln_pap in self.genelistnodepanelapppanel_set.all():
-                if gln_pap.panel_app_panel_local_cache:
-                    gene_list_name = gln_pap.gene_list.name
-                else:
-                    gene_list_name = str(gln_pap.panel_app_panel)
-                gene_list_names.append(gene_list_name)
-        else:
-            gene_list_names = [gl.name for gl in self.get_gene_lists()]
-
-        return gene_list_names
+            # The panel's local cache (and so its version) is only made when the node loads
+            confidence = PanelAppConfidence(self.min_panel_app_confidence).label
+            for gln_pap in self.genelistnodepanelapppanel_set.order_by("pk"):
+                name = str(gln_pap.panel_app_panel)
+                title = name
+                if local_cache := gln_pap.panel_app_panel_local_cache:
+                    title += f" v{local_cache.version}"
+                names_and_titles.append((name, f"{title} - PanelApp (latest), min confidence {confidence}"))
+        elif self.accordion_panel == self.SELECTED_GENE_LIST:
+            for gln_gl in self.genelistnodegenelist_set.order_by("pk"):
+                names_and_titles.append((gln_gl.gene_list.name, str(gln_gl.gene_list)))
+        return names_and_titles
 
     def get_node_name(self):
-        MAX_NODE_NAME_LENGTH = 30
-
         name = ''
         if self.pk and self.modifies_parents():  # needs pk as looks at related objects
             if self.accordion_panel in (self.SELECTED_GENE_LIST, self.PANEL_APP_GENE_LIST):
-                filter_types = {self.SELECTED_GENE_LIST: "gene lists", self.PANEL_APP_GENE_LIST: "PanelApp panels"}
-                gene_list_names = self._get_gene_list_names()
-                gene_list_names_str = "\n".join(gene_list_names)
-                if len(gene_list_names_str) <= MAX_NODE_NAME_LENGTH:
-                    name = gene_list_names_str
-                else:
-                    name = f"{len(gene_list_names)} x {filter_types[self.accordion_panel]}"
-
+                gene_list_names = [name for name, _ in self._get_gene_list_names_and_titles()]
+                name = first_and_more_name_line(gene_list_names)
                 if self.accordion_panel == self.PANEL_APP_GENE_LIST:
                     if self.min_panel_app_confidence != PanelAppConfidence.LOW:
-                        if self.min_panel_app_confidence == PanelAppConfidence.HIGH:
-                            conf = "High"
-                        else:
-                            conf = "Int."
-                        name += f"\n ({conf} conf)"
-
+                        name += f"\n{PanelAppConfidence(self.min_panel_app_confidence).label} confidence"
             elif self.accordion_panel == self.PATHOLOGY_TEST_GENE_LIST:
                 if self.pathology_test_version:
-                    name = f"PathologyTest: {self.pathology_test_version}"
+                    name = truncate_name_line(f"PathologyTest: {self.pathology_test_version}")
             else:
                 prefix = ""
                 if self.use_custom_gene_list:
                     prefix = "Custom"
-                    if self.exclude:
-                        prefix += " exclude"
                 elif self.accordion_panel == self.SAMPLE_GENE_LIST:
                     prefix = "Sample Gene List"
+                name = truncate_name_line(prefix + ": " + ', '.join(self._get_sorted_gene_names()))
 
-                name = prefix + ": " + ', '.join(self._get_sorted_gene_names())
-
-            if len(name) > MAX_NODE_NAME_LENGTH:
-                name = name[:MAX_NODE_NAME_LENGTH] + "..."
             if self.exclude:
                 name = "Exclude: " + name
         return name
+
+    def get_node_chips(self) -> list[NodeChip]:
+        """ The name has room for one list - with several, a chip each says what they all are """
+        chips = super().get_node_chips()
+        if self.pk and self.accordion_panel in (self.SELECTED_GENE_LIST, self.PANEL_APP_GENE_LIST):
+            names_and_titles = self._get_gene_list_names_and_titles()
+            if len(names_and_titles) > 1:
+                chips.extend(named_chip(name, title=title, icon="fa-solid fa-list")
+                             for name, title in names_and_titles)
+        return chips
 
     @staticmethod
     def get_help_text() -> str:
         return "Filter to gene symbols from lists, tests or PanelApp"
 
     def save_clone(self):
-        orig_custom_text_gene_list = self.custom_text_gene_list
-
-        # custom_text_gene_list is a 1-to-1 field, so don't want to copy it in super().save_clone()
+        # custom_text_gene_list is a 1-to-1 field, so the copy needs its own
         if self.custom_text_gene_list:
             self.custom_text_gene_list = self.custom_text_gene_list.clone()
 
@@ -214,7 +211,6 @@ class GeneListNode(AncestorSampleMixin, GeneCoverageMixin, AnalysisNode):
         genelistnode_panel_app = list(self.genelistnodepanelapppanel_set.all())
 
         copy = super().save_clone()
-        self.custom_text_gene_list = orig_custom_text_gene_list
 
         for gln_gl in genelistnode_gene_lists:
             copy.genelistnodegenelist_set.create(gene_list=gln_gl.gene_list)
@@ -329,12 +325,29 @@ def post_delete_gene_list_node(sender, instance, **kwargs):  # pylint: disable=u
         instance.custom_text_gene_list.delete()
 
 
+class GeneListNodeGeneListManager(models.Manager):
+    """ A row is only ever read for its gene list. The node isn't joined: rows are reached through
+        node.genelistnodegenelist_set, which already sets it """
+
+    def get_queryset(self):
+        return super().get_queryset().select_related("gene_list")
+
+
 class GeneListNodeGeneList(NodeAuditLogMixin, models.Model):
     gene_list_node = models.ForeignKey(GeneListNode, on_delete=CASCADE)
     gene_list = models.ForeignKey(GeneList, on_delete=CASCADE)
 
+    objects = GeneListNodeGeneListManager()
+
     def _get_node(self):
         return self.gene_list_node
+
+
+class GeneListNodePanelAppPanelManager(models.Manager):
+    """ As GeneListNodeGeneListManager: a row is read for its panel and that panel's cached version """
+
+    def get_queryset(self):
+        return super().get_queryset().select_related("panel_app_panel", "panel_app_panel_local_cache")
 
 
 class GeneListNodePanelAppPanel(NodeAuditLogMixin, models.Model):
@@ -343,6 +356,8 @@ class GeneListNodePanelAppPanel(NodeAuditLogMixin, models.Model):
     gene_list_node = models.ForeignKey(GeneListNode, on_delete=CASCADE)
     panel_app_panel = models.ForeignKey(PanelAppPanel, on_delete=CASCADE)
     panel_app_panel_local_cache = models.ForeignKey(PanelAppPanelLocalCache, null=True, on_delete=CASCADE)
+
+    objects = GeneListNodePanelAppPanelManager()
 
     def _get_node(self):
         return self.gene_list_node

@@ -5,7 +5,7 @@ import cyvcf2
 from django.conf import settings
 from django.test import TestCase
 
-from snpdb.models import Sequence, VariantCoordinate
+from snpdb.models import GenomeBuild, Sequence, VariantCoordinate
 from snpdb.vcf_utils import (
     vcf_get_ref_alt_svlen_and_modification,
     vcf_to_variant_coordinates_and_records,
@@ -73,7 +73,9 @@ class TestVCFUtils(TestCase):
         with tempfile.NamedTemporaryFile(delete=True) as temp_file:
             write_vcf_from_variant_coordinates(temp_file.name, variant_coordinates=variant_coordinates,
                                                vcf_ids=vcf_ids)
-            vcf_to_variant_coordinates_and_records(temp_file.name)
+            (out_vc, out_record), = vcf_to_variant_coordinates_and_records(temp_file.name)
+            self.assertEqual(out_vc, variant_coordinates[0])
+            self.assertEqual(out_record.ID, "42")
 
     def test_write_vcf_sort_coordinates(self):
         """ Make sure that if you have out of order coordinates they are sorted, and IDs still match """
@@ -110,13 +112,13 @@ class TestVCFUtils(TestCase):
         with tempfile.NamedTemporaryFile(delete=True) as temp_file:
             write_vcf_from_variant_coordinates(temp_file.name, variant_coordinates)
             out = vcf_to_variant_coordinates_and_records(temp_file.name)
-            for in_vc, (out_vc, out_record) in zip(variant_coordinates, out):
+            for in_vc, (_out_vc, out_record) in zip(variant_coordinates, out):
                 self.assertEqual(out_record.INFO["END"], in_vc.end)
 
     def test_vcf_split_multi_get_ref_alt_svlen_and_modification(self):
         filename = "snpdb/tests/test_data/svlen_split_multi_allele.vcf"
         for v in cyvcf2.Reader(filename):
-            _ref, _alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+            _ref, _alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             self.assertTrue(isinstance(svlen, int))
 
     def _assert_del_svlen(self, alt, svlen):
@@ -131,13 +133,13 @@ class TestVCFUtils(TestCase):
     def test_vcf_manta_get_ref_alt_svlen_and_modification(self):
         filename = "snpdb/tests/test_data/manta.vcf"
         for v in cyvcf2.Reader(filename):
-            _ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+            _ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             self._assert_del_svlen(alt, svlen)
 
     def test_vcf_no_svlen_del_only_end_get_ref_alt_svlen_and_modification(self):
         filename = "snpdb/tests/test_data/symbolic_alt_del_no_svlen_only_end.vcf"
         for v in cyvcf2.Reader(filename):
-            _ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+            _ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             self._assert_del_svlen(alt, svlen)
 
     def test_write_vcf_roundtrip(self):

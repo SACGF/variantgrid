@@ -2,7 +2,8 @@
 Node graph operations that span the whole analysis: get_toposorted_nodes (parents before children),
 get_nodes_by_id, reload_analysis_nodes (bump versions and requeue, optionally only error nodes),
 get_hidden_error_node_statuses (hidden template branches that would only error, so are never loaded),
-update_analysis_tag_node_counts (tags do not bump versions, so tag nodes recount here),
+update_analysis_tag_node_counts and update_node_warnings (a tag or a re-sent VCF does not bump versions, so
+these rewrite a version's counts and warnings in place), get_nodes_reading_samples_q (the nodes samples reach),
 cancel_node_tasks (stop running loads) and get_rendering_dict for the DAG canvas. The per-node
 lifecycle is analysis_node.py; scheduling is analysis/tasks/.
 """
@@ -17,7 +18,7 @@ from auditlog.context import disable_auditlog
 from celery.canvas import Signature
 from celery.contrib.abortable import AbortableAsyncResult
 from django.conf import settings
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import F, QuerySet
 from django.db.models.query_utils import Q
 from django.utils import timezone
@@ -32,9 +33,11 @@ from analysis.models.nodes.node_counts import (
 )
 from analysis.models.nodes.node_query_mixin import node_query_planner_settings
 from analysis.models.nodes.node_version import NodeTask, NodeVersion
+from analysis.models.nodes.sources.sample_node import SampleNode
 from library.django_utils.database_utils import signal_backends, wait_for_backends_to_stop
-from library.utils import add_exception_note
 from library.utils.collection_utils import toposort_groups
+from patients.enums import SampleSourceLevel
+from patients.sample_grouping import get_source_ids_for_samples
 from snpdb.enums import TagFilter
 from variantgrid.celery import app
 
@@ -172,6 +175,31 @@ def update_analysis_tag_node_counts(analysis: Analysis, tag_labels=None):
             cursor.execute(sql, [json.dumps(tag_node_counts), now, node_version_id])
 
 
+def get_nodes_reading_samples_q(sample_ids) -> Q:
+    """ AnalysisNodes that read any of the samples: SampleNodes at every level (a group level one through the
+        extraction / specimen / patient the sample belongs to, #1855), and the AncestorSampleMixin filter nodes
+        (Zygosity/GeneList/AlleleFrequency/MOI) through their sample or patient """
+    source_ids = get_source_ids_for_samples(sample_ids)
+    q = SampleNode.get_reading_sources_q(source_ids, prefix="samplenode__")
+    for filter_node in ("zygositynode", "genelistnode", "allelefrequencynode", "moinode"):
+        q |= Q(**{f"{filter_node}__sample__in": source_ids[SampleSourceLevel.SAMPLE]})
+        q |= Q(**{f"{filter_node}__patient__in": source_ids[SampleSourceLevel.PATIENT]})
+    return q
+
+
+def update_node_warnings(nodes_qs: QuerySet[AnalysisNode]):
+    """ The node card draws the warnings its load wrote (NodeVersion.load_data). Something that changes
+        them without changing the node's results - a VCF it reads was re-sent (#2929) - rewrites them on
+        the version the node is on, as update_analysis_tag_node_counts does counts. A node that isn't
+        READY writes its own when it loads """
+    sql = """UPDATE analysis_nodeversion
+             SET load_data = jsonb_set(load_data, '{warnings}', %s::jsonb)
+             WHERE node_id = %s AND version = %s"""
+    with connection.cursor() as cursor:
+        for node in nodes_qs.filter(status=NodeStatus.READY).select_subclasses():
+            cursor.execute(sql, [json.dumps(node.get_warnings()), node.pk, node.version])
+
+
 def get_hidden_error_node_statuses(nodes_by_id, parent_ids_by_child, analysis_errors, node_ids=None) -> dict:
     """ A template run hides a node that fails configuration and every node below it (analysis_templates.py).
         Loading one would only set an error status, so it's set directly and the node stays in error until
@@ -250,21 +278,24 @@ def reload_analysis_nodes(analysis_id, only_errors=False):
             "version": F("version") + 1,
             "appearance_version": F("appearance_version") + 1,
         }
-        if valid_nodes:
-            nodes_qs.filter(pk__in=valid_nodes).update(valid=True, **update_kwargs)
-        if invalid_nodes:
-            nodes_qs.filter(pk__in=invalid_nodes).update(valid=False, **update_kwargs)
-        for error_status, node_ids in hidden_error_nodes_by_status.items():
-            nodes_qs.filter(pk__in=node_ids).update(valid=False, **(update_kwargs | {"status": error_status}))
+        # The Analysis lock AnalysisNode.save takes, so a node save never bumps from a version this has moved past
+        with transaction.atomic():
+            Analysis.objects.select_related(None).select_for_update().get(pk=analysis_id)
+            if valid_nodes:
+                nodes_qs.filter(pk__in=valid_nodes).update(valid=True, **update_kwargs)
+            if invalid_nodes:
+                nodes_qs.filter(pk__in=invalid_nodes).update(valid=False, **update_kwargs)
+            for error_status, node_ids in hidden_error_nodes_by_status.items():
+                nodes_qs.filter(pk__in=node_ids).update(valid=False, **(update_kwargs | {"status": error_status}))
 
-        node_versions = []
-        reloaded_qs = nodes_qs.filter(pk__in=valid_nodes + invalid_nodes + hidden_error_nodes)
-        for node_id, version in reloaded_qs.values_list("pk", "version"):
-            node_versions.append(NodeVersion(node_id=node_id, version=version))
-        if node_versions:
-            NodeVersion.objects.bulk_create(node_versions, ignore_conflicts=True)
+            node_versions = []
+            reloaded_qs = nodes_qs.filter(pk__in=valid_nodes + invalid_nodes + hidden_error_nodes)
+            for node_id, version in reloaded_qs.values_list("pk", "version"):
+                node_versions.append(NodeVersion(node_id=node_id, version=version))
+            if node_versions:
+                NodeVersion.objects.bulk_create(node_versions, ignore_conflicts=True)
 
-        Analysis.objects.filter(pk=analysis_id).update(modified=timezone.now())
+            Analysis.objects.filter(pk=analysis_id).update(modified=timezone.now())
         end = time.time()
         logging.info("%d saves took %.2f secs", num_nodes, end-start)
         return update_analysis(analysis_id)
@@ -285,7 +316,7 @@ def get_rendering_dict(node):
         node_class_label = node.get_node_class_label()
         # This has happened a few times, help debug problem
     except NotImplementedError as e:
-        add_exception_note(e, f"Node {node_id=}: {e}")
+        e.add_note(f"Node {node_id=}: {e}")
         raise e
 
     style = f"left: {node.x}px; top: {node.y}px"
@@ -310,5 +341,6 @@ def get_rendering_dict(node):
         "icon": asdict(node.get_node_icon()),
         "class_label_short": node.get_node_strip_label(),
         "chips": [asdict(chip) for chip in node.get_node_chips()],
+        "description": node.get_node_description(),
         "args": node_args
     }

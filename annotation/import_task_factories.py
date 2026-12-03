@@ -27,7 +27,10 @@ class ImportClinVarTaskFactory(AbstractVCFImportTaskFactory):
     def get_processing_ability(self, user, filename, file_extension, **kwargs):
         # cyvcf2 is what the pipeline reads with, and unlike PyVCF it tolerates the extra keys some callers
         # put in FILTER lines (eg Illumina's Number=1,Type=String) - this runs for every uploaded VCF
-        reader = cyvcf2.VCF(filename)
+        try:
+            reader = cyvcf2.VCF(filename)
+        except Exception:  # Every VCF factory is asked, so a file we can't read is someone else's
+            return 0
         if cyvcf2_header_get(reader, "source") == "ClinVar":
             check_can_import_clinvar(user)
             return 2  # more specific than normal VCF

@@ -4,11 +4,14 @@ import json
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.models import Group, User
+from django.core.exceptions import BadRequest, ValidationError
 from django.forms.models import ALL_FIELDS, inlineformset_factory
 from django.forms.widgets import TextInput
 from django.http.response import (
     HttpResponse,
+    HttpResponseBadRequest,
     HttpResponseRedirect,
+    JsonResponse,
 )
 from django.shortcuts import get_object_or_404, render
 from django.urls.base import reverse
@@ -50,6 +53,7 @@ from snpdb.models import (
     UserSettingsOverride,
     VariantGridColumn,
 )
+from snpdb.models.models_lab_request import get_user_private_lab
 from snpdb.sample_file_path import get_example_replacements
 from snpdb.views.views_lab import _add_read_only_settings_message
 
@@ -61,6 +65,8 @@ def set_user_row_config(request):
 
     grid_name = request.POST["grid_name"]
     grid_rows = int(request.POST["grid_rows"])
+    if not UserGridConfig.valid_rows(grid_rows):
+        raise BadRequest(f"{grid_rows} rows per page is outside 1-{UserGridConfig.MAX_ROWS}")
 
     UserGridConfig.objects.update_or_create(user=request.user, grid_name=grid_name, defaults={"rows": grid_rows})
     return HttpResponse()
@@ -98,6 +104,20 @@ def set_show_tips(request):
 
     UserSettingsOverride.objects.update_or_create(user=request.user, defaults={"show_tips": False})
     return HttpResponse()
+
+
+@require_POST
+def set_analysis_node_zoom(request):
+    """ Posted by the zoom slider in analysis settings. A blank zoom clears the user's own value, so the
+        lab/org default applies again - returns the zoom now in effect """
+
+    zoom_field = UserSettingsOverride._meta.get_field("analysis_node_zoom")
+    try:
+        zoom = zoom_field.clean(request.POST.get("zoom") or None, None)
+    except ValidationError as ve:
+        return HttpResponseBadRequest(f"Invalid zoom: {' '.join(ve.messages)}")
+    UserSettingsOverride.objects.update_or_create(user=request.user, defaults={"analysis_node_zoom": zoom})
+    return JsonResponse({"zoom": UserSettings.get_for(user=request.user).analysis_node_zoom_percent})
 
 
 @require_POST
@@ -166,6 +186,7 @@ def view_user_settings(request):
         'override_source': override_source,
         'override_values': override_values,
         'labs_by_group_name': labs_by_group_name,
+        'private_lab': get_user_private_lab(user),
         'avatar_details': AvatarDetails.avatar_for(user)
     }
     return render(request, 'snpdb/settings/view_user_settings.html', context)

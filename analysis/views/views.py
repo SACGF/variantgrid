@@ -1,3 +1,10 @@
+"""
+Analysis pages: the analysis list, the analysis editor (`view_analysis`, plus the editor-and-grid frame it embeds),
+analysis templates (list, settings, auto launch, creating an analysis from one), JSON export, the superuser status
+page and mutational signatures. `CreateClassificationForVariantTagView` is the classification create form launched
+from a tagging, defaulting the sample to the tagging's patient. Per-node editors are in `analysis/views/nodes/`;
+the ajax the editor calls is in `views_json`.
+"""
 from collections import Counter
 from functools import cached_property
 from typing import Optional
@@ -19,11 +26,14 @@ from django.views.decorators.http import require_POST
 
 from analysis import forms
 from analysis.analysis_import_export import analysis_export_to_dict
-from analysis.analysis_templates import (
-    get_auto_launch_analysis_template_matches,
-    populate_analysis_from_template_run,
+from analysis.analysis_templates import populate_analysis_from_template_run
+from analysis.auto_launch import AutoLaunchSubject, get_auto_launch_analysis_template_matches
+from analysis.enums import (
+    AnalysisTemplateRunTrigger,
+    AnalysisType,
+    MinimisationResultType,
+    NodeStatus,
 )
-from analysis.enums import AnalysisType, MinimisationResultType, NodeStatus
 from analysis.forms import (
     AnalysisChoiceForm,
     AnalysisNodeIssuesFilterForm,
@@ -128,20 +138,20 @@ def analysis_templates_auto_launch(request):
 
     template_auto_launch_form = AnalysisTemplateAutoLaunchForm(request.POST or None)
 
-    sample_enrichment_kit_name = None
-    sample_name = ""
+    subject = AutoLaunchSubject()
     if request.method == "POST":
         if sample_enrichment_kit_id := request.POST.get("enrichment_kit"):
             if enrichment_kit := EnrichmentKit.objects.filter(pk=sample_enrichment_kit_id).first():
-                sample_enrichment_kit_name = enrichment_kit.name
-        sample_name = request.POST["example_sample_name"]
+                subject.enrichment_kit_name = enrichment_kit.name
+        subject.sample_name = request.POST.get("example_sample_name", "")
+        subject.variant_caller_name = request.POST.get("example_variant_caller") or None
+        subject.vcf_source = request.POST.get("example_vcf_source") or None
 
-    auto_launch_analysis_template_matches = get_auto_launch_analysis_template_matches(request.user, sample_enrichment_kit_name, sample_name)
+    auto_launch_analysis_template_matches = get_auto_launch_analysis_template_matches(request.user, subject)
     context = {
         "auto_launch_analysis_template_matches": auto_launch_analysis_template_matches,
         "template_auto_launch_form": template_auto_launch_form,
-        "sample_enrichment_kit_name": sample_enrichment_kit_name,
-        "sample_name": sample_name,
+        "subject": subject,
     }
     return render(request, 'analysis/analysis_templates_auto_launch.html', context)
 
@@ -201,6 +211,7 @@ def view_analysis(request, analysis_id, active_node_id=0):
         "warnings": analysis.get_toolbar_warnings(request.user),
         "loading_animations": user_settings.grid_loading_animations,
         "tips": [t.tip for t in get_tips(app="analysis")] if user_settings.show_tips else [],
+        "node_zoom_percent": user_settings.analysis_node_zoom_percent,
     }
     return render(request, 'analysis/analysis.html', context)
 
@@ -225,7 +236,8 @@ def create_analysis_from_template(request, genome_build_name):
     template_version.template.check_permission(request.user, write=not template_version.active)
 
     genome_build = GenomeBuild.get_name_or_alias(genome_build_name)
-    template_run = AnalysisTemplateRun.create(template_version.template, genome_build, user=request.user,
+    template_run = AnalysisTemplateRun.create(template_version.template, genome_build,
+                                              AnalysisTemplateRunTrigger.USER, user=request.user,
                                               template_version=template_version)
     template_run.populate_arguments(data)
 
@@ -362,8 +374,9 @@ def view_analysis_status(request):
             analysis_ids = list(nodes_qs.order_by().values_list("analysis_id", flat=True).distinct())
             for analysis_id in analysis_ids:
                 node_utils.reload_analysis_nodes(analysis_id, only_errors=True)
+            of_matching = "" if filter_form.num_matching is None else f" of {filter_form.num_matching} matching"
             messages.add_message(request, messages.INFO,
-                                 f"Reloading {num_nodes} failed nodes in {len(analysis_ids)} analyses")
+                                 f"Reloading {num_nodes}{of_matching} failed nodes in {len(analysis_ids)} analyses")
             query_string = urlencode({k: v for k, v in filter_form.cleaned_data.items() if v})
             return redirect(f"{reverse('analysis_status')}?{query_string}")
 

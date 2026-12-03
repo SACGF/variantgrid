@@ -69,7 +69,13 @@ class SequencerModelSerializer(serializers.ModelSerializer):
 
     @staticmethod
     def get_object(validated_data):
-        return SequencerModel.objects.get(model=validated_data["model"])
+        """ The model must already have been created (api/v1/sequencer_model) """
+        model = validated_data["model"]
+        try:
+            return SequencerModel.objects.get(model=model)
+        except SequencerModel.DoesNotExist as exc:
+            raise serializers.ValidationError(
+                f"SequencerModel '{model}' not found - create it at api/v1/sequencer_model first") from exc
 
 
 class SequencerSerializer(serializers.ModelSerializer):
@@ -555,7 +561,7 @@ class SingleSampleVCFPathSerializer(serializers.ModelSerializer):
 
 def validate_unique_vcf_path(klass, path, **kwargs):
     """ We need to ensure there is only 1 backend/sequencing VCF model with path
-        as we need it as a unique result lookup in upload.vcf.vcf_import.create_backend_vcf_links
+        as we need it as a unique result lookup in seqauto.upload_links.create_backend_vcf_links
 
         We want the API to be idempotent (can be called multiple times) so ok if the lookup is the same
         (hence exists call if passed in same class below)

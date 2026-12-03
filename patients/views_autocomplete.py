@@ -1,8 +1,6 @@
 """
 @see https://django-autocomplete-light.readthedocs.io/en/master/
 """
-import operator
-from functools import reduce
 
 from django.db.models.query_utils import Q
 from django.http import JsonResponse
@@ -14,6 +12,7 @@ from library.constants import MINUTE_SECS
 from library.django_utils.autocomplete_utils import AutocompleteView
 from patients.enums import SampleSourceLevel
 from patients.models import ExternalPK, Extraction, Patient, Specimen
+from snpdb.variant_contents import get_sample_variant_contents, label_with_variant_contents
 from snpdb.views.views_autocomplete import GenomeBuildAutocompleteView, SampleAutocompleteView
 
 
@@ -59,22 +58,20 @@ class ExtractionAutocompleteView(GenomeBuildAutocompleteView):
         return self.filter_to_readable_samples(qs, ["sample"])
 
 
-@method_decorator(cache_page(30), name='dispatch')
+@method_decorator([cache_page(30), vary_on_cookie], name='dispatch')
 class ExternalPKAutocompleteView(AutocompleteView):
+    """ A code can be an MRN or accession, so only those on a record the user can view """
     fields = ['code']
 
-    def get_user_queryset(self, _user):
-        """ This is just a PK with no identifiable info, so doesn't require
-            any per-user filtering """
-        external_type = self.forwarded.get('external_type', None)
-        q_list = []
-        if external_type:
-            q_list.append(Q(external_type=external_type))
+    def get_user_queryset(self, user):
+        visible_q = Q()
+        for rel in ExternalPK._meta.related_objects:
+            if rel.one_to_one:  # each ExternallyManagedModel
+                visible_q |= Q(pk__in=rel.related_model.filter_for_user(user).values(rel.field.name))
 
-        qs = ExternalPK.objects.all()
-        if q_list:
-            q = reduce(operator.and_, q_list)
-            qs = qs.filter(q)
+        qs = ExternalPK.objects.filter(visible_q)
+        if external_type := self.forwarded.get('external_type'):
+            qs = qs.filter(external_type=external_type)
         return qs
 
 
@@ -122,8 +119,12 @@ class SampleSourceAutocompleteView(AutocompleteView):
             view.forwarded = self.forwarded
             get_text = SAMPLE_SOURCE_TEXT.get(level, str)
             qs = view.get_queryset().select_related(*SAMPLE_SOURCE_SELECT_RELATED.get(level, ()))
-            children = [{"id": f"{level}:{obj.pk}", "text": get_text(obj)}
-                        for obj in qs[:self.MAX_PER_GROUP]]
+            objs = list(qs[:self.MAX_PER_GROUP])
+            # As SampleAutocompleteView's own results say - the samples are what can share a name
+            contents = get_sample_variant_contents(objs) if level == SampleSourceLevel.SAMPLE else {}
+            children = [{"id": f"{level}:{obj.pk}",
+                         "text": label_with_variant_contents(get_text(obj), contents.get(obj.pk))}
+                        for obj in objs]
             if children:
                 results.append({"text": label, "children": children})
         return JsonResponse({"results": results, "pagination": {"more": False}})

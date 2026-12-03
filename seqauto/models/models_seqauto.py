@@ -1,3 +1,12 @@
+"""
+Sequencing run records: `SequencingRun`, its `SampleSheet`s and `SequencingSample` rows, the files and QC under
+them (fastqs, alignments, single-sample and joint-called VCFs, flagstats, exec summaries, gene coverage, gold
+references), and the DRAGEN TSO 500 pair results that arrive by upload (`LibraryQC`,
+`DragenTSO500CombinedVariantOutput`, keyed on run name and pair rather than a path). The file records are
+`SeqAutoRecord`s; `get_params` cascades names down the levels to fill the SEQAUTO_*_PATTERN settings that give each
+file's expected path. A run can have several sample sheets and only the one in `SequencingRunCurrentSampleSheet`
+counts, so use `SequencingSample.get_current()` rather than every row.
+"""
 import logging
 import os
 import re
@@ -161,10 +170,12 @@ class SequencingRun(PreviewModelMixin, SeqAutoRecord):
                 min_date = datetime.strptime(min_date_str, "%Y-%m-%d").date()
                 if not date or date < min_date:
                     continue
-            excluded = cfg.get("exclude_enrichment_kits") or []
-            if excluded and enrichment_kit_name:
-                kit_name_lower = enrichment_kit_name.lower()
-                if any(ex.lower() == kit_name_lower for ex in excluded):
+            kit_name_lower = (enrichment_kit_name or "").lower()
+            if included := cfg.get("enrichment_kits"):
+                if kit_name_lower not in {kit.lower() for kit in included}:
+                    continue
+            if excluded := cfg.get("exclude_enrichment_kits"):
+                if kit_name_lower in {kit.lower() for kit in excluded}:
                     continue
             if params is None:
                 original = SequencingRun.get_original_illumina_sequencing_run(name)
@@ -219,10 +230,6 @@ class SampleSheet(SeqAutoRecord):
     def get_sample_enrichment_kits(self):
         qs = self.sequencingsample_set.filter(enrichment_kit__isnull=False)
         return EnrichmentKit.objects.filter(pk__in=qs.values_list("enrichment_kit", flat=True))
-
-    def get_version_string(self):
-        date = "TODO"
-        return f"{self.hash}/{date}"
 
     def set_as_current_sample_sheet(self, sequencing_run, created=False):
         if created:
@@ -710,13 +717,9 @@ class JointCalledVCF(SeqAutoRecord):
 
 
 class QC(SeqAutoRecord):
-    """ This holds together all of the other QC objects
+    """ This holds together all of the other QC objects, which hang off it
 
-        Historically, we regarded "QC" as the exec stats file, then we needed to load a whole bunch of QC so those
-        became new models that hung off "QC" which is just used to group things
-
-        So because of this, QC is dependent on "path". Probably the "right" thing to do is to change QC to not be a
-        SeqAuto object, as it's not actually a real object, just a way to link models.
+        It is a SeqAutoRecord (so has a "path") but isn't a real object, just a way to link models.
 
         TODO: Make this not a SeqAutoRecord. Perhaps make this unique_together w/bam+vcf?
     """
@@ -878,7 +881,7 @@ class ExecSummaryReferenceRange(models.Model):
     percent_20x = DecimalRangeField(null=True)
     percent_10x = DecimalRangeField(null=True)
     mean_coverage_across_genes = DecimalRangeField()
-    # We used to have a reference range for mean coverage, now we can have either that or a set limit (one must be set)
+    # Mean coverage across kit is either a reference range or a set limit (one must be set)
     mean_coverage_across_kit = DecimalRangeField(null=True)
     min_mean_coverage_across_kit = models.IntegerField(null=True)
     min_percent_20x_kit = models.IntegerField(null=True)
@@ -1072,10 +1075,9 @@ class LibraryQC(PreviewModelMixin, SpecimenClaimMixin, TimeStampedModel):
         DRAGEN writes one MetricsOutput per run, with a column per pair carrying both of its arms, so a row is
         keyed on (run, pair, category). The run is part of the key because the column alone does not identify a
         pair across runs - the lab's pair IDs carry a leading sequencing number, and nothing promises a
-        re-sequenced pair is renamed. The SequencingRun is linked where seqauto has registered it and left null
-        where it has not, the way the CombinedVariantOutput's link_to_sequencing_run tolerates a missing sample
-        sheet; a nullable FK cannot be the key, since Postgres treats nulls as distinct, so the run's name is
-        stored too.
+        re-sequenced pair is renamed. The upload must name a run seqauto has registered, and links to it; the FK
+        is nullable so deleting a run keeps its QC, and a nullable FK cannot be the key, since Postgres treats
+        nulls as distinct, so the run's name is stored too.
 
         The pair claims a Specimen by the accession inside its ID and never creates one - the
         CombinedVariantOutput is what accessions a case, and QC that arrives first parks its claim

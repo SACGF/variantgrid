@@ -1,7 +1,17 @@
+"""
+Celery settings: the broker (from the CELERY secret, in memory under tests), the queues and the `*_WORKERS` route
+dicts tasks name, `CELERY_TASK_ROUTES` for tasks that need a worker other than the default db_workers,
+`CELERY_IMPORTS` (every module with a beat-scheduled task must be listed here or be an app's `tasks` module),
+per-queue worker memory caps, where pool processes dump their stacks on a fatal signal and the reboot crash-loop
+brake. Env settings files star-import this alongside default_settings.
+"""
+import os
+
 from kombu import Exchange, Queue
 
 from variantgrid.settings.components.default_settings import UNIT_TEST
 from variantgrid.settings.components.secret_settings import get_secret
+from variantgrid.settings.components.settings_paths import PRIVATE_DATA_ROOT
 
 # Using RabbitMQ as Redis broker was re-executing long tasks (eg variant annotation)
 # For instructions on setting up proper users:
@@ -57,12 +67,14 @@ HEAVY_WORKERS = {'queue': 'heavy_workers', 'routing_key': 'heavy_workers'}
 CELERY_WORKER_NAMES = ['annotation_workers', 'db_workers', 'web_workers',
                        'scheduling_single_worker', 'variant_id_single_worker']
 CELERY_ANALYSIS_WORKER_NAMES = ['analysis_workers']
-CELERY_HEAVY_WORKER_NAMES = ['heavy_workers']  # Only needed when SOMALIER is enabled
+CELERY_HEAVY_WORKER_NAMES = ['heavy_workers']  # Only needed when SOMALIER or ANNOTATION_ANNOTSV_ENABLED is on
 
 CELERY_TASK_ROUTES = {
     # Analysis
     'analysis.tasks.auto_analysis_tasks.auto_run_analyses_for_sample': ANALYSIS_WORKERS,
     'analysis.tasks.auto_analysis_tasks.auto_run_analyses_for_vcf': ANALYSIS_WORKERS,
+    'analysis.tasks.auto_analysis_tasks.auto_run_group_analyses_for_sample': ANALYSIS_WORKERS,
+    'analysis.tasks.auto_analysis_tasks.update_node_warnings_for_replaced_vcfs': ANALYSIS_WORKERS,
     'analysis.tasks.karyomapping_tasks.create_genome_karyomapping_for_trio': ANALYSIS_WORKERS,
     "analysis.tasks.node_update_tasks.update_node_task": ANALYSIS_WORKERS,
     "analysis.tasks.node_update_tasks.node_cache_task": ANALYSIS_WORKERS,
@@ -103,13 +115,13 @@ CELERY_TASK_ROUTES = {
     # 1. As it may be a different machine than DB workers etc.
     # 2. So that these jobs (which don't require DB access) fill up their own queue so run in parallel with db_workers
     'classification.tasks.classification_import_map_and_insert_task.ClassificationImportMapInsertTask': WEB_WORKERS,
+    'seqauto.tasks.import_dragen_tso500_combined_variant_output_task.ImportDragenTSO500CombinedVariantOutputTask': WEB_WORKERS,
+    'seqauto.tasks.import_dragen_tso500_metrics_output_task.ImportDragenTSO500MetricsOutputTask': WEB_WORKERS,
     'snpdb.tasks.graph_generation_task.generate_graph': WEB_WORKERS,
     'upload.tasks.vcf.genotype_vcf_tasks.ProcessGenotypeVCFDataTask': WEB_WORKERS,
     'upload.tasks.import_bedfile_task.ImportBedFileTask': WEB_WORKERS,
     'upload.tasks.import_gene_coverage_task.ImportGeneCoverageTask': WEB_WORKERS,
     'upload.tasks.import_gene_list_task.ImportGeneListTask': WEB_WORKERS,
-    'upload.tasks.import_dragen_tso500_combined_variant_output_task.ImportDragenTSO500CombinedVariantOutputTask': WEB_WORKERS,
-    'upload.tasks.import_dragen_tso500_metrics_output_task.ImportDragenTSO500MetricsOutputTask': WEB_WORKERS,
     'upload.tasks.import_patient_records_task.ImportPatientRecords': WEB_WORKERS,
     'upload.tasks.import_ped_task.ImportPedTask': WEB_WORKERS,
     'upload.tasks.retry_upload_pipelines_task.retry_upload_pipeline_task': WEB_WORKERS,  # removes processing files
@@ -168,11 +180,13 @@ CELERY_IMPORTS = (
     'classification.tasks.classification_reclassification_tasks',
     'classification.tasks.condition_text_automatch_task',
     'classification.tasks.resolved_variant_info_p_hgvs_task',
-    'classification.views.classification_email_view',
+    'classification.tasks.classification_summary_email_tasks',
     'genes.tasks.gene_coverage_tasks',
     'patients.tasks.extraction_matching_tasks',
     'pedigree.models',
     'seqauto.tasks.gold_summary_tasks',
+    'seqauto.tasks.import_dragen_tso500_combined_variant_output_task',
+    'seqauto.tasks.import_dragen_tso500_metrics_output_task',
     'snpdb.models',
     'snpdb.tasks.clingen_tasks',
     'snpdb.tasks.cohort_genotype_tasks',
@@ -186,8 +200,6 @@ CELERY_IMPORTS = (
     'sync.tasks.sync_tasks',
     'upload.tasks.import_bedfile_task',
     'upload.tasks.import_dragen_tso500_all_fusions_task',
-    'upload.tasks.import_dragen_tso500_combined_variant_output_task',
-    'upload.tasks.import_dragen_tso500_metrics_output_task',
     'upload.tasks.import_gene_coverage_task',
     'upload.tasks.import_gene_level_cnv_task',
     'upload.tasks.import_splicegirl_vcf_task',
@@ -219,6 +231,10 @@ CELERY_RESULT_BACKEND = "redis://127.0.0.1:6379/1"
 CELERY_WORKER_ADDRESS_SPACE_LIMIT_GB = {
     "analysis_workers": 8,
 }
+
+# Where each pool process's faulthandler writes its stacks if native code kills it, for the next pool process
+# to report to Rollbar (variantgrid.celery.dump_stacks_on_fatal_signal). None = off
+CELERY_WORKER_FAULTHANDLER_DIR = os.path.join(PRIVATE_DATA_ROOT, "celery_faulthandler")
 
 # Crash safety brake: the worker records each host boot, and when two land close together (a box
 # that came up then went down again - a likely crash loop) it auto-pauses the analysis + annotation

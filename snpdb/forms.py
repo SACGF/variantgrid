@@ -2,22 +2,25 @@
 snpdb's Django forms: the BaseForm / BaseModelForm variants that drop the ':' label suffix, the
 autocomplete-backed pickers (user, lab, genome build via GenomeBuildAutocompleteForwardMixin), the
 Lab / Organization / VCF / user settings model forms (ROFormMixin gives read-only rendering), the
-Guardian GroupPermissionForm, and manual variant entry. VCFForm hides unused sample-field columns, so
+Guardian GroupPermissionForm, manual variant entry and creating an API token. VCFForm hides unused sample-field columns, so
 not every model field is on the form.
 """
 import collections
+from datetime import timedelta
 from functools import cached_property
+from typing import Optional
 
 from crispy_forms.bootstrap import FieldWithButtons
 from crispy_forms.layout import Field, Layout, Submit
 from dal import forward
 from django import forms
 from django.conf import settings
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 from django.forms import ALL_FIELDS, EmailInput, URLInput, inlineformset_factory
 from django.forms.forms import DeclarativeFieldsMetaclass
-from django.forms.widgets import HiddenInput, NullBooleanSelect, TextInput
+from django.forms.widgets import HiddenInput, NullBooleanSelect, Textarea, TextInput
 from guardian import shortcuts
 from guardian.shortcuts import assign_perm, remove_perm
 
@@ -56,9 +59,22 @@ from snpdb.models import (
 )
 from snpdb.models.models import Lab, Organization
 from snpdb.models.models_genome import GenomeBuild
+from snpdb.models.models_lab_request import (
+    LabRequest,
+    email_matches_website,
+    group_name_slug,
+    lab_group_name,
+)
+from snpdb.models.models_user_settings import (
+    ANALYSIS_NODE_ZOOM_MAX,
+    ANALYSIS_NODE_ZOOM_MIN,
+    ANALYSIS_NODE_ZOOM_STEP,
+)
 from snpdb.sample_file_path import PATTERN_KEYS, validate_sample_file_path_pattern
 from snpdb.tag_operations import get_case_collision
+from snpdb.variant_filters import get_variant_type_choices
 from uicore.utils.form_helpers import FormHelperHelper, form_helper_horizontal
+from uicore.widgets.optional_range_widget import OptionalRangeWidget
 from variantgrid.perm_path import get_visible_url_names
 
 
@@ -124,6 +140,60 @@ class LabMemberForm(forms.Form):
         if not self.lab.candidate_members_qs(self.for_user).filter(pk=user.pk).exists():
             raise ValidationError(f"{user} cannot be added to {self.lab}")
         return user
+
+
+class LabRequestForm(forms.ModelForm):
+    class Meta:
+        model = LabRequest
+        fields = ("organization_name", "lab_name", "website", "email")
+        labels = {"organization_name": "Organisation", "website": "Institution website",
+                  "email": "Institutional email"}
+        help_texts = {"organization_name": "eg the university or hospital",
+                      "website": "Your institution's home page - your email must be on the same domain",
+                      "email": "We email a link to this address to confirm it is yours"}
+        widgets = {"organization_name": TextInput(), "lab_name": TextInput()}
+
+    def clean(self):
+        cleaned_data = super().clean()
+        email = cleaned_data.get("email")
+        website = cleaned_data.get("website")
+        if email and website and not email_matches_website(email, website):
+            raise ValidationError("Your email address must be on the same domain as the institution's website")
+        return cleaned_data
+
+
+class LabRequestApproveForm(forms.Form):
+    """ Group names come from the names: a new organisation's from its name, the lab's from both """
+    organization = forms.ModelChoiceField(queryset=Organization.objects.filter(active=True), required=False,
+                                          label="Existing organisation",
+                                          help_text="Leave blank to create a new organisation with the name below")
+    organization_name = forms.CharField(label="New organisation name", required=False)
+    lab_name = forms.CharField()
+
+    def clean(self):
+        cleaned_data = super().clean()
+        organization = cleaned_data.get("organization")
+        organization_name = cleaned_data.get("organization_name")
+        lab_name = cleaned_data.get("lab_name")
+        if organization:
+            organization_group_name = organization.group_name
+        elif organization_name:
+            organization_group_name = group_name_slug(organization_name)
+            if not organization_group_name:
+                raise ValidationError({"organization_name": "Needs letters or numbers"})
+            if Organization.objects.filter(group_name=organization_group_name).exists():
+                raise ValidationError({"organization": f"An organisation '{organization_group_name}' already "
+                                                       f"exists - pick it"})
+        else:
+            raise ValidationError({"organization_name": "Pick an existing organisation or name a new one"})
+
+        if lab_name:
+            if not group_name_slug(lab_name):
+                raise ValidationError({"lab_name": "Needs letters or numbers"})
+            group_name = lab_group_name(organization_group_name, lab_name)
+            if Lab.objects.filter(group_name=group_name).exists() or Group.objects.filter(name=group_name).exists():
+                raise ValidationError({"lab_name": f"Group '{group_name}' already exists"})
+        return cleaned_data
 
 
 class UserSelectForm(forms.Form):
@@ -365,6 +435,16 @@ EXTRACTION_MATCH_FIELDS = ('extraction_reference', 'extraction_match_status',
                            'extraction_match_error', 'extraction_match_date')
 
 
+def limit_sample_patient_choices(form, user):
+    """ Sample patient/extraction choices are the ones the user can see (as the autocompletes offer),
+        plus whatever the sample already links to """
+    sample = form.instance
+    form.fields["patient"].queryset = Patient.objects.filter(
+        Q(pk__in=Patient.filter_for_user(user).values("pk")) | Q(pk=sample.patient_id))
+    form.fields["extraction"].queryset = Extraction.objects.filter(
+        Q(pk__in=Extraction.filter_for_user(user).values("pk")) | Q(pk=sample.extraction_id))
+
+
 class SampleForm(forms.ModelForm, ROFormMixin):
     genome_build = forms.CharField()  # From VCF.genome_build
     uploaded_by = forms.CharField()  # From VCF.user
@@ -391,6 +471,7 @@ class SampleForm(forms.ModelForm, ROFormMixin):
         self.fields['genome_build'].initial = self.instance.vcf.genome_build
         self.fields['uploaded_by'].initial = self.instance.vcf.user
         self.fields['grid_sample_label'].initial = self._get_sample_label(user, self.instance)
+        limit_sample_patient_choices(self, user)
 
     def _field_order(self) -> list[str]:
         """ Extraction matching goes last - it's system bookkeeping below the fields people edit """
@@ -467,6 +548,18 @@ class SampleMultiForm(GenomeBuildAutocompleteForwardMixin, BaseDeclareForm):
                                             required=False,
                                             widget=ModelSelect2Multiple(url='sample_autocomplete',
                                                                         attrs={'data-placeholder': 'Sample...'}))
+
+
+class VariantTypesField(forms.MultipleChoiceField):
+    """ The variant type checkboxes the All Variants and Effect node editors share: the All Variants grid's
+        types (snpdb.variant_filters), one per type the deployment offers, filled when the form is built so
+        a deployment without symbolic alts or gene-level variants offers fewer """
+
+    def __init__(self, *, include_reference: bool = False, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("label", "Variant type")
+        kwargs.setdefault("widget", forms.CheckboxSelectMultiple)
+        super().__init__(choices=lambda: get_variant_type_choices(include_reference=include_reference), **kwargs)
 
 
 class VariantsTypeMultipleChoiceForm(forms.Form):
@@ -553,6 +646,10 @@ class SettingsOverrideForm(BaseModelForm):
             "tool_tips": BlankNullBooleanSelect(),
             "node_debug_tab": BlankNullBooleanSelect(),
             "analysis_horizontal_mode": BlankNullBooleanSelect(),
+            "analysis_node_zoom": OptionalRangeWidget(attrs={"min": ANALYSIS_NODE_ZOOM_MIN,
+                                                             "max": ANALYSIS_NODE_ZOOM_MAX,
+                                                             "step": ANALYSIS_NODE_ZOOM_STEP},
+                                                      initial=100, value_suffix="%"),
             "import_messages": BlankNullBooleanSelect(),
             'default_sort_by_column': ModelSelect2(url='custom_column_autocomplete',
                                                   forward=['columns'],
@@ -571,6 +668,7 @@ class SettingsOverrideForm(BaseModelForm):
             "tag_config": "Tag Config",
             "node_debug_tab": "Node Debug Tab",
             "analysis_horizontal_mode": "Analysis Horizontal Mode",
+            "analysis_node_zoom": "Analysis Node Zoom",
             "import_messages": "Import Messages",
             "default_sort_by_column": "Default Sort by Column",
             "igv_port": "IGV Port",
@@ -631,6 +729,7 @@ class SettingsOverrideForm(BaseModelForm):
             "tool_tips": settings_config.analysis_enabled,
             "node_debug_tab": settings_config.analysis_enabled,
             "analysis_horizontal_mode": settings_config.analysis_horizontal_mode,
+            "analysis_node_zoom": settings_config.analysis_enabled,
             "tag_config": settings_config.analysis_enabled,
             "import_messages": settings_config.upload_enabled,
             "igv_port": settings_config.igv_links_enabled,
@@ -706,6 +805,7 @@ class CohortPhenotypeForm(forms.ModelForm):
     class Meta:
         model = models.Cohort
         fields = ['phenotype']
+        widgets = {'phenotype': Textarea(attrs={'class': 'form-control'})}
 
     def __init__(self, *args, **kwargs):
         self.user = kwargs.pop("user")
@@ -723,7 +823,7 @@ class CohortForm(CohortPhenotypeForm):
     class Meta(CohortPhenotypeForm.Meta):
         model = models.Cohort
         fields = ['name', 'phenotype']
-        widgets = {'name': TextInput()}
+        widgets = {**CohortPhenotypeForm.Meta.widgets, 'name': TextInput()}
 
 
 class CustomColumnsCollectionForm(forms.ModelForm):
@@ -756,6 +856,11 @@ class CustomColumnsCollectionForm(forms.ModelForm):
 class ManualVariantEntryForm(forms.Form):
     variants_text = forms.CharField(widget=forms.Textarea(attrs={'placeholder': 'Variants...'}), required=True)
     genome_build = forms.ChoiceField(widget=forms.RadioSelect)
+    create_as_sample = forms.BooleanField(required=False, label="Create as sample",
+                                          widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+                                          help_text="Import the variants as a VCF with one sample, to analyse them")
+    sample_name = forms.CharField(required=False, max_length=200,
+                                  widget=forms.TextInput(attrs={'placeholder': 'Sample name...'}))
 
     def __init__(self, *args, **kwargs):
         user = kwargs.pop("user")
@@ -780,6 +885,8 @@ class ManualVariantEntryForm(forms.Form):
                         msg += " (remember to only enter one variant per line)"
                     raise forms.ValidationError(msg)
 
+        if cleaned_data.get("create_as_sample") and not cleaned_data.get("sample_name"):
+            self.add_error("sample_name", "A sample needs a name")
         return cleaned_data
 
 
@@ -897,3 +1004,29 @@ class UserLabChoiceForm(forms.Form):
             lab_field = self.fields['lab']
             lab_field.initial = default_lab
             # lab_field.choices = [(default_lab.pk, default_lab)]
+
+
+class ApiTokenCreateForm(forms.Form):
+    """ Expiry choices stop at settings.API_TOKEN_MAX_LIFETIME_DAYS, with "Never" only when that is None """
+    EXPIRY_DAYS = (7, 30, 90, 180, 365)
+    NEVER = 0
+
+    name = forms.CharField(max_length=100, help_text="What the token is for, eg the script or machine that uses it")
+    expiry_days = forms.TypedChoiceField(label="Expires", coerce=int)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        max_days = settings.API_TOKEN_MAX_LIFETIME_DAYS
+        choices = [(days, f"in {days} days") for days in self.EXPIRY_DAYS if max_days is None or days < max_days]
+        if max_days is None:
+            choices.append((self.NEVER, "Never"))
+        else:
+            choices.append((max_days, f"in {max_days} days"))
+        self.fields["expiry_days"].choices = choices
+        self.fields["expiry_days"].initial = choices[0][0]
+
+    @property
+    def expiry(self) -> Optional[timedelta]:
+        if days := self.cleaned_data["expiry_days"]:
+            return timedelta(days=days)
+        return None

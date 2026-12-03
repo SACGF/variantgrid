@@ -26,7 +26,6 @@ from typing import (
 )
 
 import django.dispatch
-from datetimeutc.fields import DateTimeUTCField
 from dateutil.tz import gettz
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -99,10 +98,12 @@ from flags.models.models import (
     FlagTypeContext,
 )
 from genes.hgvs import HGVSComponents, HGVSDisplay, HGVSMatcher
+from genes.hgvs.hgvs_converter import HGVSNoRepresentationException
 from genes.models import Gene, GeneSymbol, NoTranscript
 from genes.models.models_gene import AmbiguousGeneSymbolAlias
 from library.cache import clear_cached_property
 from library.django_utils.guardian_permissions_mixin import GuardianPermissionsMixin
+from library.django_utils.model_fields import UTCTimestampField
 from library.guardian_utils import clear_permissions
 from library.log_utils import report_exc_info
 from library.preview_request import PreviewData, PreviewKeyValue, PreviewModelMixin
@@ -275,12 +276,6 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
 
     sample = models.ForeignKey(Sample, null=True, blank=True, on_delete=SET_NULL)
     """ The sample (if any) this classification is linked to """
-
-    # classification_import = models.ForeignKey(ClassificationImport, null=True, on_delete=CASCADE)
-    """
-    provide a value here to later match this record to a variant
-    classification_import has been removed and moved to allele_info
-    """
 
     user = models.ForeignKey(User, on_delete=PROTECT)
     """ The owner of the classification, is somewhat redundant to the evidence_key classified_by, not heavily used """
@@ -463,6 +458,13 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
     def can_create_via_web_form(user: User):
         can_create = settings.CLASSIFICATION_WEB_FORM_CREATE
         return can_create and (user.is_superuser or settings.CLASSIFICATION_WEB_FORM_CREATE_BY_NON_ADMIN)
+
+    def can_reassign_sample(self, user: User) -> bool:
+        """ Moving a record to another sample re-writes its sample-derived evidence, so it is for the head of
+            the (internal) owning lab. Needs a variant, which the genotype fields come from """
+        if not self.variant_id:
+            return False
+        return user.is_superuser or (not self.lab.external and self.lab.is_head(user))
 
     @property
     def variant_coordinate(self):
@@ -934,6 +936,11 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
 
         source = source or SubmissionSource.API
 
+        if save and self.pk:
+            # concurrent patches of one record (web autosave + API) apply one after another, each on top of the
+            # evidence the last one committed rather than the evidence this instance was loaded with
+            self.evidence = self.lock_row()
+
         patch_response = ClassificationPatchResponse()
 
         key_dict: EvidenceKeyMap = self.evidence_keys
@@ -1255,6 +1262,10 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
                 pending_modification.save()
                 assign_perm(ClassificationModification.get_read_perm(), self.lab.group, pending_modification)
 
+    def lock_row(self) -> dict:
+        """ Locks this record's row until the end of the transaction, returning its evidence as last committed """
+        return Classification.objects.select_for_update().values_list("evidence", flat=True).get(pk=self.pk)
+
     def publish_latest(self, user: User, share_level=None) -> bool:
         if not share_level:
             share_level = self.share_level_enum
@@ -1286,8 +1297,9 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
             records = lpv.classificationmodificationsyncrecord_set.filter(success=True)
         return records
 
-    def current_state_validation(self, user: User) -> ValidationMerger:
-        if self.id:
+    def current_state_validation(self, user: User, refresh: bool = True) -> ValidationMerger:
+        """ refresh=False when the record was just loaded (an export) - reloading drops its prefetched relations """
+        if refresh and self.id:
             self.refresh_from_db()
         validations_received = classification_current_state_signal.send(sender=Classification, record=self, user=user)
         multi_errors = ValidationMerger.union_send_responses(validations_received)
@@ -1442,9 +1454,9 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
 
     def get_other_classifications_summary_for_variant(self, user: User) -> str:
         other_classifications_summary = None
-        if self.variant and self.variant.allele:
+        if allele := self.allele_object:
             latest_others_for_variant = ClassificationModification.latest_for_user(user=user,
-                                                                                   allele=self.variant.allele,
+                                                                                   allele=allele,
                                                                                    published=True)
             latest_others_for_variant = latest_others_for_variant.exclude(classification__id=self.id)
             other_classifications_summary = Classification.clinical_significance_counts_summary(latest_others_for_variant)
@@ -1528,6 +1540,9 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
                 # Transcript missing/invalid in our DB — data issue, not a bug. See #1478.
                 logging.warning("Could not generate c.HGVS for variant %s (%s, transcript %s): %s",
                                 variant, genome_build.name, transcript_id, nt)
+            except HGVSNoRepresentationException:
+                # gene-level variants have no HGVS - display falls back to the submitted HGVS (#2553)
+                pass
             except Exception:
                 # can't map between builds
                 report_exc_info(extra_data={
@@ -1588,8 +1603,8 @@ class ClassificationModification(GuardianPermissionsMixin, EvidenceMixin, CodeVe
 
     classification = models.ForeignKey(Classification, on_delete=CASCADE)
     user = models.ForeignKey(User, on_delete=PROTECT)  # One who did last change, may not be classification.user
-    created = DateTimeUTCField(db_index=True, auto_now_add=True)
-    modified = DateTimeUTCField(auto_now=True)
+    created = UTCTimestampField(db_index=True, auto_now_add=True)
+    modified = UTCTimestampField(auto_now=True)
     source = models.TextField(null=False)
 
     @property
@@ -1670,6 +1685,14 @@ class ClassificationModification(GuardianPermissionsMixin, EvidenceMixin, CodeVe
     is_last_edited = models.BooleanField(db_index=True, null=False, blank=True, default=False)
     # Code that wrote this modification - to find what a bug affected (#1977). Null for those written before then
     code_version = models.ForeignKey(CodeVersion, null=True, blank=True, on_delete=PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["classification"], condition=Q(is_last_edited=True),
+                                    name="classificationmodification_one_last_edited"),
+            models.UniqueConstraint(fields=["classification"], condition=Q(is_last_published=True),
+                                    name="classificationmodification_one_last_published"),
+        ]
 
     def __str__(self) -> str:
         return self.id_str
@@ -1758,7 +1781,7 @@ class ClassificationModification(GuardianPermissionsMixin, EvidenceMixin, CodeVe
             else:
                 qs = qs.filter(classification__variant__in=variant)
         if allele:
-            qs = qs.filter(classification__variant__in=allele.variants)
+            qs = qs.filter(classification__allele_info__allele=allele)
         if clinical_context:
             qs = qs.filter(classification__clinical_context=clinical_context)
         if exclude_withdrawn:
@@ -1826,6 +1849,7 @@ class ClassificationModification(GuardianPermissionsMixin, EvidenceMixin, CodeVe
             # nothing to do, do not re-publish
             return False
 
+        vc.lock_row()  # so a concurrent publish can't also find previously_published still marked last published
         lab = self.classification.lab
         vc.share_level_enum = share_level
 

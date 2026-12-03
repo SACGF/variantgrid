@@ -1,22 +1,38 @@
+"""
+The editor form for each analysis node type, one ModelForm per node (`<Type>NodeForm`), set as `form_class` on the
+node's view in `analysis/views/nodes/node_views.py`. `BaseNodeForm` restricts every model choice to what the
+analysis owner can see (and, for another user with write access, what they can see too) - the autocompletes only
+narrow what's offered, so this is the permission check - and copies the node's own field errors onto the form. The
+`*Mixin` forms carry JSON in hidden fields that the node editor's JS fills in before submit (allele frequency, VCF
+locus filters, sample filters) or a single picker standing in for several FKs (`AncestorSampleSourceMixin`,
+`SampleNodeForm.source`).
+"""
 import json
 import re
+from functools import cached_property
+from typing import Any
 
 from dal import forward
 from django import forms
 from django.core.exceptions import PermissionDenied
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.forms.models import fields_for_model
-from django.forms.widgets import HiddenInput, RadioSelect, TextInput
+from django.forms.widgets import CheckboxInput, HiddenInput, RadioSelect, TextInput
 from django.http import Http404
 from django.utils.text import slugify
 
 from analysis import models
-from analysis.enums import AnalysisTemplateType, NodeMatchInput, StructuralFilter
+from analysis.enums import AnalysisTemplateType, NodeMatchInput
 from analysis.models import Analysis, AnalysisNode, MOINode
 from analysis.models.nodes.filters.classifications_node import ClassificationsNode
 from analysis.models.nodes.filters.clinvar_node import ClinVarNode
 from analysis.models.nodes.filters.conservation_node import ConservationNode
 from analysis.models.nodes.filters.damage_node import DamageNode
+from analysis.models.nodes.filters.damage_node_filters import (
+    GROUP_NAMES,
+    SENTENCE,
+    get_effect_filters,
+)
 from analysis.models.nodes.filters.gene_list_node import GeneListNode
 from analysis.models.nodes.filters.intersection_node import IntersectionNode
 from analysis.models.nodes.filters.merge_node import MergeNode
@@ -39,23 +55,41 @@ from analysis.models.nodes.sources.pedigree_node import PedigreeNode
 from analysis.models.nodes.sources.quad_node import QuadNode
 from analysis.models.nodes.sources.sample_node import SampleNode
 from analysis.models.nodes.sources.trio_node import TrioNode
+from analysis.node_presets import NodePreset, get_node_presets, has_presets
 from analysis.variant_text import resolve_variant_text
 from annotation.models import VariantAnnotation
-from annotation.pathogenicity_predictions import TOOLS
+from annotation.pathogenicity_predictions import (
+    ALPHAGENOME_SPLICING_MAX,
+    ALPHAGENOME_SPLICING_MIN,
+    ALPHAGENOME_SPLICING_STEP,
+    ANNOTSV_ACMG_SCORE_CUTOFF,
+    ANNOTSV_ACMG_SCORE_MAX,
+    ANNOTSV_ACMG_SCORE_MIN,
+    ANNOTSV_ACMG_SCORE_STEP,
+    GENE_LOEUF_CUTOFF,
+    GENE_LOEUF_MAX,
+    GENE_LOEUF_MIN,
+    GENE_LOEUF_STEP,
+    GENE_MIS_Z_CUTOFF,
+    GENE_MIS_Z_MAX,
+    GENE_MIS_Z_MIN,
+    GENE_MIS_Z_STEP,
+    SPLICEAI_DELTA_CUTOFF,
+    TOOLS,
+)
 from genes.custom_text_gene_list import create_custom_text_gene_list
 from genes.models import CustomTextGeneList, GeneList, GeneListCategory, PanelAppPanel
 from library.django_utils.autocomplete_utils import ListSelect2, ModelSelect2, ModelSelect2Multiple
 from library.forms import NumberInput, StarsWidget
-from library.genomics.vcf_enums import VARIANT_CLASS_GROUPS
 from library.utils import sha256sum_str
 from ontology.models import OntologyTerm
 from patients.enums import GnomADPopulation, SampleSourceLevel
 from patients.models import Patient
 from patients.sample_grouping import SOURCE_LEVELS, get_patient_for_source
 from snpdb.enums import AlleleOriginFilterDefault
-from snpdb.forms import GenomeBuildAutocompleteForwardMixin
+from snpdb.forms import GenomeBuildAutocompleteForwardMixin, VariantTypesField
 from snpdb.models import Cohort, Lab, Sample, Tag, VCFFilter
-from snpdb.models.models_genome import Contig
+from snpdb.models.models_genome import Contig, Cytoband
 from uicore.widgets.date_widget import NativeDateInput
 
 # Can use this for ModelForm.exclude to only use node specific fields
@@ -194,22 +228,90 @@ class AncestorSampleSourceMixin(forms.Form):
 
 
 class BaseNodeForm(forms.ModelForm):
+    editor = None  # the user saving the node, when NodeView has set it
+    PRESET_FIELD = "preset"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._restrict_choices_to_analysis_user()
+        if self.has_presets:
+            # The key of the preset picked from the dropdown, set by node_presets.js
+            self.fields[self.PRESET_FIELD] = forms.CharField(required=False, widget=HiddenInput())
         if ignorable_fields := self.instance.get_ignorable_error_fields():
             label = f"Ignore {', '.join(ignorable_fields)} errors"
             self.fields["ignore_field_errors"] = forms.BooleanField(required=False, label=label,
                                                                     initial=self.instance.ignore_field_errors)
+
+    def _restrict_choices_to_analysis_user(self):
+        """ Everything in an analysis is read as its owner, so a picked cohort, gene list etc has to be
+            one the owner can see - the autocompletes only narrow what's offered, not what's posted """
+        self._restrict_choices_to(self.instance.analysis.user)
+
+    def restrict_choices_to_editor(self, user):
+        """ Someone else with write access can only pick what they can view as well, or sharing an analysis
+            would share everything its owner can see. What the node already has stays valid, so they can still
+            save the node's other fields """
+        self.editor = user
+        if user != self.instance.analysis.user:
+            self._restrict_choices_to(user, keep_current=True)
+
+    def _restrict_choices_to(self, user, keep_current=False):
+        for name, field in self.fields.items():
+            if isinstance(field, forms.ModelChoiceField):
+                model = field.queryset.model
+                if filter_for_user := getattr(model, "filter_for_user", None):
+                    allowed = Q(pk__in=filter_for_user(user).values("pk"))
+                    if keep_current and (current := self._current_pks(name)):
+                        allowed |= Q(pk__in=current)
+                    field.queryset = field.queryset.filter(allowed)
+
+    def _current_pks(self, field_name) -> list:
+        value = self.initial.get(field_name)
+        values = value if isinstance(value, (list, tuple, QuerySet)) else [value]
+        return [getattr(v, "pk", v) for v in values if v is not None]
 
     def _post_clean(self):
         """ The instance now carries the submitted values, so the node's own field checks can run """
         super()._post_clean()
         if "ignore_field_errors" in self.cleaned_data:
             self.instance.ignore_field_errors = self.cleaned_data["ignore_field_errors"]
+        if preset_key := self.cleaned_data.get(self.PRESET_FIELD):
+            presets_by_key = {preset.key: preset for preset in get_node_presets(self.instance)}
+            if preset := presets_by_key.get(preset_key):
+                # The criterion is what the node is for, so it names the node rather than the generated cutoffs
+                self.instance.name = preset.name
+                self.instance.auto_node_name = False
         for field, errors in self.instance.get_field_errors().items():
             if field in self.fields:
                 for error in errors:
                     self.add_error(field, error)
+
+    # ACMG criterion presets (#2605, analysis/node_presets.py). Applying one resets every form field to the node's
+    # default then sets the preset's own, so a leftover filter can't quietly AND itself in. A field that isn't a
+    # model field names its reset value here; one the preset should leave alone goes in PRESET_KEEP_FIELDS.
+    PRESET_KEEP_FIELDS: frozenset[str] = frozenset()
+    PRESET_FIELD_DEFAULTS: dict[str, Any] = {}
+
+    @property
+    def has_presets(self) -> bool:
+        return has_presets(type(self.instance))
+
+    def get_preset_data(self) -> list[dict]:
+        """ The presets as the editor's dropdown and node_presets.js take them, each with the complete form state """
+        return [{"key": preset.key, "label": preset.label, "description": preset.description,
+                 "values": self._preset_form_values(preset)} for preset in get_node_presets(self.instance)]
+
+    def _preset_form_values(self, preset: NodePreset) -> dict[str, Any]:
+        values = {}
+        for name in self.fields:
+            if name in self.PRESET_KEEP_FIELDS or name == self.PRESET_FIELD:
+                continue
+            if name in self.PRESET_FIELD_DEFAULTS:
+                values[name] = self.PRESET_FIELD_DEFAULTS[name]
+            else:
+                values[name] = self._meta.model._meta.get_field(name).get_default()
+        values.update(preset.values)
+        return values
 
     @property
     def media(self):
@@ -288,17 +390,21 @@ class AnalysisOutputNodeChoiceForm(forms.Form):
         self.fields["node"].queryset = node_qs
 
 
-class AllVariantsNodeForm(BaseNodeForm):
+class AllVariantsNodeForm(GenomeBuildAutocompleteForwardMixin, BaseNodeForm):
+    genome_build_fields = ["contigs", "cytobands"]
     contigs = forms.ModelMultipleChoiceField(required=False,
                                              queryset=Contig.objects.all(),
                                              widget=ModelSelect2Multiple(url='contig_autocomplete',
                                                                          attrs={'data-placeholder': 'Chromosome...'}))
+    cytobands = forms.ModelMultipleChoiceField(required=False,
+                                               queryset=Cytoband.objects.all(),
+                                               widget=ModelSelect2Multiple(url='cytoband_autocomplete',
+                                                                           attrs={'data-placeholder': 'Band or arm, eg 11p13, 17p'}))
+    variant_types = VariantTypesField(include_reference=True, label="Variant types")
 
     class Meta:
         model = AllVariantsNode
-        fields = ('max_variant', "gene_symbol",
-                  "reference", "snps", "indels", "complex_subsitution", "structural_variants",
-                  "fusions", "copy_number", "splicing",
+        fields = ('max_variant', "gene_symbol", "variant_types",
                   "min_het_or_hom_count", "max_het_or_hom_count",
                   "min_unk_count", "max_unk_count", "min_ref_count", "max_ref_count",
                   "min_hom_count", "max_hom_count", "min_het_count", "max_het_count")
@@ -316,12 +422,6 @@ class AllVariantsNodeForm(BaseNodeForm):
                    'min_hom_count': WIDGET_INTEGER_MIN_0,
                    'max_hom_count': WIDGET_INTEGER_MIN_1}
 
-    def __init__(self, *args, **kwargs):
-        genome_build = kwargs.pop("genome_build", None)
-        super().__init__(*args, **kwargs)
-        if genome_build:
-            self.fields["contigs"].widget.forward = [forward.Const(genome_build.pk, "genome_build_id")]
-
     def save(self, commit=True):
         node = super().save(commit=False)
 
@@ -329,6 +429,11 @@ class AllVariantsNodeForm(BaseNodeForm):
         contigs_set.all().delete()
         for contig in self.cleaned_data["contigs"]:
             contigs_set.create(contig=contig)
+
+        cytobands_set = self.instance.allvariantsnodecytoband_set
+        cytobands_set.all().delete()
+        for cytoband in self.cleaned_data["cytobands"]:
+            cytobands_set.create(cytoband=cytoband)
 
         if commit:
             node.save()
@@ -432,6 +537,10 @@ class ClinVarNodeForm(SignificanceFilterFormMixin, BaseNodeForm):
             'stars_min': StarsWidget(),
             'conflicting_significance': TextInput(attrs={'placeholder': 'eg Pathogenic'}),
         }
+
+    # Whether the node reads its parent or all of ClinVar is the node's shape, not evidence
+    PRESET_KEEP_FIELDS = frozenset({"node_input"})
+    PRESET_FIELD_DEFAULTS = {"variation_ids": ""}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -538,6 +647,10 @@ class ConservationNodeForm(BaseNodeForm):
             field.widget = HiddenInput(attrs={"min": data['min'], "max": data['max'], "step": step})
 
     @property
+    def individual_conservation_score_names(self) -> list[str]:
+        return list(self.individual_conservation_score_fields)
+
+    @property
     def individual_conservation_score_fields(self) -> dict:
         conservation_score_fields = {}
         for field_name in self.instance.get_individual_field_names():
@@ -547,24 +660,29 @@ class ConservationNodeForm(BaseNodeForm):
 
 
 class DamageNodeForm(BaseNodeForm):
-    # Choices follow VARIANT_CLASS_GROUPS order so the sub-widgets slice up into groups
-    variant_class = forms.MultipleChoiceField(
-        required=False, label="Variant type", widget=forms.CheckboxSelectMultiple,
-        choices=[(vc.value, vc.label) for group in VARIANT_CLASS_GROUPS.values() for vc in group])
-    # Beside the classes rather than in them - a symbolic alt is a different question from VEP's class
-    structural = forms.ChoiceField(required=False, label="Structural", choices=StructuralFilter.choices,
-                                   widget=forms.RadioSelect)
+    variant_types = VariantTypesField()
 
     class Meta:
         model = DamageNode
         exclude = ANALYSIS_NODE_FIELDS
         widgets = {
             "accordion_panel": HiddenInput(),
-            "splice_min": HiddenInput(attrs={"min": 0, "max": 1, "step": 0.1}),
+            "splice_min": HiddenInput(attrs={"min": 0, "max": 1, "step": 0.1, "data-default": SPLICEAI_DELTA_CUTOFF}),
+            "alphagenome_splicing_min": HiddenInput(attrs={"min": ALPHAGENOME_SPLICING_MIN,
+                                                           "max": ALPHAGENOME_SPLICING_MAX,
+                                                           "step": ALPHAGENOME_SPLICING_STEP}),
             "cosmic_count_min": HiddenInput(attrs={"min": 0, "max": 50, "step": 1}),
-            "damage_predictions_min": HiddenInput(attrs={"min": 0}),
+            # data-default: the published cutoff (Pathogenicity Thresholds page), where the slider starts
+            "gene_loeuf_max": HiddenInput(attrs={"min": GENE_LOEUF_MIN, "max": GENE_LOEUF_MAX,
+                                                 "step": GENE_LOEUF_STEP, "data-default": GENE_LOEUF_CUTOFF}),
+            "gene_mis_z_min": HiddenInput(attrs={"min": GENE_MIS_Z_MIN, "max": GENE_MIS_Z_MAX,
+                                                 "step": GENE_MIS_Z_STEP, "data-default": GENE_MIS_Z_CUTOFF}),
+            "annotsv_acmg_score_min": HiddenInput(attrs={"min": ANNOTSV_ACMG_SCORE_MIN, "max": ANNOTSV_ACMG_SCORE_MAX,
+                                                         "step": ANNOTSV_ACMG_SCORE_STEP,
+                                                         "data-default": ANNOTSV_ACMG_SCORE_CUTOFF}),
+            "damage_predictions_min": HiddenInput(attrs={"min": 0, "step": 1}),
             # Columns v1
-            "cadd_score_min": HiddenInput(attrs={"min": 0, "max": 70}),
+            "cadd_score_min": HiddenInput(attrs={"min": 0, "max": 70, "step": 1}),
             "revel_score_min": HiddenInput(attrs={"min": 0, "max": 1, "step": 0.05}),
             # Columns v2
             'bayesdel_noaf_rankscore_min': HiddenInput(attrs={"min": 0, "max": 1, "step": 0.05}),
@@ -577,11 +695,13 @@ class DamageNodeForm(BaseNodeForm):
             'alphamissense_rankscore_min': HiddenInput(attrs={"min": 0, "max": 1, "step": 0.05}),
         }
 
+    GROUPS = tuple(GROUP_NAMES.items())
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["damage_predictions_min"].widget.attrs["max"] = self.instance.num_prediction_fields
         # Columns v4 raw-score sliders driven by the per-tool table. data-* threshold attrs drive the
-        # calibrated ClinGen colour bands and value colouring in damagenode_editor.html (omitted when None).
+        # calibrated ClinGen colour bands and value colouring in damagenode_editor.js (omitted when None).
         for tool in TOOLS:
             if tool.raw_field:
                 attrs = {"min": tool.raw_min, "max": tool.raw_max, "step": tool.raw_step}
@@ -589,42 +709,66 @@ class DamageNodeForm(BaseNodeForm):
                     attrs["data-pathogenic-min"] = tool.raw_pathogenic_threshold
                 if tool.raw_max_benign_threshold is not None:
                     attrs["data-benign-max"] = tool.raw_max_benign_threshold
-                field = self.fields[tool.node_threshold_field]
-                field.widget = HiddenInput(attrs=attrs)
-                if tool.node_label:
-                    # Only where the auto label would mislead - a signed or inverted score
-                    field.label = f"{tool.node_label} {tool.raw_direction.comparison}"
+                self.fields[tool.node_threshold_field].widget = HiddenInput(attrs=attrs)
+        for effect_filter in self.effect_filters:
+            if effect_filter.default is not None:
+                self.fields[effect_filter.key].widget.attrs["data-default"] = effect_filter.default
 
-    def get_raw_score_rows(self) -> list[dict]:
-        """ Per-tool bound fields for the raw-score slider rows and their setup calls in the editor,
-            so a tool added to TOOLS gets a slider without touching the template (#1808) """
-        return [{
-            "tool": tool,
-            "field": tool.raw_field,
-            "threshold_field": tool.node_threshold_field,
-            "min_field": self[tool.node_threshold_field],
-            "required_field": self[f"{tool.raw_field}_required"],
-            "allow_null_field": self[f"{tool.raw_field}_allow_null"],
-        } for tool in self.instance.get_raw_score_tools()]
+    @cached_property
+    def effect_filters(self):
+        return get_effect_filters(self.instance)
 
-    def get_pred_rows(self) -> list[dict]:
-        """ Per-tool bound fields for the categorical prediction dropdown rows """
-        return [{
-            "tool": tool,
-            "pred_field": self[tool.pred_field],
-            "required_field": self[f"{tool.pred_field}_required"],
-            "allow_null_field": self[f"{tool.pred_field}_allow_null"],
-        } for tool in self.instance.get_pred_tools()]
+    @cached_property
+    def filter_rows(self) -> list[dict]:
+        """ The editor's rows, each filter with its bound fields - damagenode_editor.js places them in their group """
+        node = self.instance
+        rows = []
+        for effect_filter in self.effect_filters:
+            values = []
+            for i, field_name in enumerate(effect_filter.value_fields):
+                if field_name == "alphagenome_splicing_min" and not node.has_alphagenome_splicing():
+                    continue
+                widget = self.fields[field_name].widget
+                values.append({
+                    "field": self[field_name],
+                    "slider": isinstance(widget, HiddenInput),
+                    "flag": isinstance(widget, CheckboxInput),
+                    "choices": field_name == "variant_types",
+                    "control": effect_filter.value_controls[i] if effect_filter.value_controls else None,
+                })
+            # A row drawing more than one value gives each its own on/off - with one, the row being there is the switch
+            multi = len(values) > 1
+            rows.append({
+                "filter": effect_filter,
+                "label": effect_filter.multi_label if multi else effect_filter.label,
+                "multi": multi,
+                "values": values,
+                "required_field": self[effect_filter.required_field] if effect_filter.required_field else None,
+                "allow_null_field": self[effect_filter.allow_null_field] if effect_filter.allow_null_field else None,
+                "legacy_null_field": self[effect_filter.legacy_null_field] if effect_filter.legacy_null_field else None,
+            })
+        return rows
 
-    def clean_structural(self):
-        """ The radio always posts a value, but an empty one would read as a filter rather than none """
-        return self.cleaned_data.get("structural") or StructuralFilter.ANY
+    def get_editor_options(self) -> dict:
+        """ What initDamageNodeEditor (damagenode_editor.js) needs to place, add and describe the rows """
+        def model_default(field_name):
+            return DamageNode._meta.get_field(field_name).get_default() if field_name else None
 
-    def get_variant_class_groups(self) -> list[tuple[str, list]]:
-        """ (group name, sub-widgets) for the grouped checkboxes in the editor """
-        subwidgets_by_value = {sw.data["value"]: sw for sw in self["variant_class"]}
-        return [(group_name, [subwidgets_by_value[vc.value] for vc in variant_classes])
-                for group_name, variant_classes in VARIANT_CLASS_GROUPS.items()]
+        filters = [{
+            "key": f.key,
+            "label": f.label,
+            "category": f.category,
+            "valueFields": f.value_fields,
+            "words": f.words,
+            "requiredField": f.required_field,
+            "allowNullField": f.allow_null_field,
+            "nullWords": f.null_words,
+            "legacyNullField": f.legacy_null_field,
+            "legacyNullWords": f.legacy_null_words,
+            "defaultRequired": model_default(f.required_field),
+            "defaultAllowNull": model_default(f.allow_null_field),
+        } for f in self.effect_filters]
+        return {"filters": filters, "sentence": SENTENCE}
 
 
 class FilterNodeForm(BaseNodeForm):
@@ -720,7 +864,7 @@ class GeneListNodeForm(AncestorSampleSourceMixin, BaseNodeForm):
 
 
 class IntersectionNodeForm(GenomeBuildAutocompleteForwardMixin, BaseNodeForm):
-    genome_build_fields = ["genomic_intervals_collection", "contigs"]
+    genome_build_fields = ["genomic_intervals_collection", "contigs", "cytobands"]
     VARIANT_TEXT_PLACEHOLDER = "\n".join([
         "One entry per line, eg:",
         "rs6025",
@@ -728,11 +872,16 @@ class IntersectionNodeForm(GenomeBuildAutocompleteForwardMixin, BaseNodeForm):
         "1:169519049 T>C",
         "CA285410130",
         "chr1:169519049-169520049",
+        "11p13-p12",
     ])
     contigs = forms.ModelMultipleChoiceField(required=False,
                                              queryset=Contig.objects.all(),
                                              widget=ModelSelect2Multiple(url='contig_autocomplete',
                                                                          attrs={'data-placeholder': 'Chromosome...'}))
+    cytobands = forms.ModelMultipleChoiceField(required=False,
+                                               queryset=Cytoband.objects.all(),
+                                               widget=ModelSelect2Multiple(url='cytoband_autocomplete',
+                                                                           attrs={'data-placeholder': 'Band or arm, eg 11p13, 17p'}))
 
     class Meta:
         model = IntersectionNode
@@ -772,6 +921,11 @@ class IntersectionNodeForm(GenomeBuildAutocompleteForwardMixin, BaseNodeForm):
         contigs_set.all().delete()
         for contig in self.cleaned_data["contigs"]:
             contigs_set.create(contig=contig)
+
+        cytobands_set = self.instance.intersectionnodecytoband_set
+        cytobands_set.all().delete()
+        for cytoband in self.cleaned_data["cytobands"]:
+            cytobands_set.create(cytoband=cytoband)
 
         if commit:
             node.save()
@@ -1001,10 +1155,14 @@ class PopulationNodeForm(BaseNodeForm):
         model = PopulationNode
         fields = ('percent', 'group_operation', 'gnomad_af', 'gnomad_popmax_af',
                   'gnomad_fafmax_faf95_max', 'gnomad_fafmax_faf99_max', 'af_1kg', 'af_uk10k', 'topmed_af',
-                  'gnomad_hom_alt_max', 'show_gnomad_filtered', 'zygosity', 'use_internal_counts', 'max_samples',
+                  'gnomad_ac_max', 'gnomad_hom_alt_max', 'gnomad_hemi_count_max', 'show_gnomad_filtered', 'zygosity', 'use_internal_counts', 'max_samples',
                   'internal_percent', 'keep_internally_classified_pathogenic')
-        widgets = {'gnomad_hom_alt_max': WIDGET_INTEGER_MIN_0,
+        widgets = {'gnomad_ac_max': WIDGET_INTEGER_MIN_0,
+                   'gnomad_hom_alt_max': WIDGET_INTEGER_MIN_0,
+                   'gnomad_hemi_count_max': WIDGET_INTEGER_MIN_0,
                    'max_samples': WIDGET_INTEGER_MIN_1}
+
+    PRESET_FIELD_DEFAULTS = {"gnomad_population": []}
 
     def save(self, commit=True):
         node = super().save(commit=False)
@@ -1114,7 +1272,8 @@ class SampleNodeForm(GenomeBuildAutocompleteForwardMixin, SampleFiltersMixin, VC
 
         remove_fields = []
         if has_genotype is False:
-            remove_fields.extend(SampleNodeForm.GENOTYPE_FIELDS)
+            # Ref still applies - reference genotypes are the one zygosity a VCF without GT stores
+            remove_fields.extend(f for f in SampleNodeForm.GENOTYPE_FIELDS if f != "zygosity_ref")
         if has_depth is False:
             remove_fields.extend(SampleNodeForm.DEPTH_FIELDS)
         if has_copy_ratio is False:
@@ -1153,8 +1312,15 @@ class SampleNodeForm(GenomeBuildAutocompleteForwardMixin, SampleFiltersMixin, VC
         if source_level is None or level not in SampleNode.implemented_source_levels():
             raise forms.ValidationError(f"Unknown source level: '{level}'")
         model = source_level.model
+        current_source = self.instance.get_source_object()
+        is_current = current_source is not None and value == f"{self.instance.source_level}:{current_source.pk}"
+        users = [self.instance.analysis.user]
+        if self.editor and not is_current:
+            users.append(self.editor)
         try:
-            return level, model.get_for_user(self.instance.analysis.user, pk)
+            for user in users:
+                source = model.get_for_user(user, pk)
+            return level, source
         except (Http404, PermissionDenied, ValueError) as e:
             raise forms.ValidationError(f"Could not use {model._meta.verbose_name} '{pk}'") from e
 

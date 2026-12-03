@@ -6,7 +6,7 @@ from django.contrib.auth.models import Group, User
 from django.http import Http404
 
 from email_manager.models import EmailLog
-from library.log_utils import NotificationBuilder, send_notification
+from eventlog.notifications import NotificationBuilder, send_notification
 from library.utils import empty_to_none
 from snpdb.models import GenomeBuild, Lab, Tag, TagConfigCollection, UserSettings
 
@@ -18,7 +18,7 @@ def get_genome_build_or_404(build_name) -> GenomeBuild:
     try:
         return GenomeBuild.get_name_or_alias(build_name)
     except GenomeBuild.DoesNotExist:
-        raise Http404(f"Unknown genome build: '{build_name}'")
+        raise Http404(f"Unknown genome build: '{build_name}'")  # noqa: B904
 
 
 class LabNotificationBuilder(NotificationBuilder):

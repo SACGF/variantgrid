@@ -4,10 +4,13 @@
     http://celery.readthedocs.org/en/latest/django/first-steps-with-django.html
 """
 
+import faulthandler
 import logging
 import os
+import re
 import resource
 import sys
+from datetime import datetime
 from time import sleep
 
 import celery
@@ -31,8 +34,6 @@ app.autodiscover_tasks(lambda: settings.INSTALLED_APPS)
 
 app.conf.timezone = settings.TIME_ZONE
 
-# Note: I'm having timezone issues, crontab doesn't work but schedule seconds does
-
 app.conf.beat_schedule = {}
 
 # Runs Sync as declared in the Sync table
@@ -42,13 +43,6 @@ if SYNC_DETAILS and any(sd["enabled"] for sd in SYNC_DETAILS.values()):
     app.conf.beat_schedule['sync_data'] = {
         'task': 'sync.tasks.sync_tasks.sync_all',
         'schedule': HOUR_SECS,
-    }
-
-SAPATH_ENABLED = any(a.startswith("sapath") for a in settings.INSTALLED_APPS)
-if SAPATH_ENABLED and getattr(settings, "SAPATH_HELIX_SHARED_FILE", None):
-    app.conf.beat_schedule['sapath-helix-load-if-changed'] = {
-        'task': 'sapath.tasks.import_helix_task.sapath_helix_load_if_changed',
-        'schedule': HOUR_SECS,  # Check every hour, only update if hash changed
     }
 
 # Condition text automatch sweep (#1780): publishing flags ConditionTexts (pending_automatch)
@@ -80,7 +74,6 @@ app.conf.beat_schedule['notify-server-status'] = {
 # Analysis node backlog drain + scheduler safety-net (issue #346): reclaims leases abandoned by
 # dead workers and dispatches DIRTY nodes nobody has kicked off, throttled to whatever capacity
 # the analyses people are actively using leave spare.
-# Note (see comment above): crontab has timezone issues here, raw seconds works.
 app.conf.beat_schedule['dispatch-analysis-backlog'] = {
     'task': 'analysis.tasks.analysis_update_tasks.dispatch_analysis_backlog',
     'schedule': MINUTE_SECS,
@@ -106,6 +99,12 @@ app.conf.beat_schedule['retry-failed-condition-text-automatch'] = {
     'schedule': HOUR_SECS,
 }
 
+# Classification import runs whose client stopped sending, so the work deferred while they ran catches up
+app.conf.beat_schedule['close-abandoned-classification-import-runs'] = {
+    'task': 'classification.tasks.classification_import_task.close_abandoned_classification_import_runs_task',
+    'schedule': MINUTE_SECS * 5,
+}
+
 # Imports whose worker was killed from outside stay PROCESSING with a lapsed lease (#2188); time them out so
 # the retry buttons offer them. Cheap: one indexed query when nothing has lapsed.
 app.conf.beat_schedule['fail-stuck-upload-pipelines'] = {
@@ -124,17 +123,17 @@ app.conf.beat_schedule['clear-old-node-export-cached-generated-files'] = {
     'schedule': crontab(hour=3, minute=15),
 }
 
-# User awards (#1819). Raw seconds rather than crontab - see the timezone note above.
+# User awards (#1819)
 if settings.USER_AWARDS_ENABLED and settings.USER_AWARDS_BADGES_ENABLED:
     app.conf.beat_schedule['user-awards-nightly'] = {
         'task': 'snpdb.tasks.user_award_tasks.update_user_awards',
         'schedule': HOUR_SECS * 24,
     }
 
-# send update emails once a day (if there has been activity)
+# Weekly classification summary emails, to users who opted in
 if settings.DISCORDANCE_EMAIL:
     app.conf.beat_schedule['discordance-emails-weekly'] = {
-        'task': 'classification.views.classification_email_view.send_summary_emails',
+        'task': 'classification.tasks.classification_summary_email_tasks.send_summary_emails',
         'schedule': crontab(hour=10, minute=0, day_of_week='mon')
     }
 
@@ -230,6 +229,64 @@ def limit_worker_address_space(**kwargs):
     resource.setrlimit(resource.RLIMIT_AS, (soft_limit, hard))
     logging.info("Worker RLIMIT_AS soft limit set to %.1f GB (queues=%s)",
                  soft_limit / 1024 ** 3, sorted(queues))
+
+
+_FAULTHANDLER_FILENAME = re.compile(r"^faulthandler_(\d+)\.log$")
+
+
+def _faulthandler_filename(fault_dir: str, pid: int) -> str:
+    return os.path.join(fault_dir, f"faulthandler_{pid}.log")
+
+
+def _pid_is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # exists, owned by another user
+    return True
+
+
+def report_dead_worker_fault_dumps(fault_dir: str):
+    """ Reports to Rollbar the stack each dead pool process left (an empty file means it exited or was
+        SIGKILLed without one), then deletes it. Pool processes start together, so each file is claimed by
+        rename and only one of them reports it """
+    for filename in os.listdir(fault_dir):
+        if not (m := _FAULTHANDLER_FILENAME.match(filename)):
+            continue
+        pid = int(m.group(1))
+        if _pid_is_running(pid):
+            continue
+        path = os.path.join(fault_dir, filename)
+        claimed_path = f"{path}.{os.getpid()}.reporting"
+        try:
+            os.rename(path, claimed_path)
+        except FileNotFoundError:
+            continue
+        try:
+            with open(claimed_path, errors="replace") as f:
+                dump = f.read()
+            if dump:
+                crashed = datetime.fromtimestamp(os.path.getmtime(claimed_path)).isoformat()
+                message = f"Celery pool process died: {dump.splitlines()[0]}"  # eg "Fatal Python error: Aborted"
+                logging.error("%s (pid %d at %s)\n%s", message, pid, crashed, dump)
+                rollbar.report_message(message, level="critical",
+                                       extra_data={"pid": pid, "crashed": crashed, "stack": dump})
+        finally:
+            os.remove(claimed_path)
+
+
+@celery.signals.worker_process_init.connect
+def dump_stacks_on_fatal_signal(**kwargs):
+    """ Native code dying (SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL) leaves no Python traceback, and the
+        daemonised worker's stderr is /dev/null - so each pool process has faulthandler write every thread's
+        stack to its own file, which the next pool process to start reports """
+    if not (fault_dir := settings.CELERY_WORKER_FAULTHANDLER_DIR):
+        return
+    os.makedirs(fault_dir, exist_ok=True)
+    report_dead_worker_fault_dumps(fault_dir)
+    faulthandler.enable(file=open(_faulthandler_filename(fault_dir, os.getpid()), "w"), all_threads=True)
 
 
 @celery.signals.task_failure.connect

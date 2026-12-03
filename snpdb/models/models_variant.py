@@ -5,7 +5,8 @@ the locus contig) and the build-independent Allele linked per build by VariantAl
 is the value object between HGVS, VCF and the database - canonicalise with as_internal_canonical_form
 before lookup or insert. Also the liftover records (LiftoverRun, AlleleLiftover, the AlleleSource
 family) and VariantCollection (a partitioned set of variants used as a cache). Gene-level variants
-are a declared hack: read snpdb/gene_level_variants.py before touching get_gene_level_q. Bulk
+are a declared hack: read snpdb/gene_level_variants.py before touching get_gene_level_q; a whole chromosome
+gained or lost has one canonical form, @see snpdb/whole_chromosome_variants.py. Bulk
 insert goes through snpdb/variant_pk_lookup.py, not this module.
 """
 import logging
@@ -24,7 +25,8 @@ from django.db import IntegrityError, models, transaction
 from django.db.models import Exists, OuterRef, QuerySet, Value
 from django.db.models.deletion import CASCADE, DO_NOTHING
 from django.db.models.fields import TextField
-from django.db.models.functions.text import Concat
+from django.db.models.functions import Abs, Greatest
+from django.db.models.functions.text import Concat, Length
 from django.db.models.query_utils import FilteredRelation, Q
 from django.dispatch import receiver
 from django.urls.base import reverse
@@ -43,18 +45,28 @@ from library.genomics import format_chrom
 from library.genomics.vcf_enums import (
     GENE_LEVEL_ALT_PATTERN,
     INFO_LIFTOVER_SWAPPED_REF_ALT,
+    WHOLE_CHROMOSOME_ALTS,
     GeneLevelSymbolicAlt,
     VCFSymbolicAllele,
 )
 from library.guardian_utils import admin_bot
-from library.preview_request import PreviewKeyValue, PreviewModelMixin
+from library.preview_request import PreviewData, PreviewKeyValue, PreviewModelMixin
 from library.utils import FormerTuple, sha256sum_str
 from snpdb.babelfish import get_genome_babelfish
 from snpdb.enums import AlleleConversionTool, AlleleOrigin, ProcessingStatus, SequenceRole
 from snpdb.gene_level_variants import GENE_LEVEL_CONTIG_NAME, GENE_LEVEL_REF, GENE_LEVEL_SVLEN
 from snpdb.models.models import Wiki
 from snpdb.models.models_clingen_allele import ClinGenAllele
-from snpdb.models.models_genome import Contig, GenomeBuild, GenomeBuildContig
+from snpdb.models.models_genome import Contig, Cytoband, GenomeBuild, GenomeBuildContig
+from snpdb.whole_chromosome_variants import (
+    WHOLE_CHROMOSOME_ALT_FOR_SV_ALT,
+    WHOLE_CHROMOSOME_POSITION,
+    is_whole_chromosome_near_miss,
+    whole_chromosome_alt,
+    whole_chromosome_iscn,
+    whole_chromosome_label,
+    whole_chromosome_svlen,
+)
 
 # VCF spec's reference alt (our Variant.REFERENCE_ALT is "=")
 VCF_REFERENCE_ALT = "."
@@ -64,9 +76,13 @@ VCF_COORDINATE_SYMBOLIC_ALTS = {VCFSymbolicAllele.DEL, VCFSymbolicAllele.DUP, VC
 
 LOCUS_PATTERN = re.compile(r"^([^:]+)\s*:\s*(\d+)[,\s]*([GATC]+)$", re.IGNORECASE)
 LOCUS_NO_REF_PATTERN = re.compile(r"^([^:]+)\s*:\s*(\d+)$")
-VARIANT_PATTERN = re.compile(r"^(MT|(?:chr)?(?:[XYM]|\d+))\s*:\s*(\d+)[,\s]*([GATC]+)>(=|[GATC]+)$", re.IGNORECASE)
+VARIANT_PATTERN = re.compile(r"^((?:chr)?(?:MT|[XYM]|\d+))\s*:\s*(\d+)[,\s]*([GATC]+)>(=|[GATC]+)$", re.IGNORECASE)
+# Across a VCF's columns: "1 169519049 . T C"
+VARIANT_VCF_PATTERN = re.compile(r"((?:chr)?\S*)\s+(\d+)\s+\.?\s*([GATC]+)\s+([GATC]+)", re.IGNORECASE)
+# As gnomAD formats it: "1-169519049-T-C"
+VARIANT_GNOMAD_PATTERN = re.compile(r"(?:chr)?(\S*)\s*-\s*(\d+)\s*-\s*([GATC]+)\s*-\s*([GATC]+)", re.IGNORECASE)
 # This is our internal format for symbolic (ie <DEL>/<DUP> etc)
-VARIANT_SYMBOLIC_PATTERN = re.compile(r"^(MT|(?:chr)?(?:[XYM]|\d+))\s*:\s*(\d+)\s*-\s*(\d+)\s*<(DEL|DUP|INS|INV|CNV)>$", re.IGNORECASE)
+VARIANT_SYMBOLIC_PATTERN = re.compile(r"^((?:chr)?(?:MT|[XYM]|\d+))\s*:\s*(\d+)\s*-\s*(\d+)\s*<(DEL|DUP|INS|INV|CNV|DUP:CHROM|DEL:CHROM|CNV:CHROM)>$", re.IGNORECASE)
 # Gene-level - the position is a gene id and the alt carries the partner. @see snpdb.gene_level_variants
 VARIANT_GENE_LEVEL_PATTERN = re.compile(
     rf"^{GENE_LEVEL_CONTIG_NAME}\s*:\s*(\d+)\s*-\s*\d+\s*({GENE_LEVEL_ALT_PATTERN.pattern})$")
@@ -481,6 +497,11 @@ class VariantCoordinate(FormerTuple, pydantic.BaseModel):
         return None
 
     @property
+    def is_whole_chromosome(self) -> bool:
+        """ Coordinate-level twin of Variant.is_whole_chromosome - @see snpdb.whole_chromosome_variants """
+        return self.alt in WHOLE_CHROMOSOME_ALTS
+
+    @property
     def is_gene_level(self) -> bool:
         """ Coordinate-level twin of Variant.is_gene_level - keyed on the alt, since a bare coordinate
             has no contig role to read. No coordinate means nothing can be read off a reference """
@@ -558,10 +579,13 @@ class VariantCoordinate(FormerTuple, pydantic.BaseModel):
 
     def as_internal_canonical_form(self, genome_build: GenomeBuild) -> 'VariantCoordinate':
         """ Make sure we only have 1 representation for a variant - symbolic only at or beyond
-            VARIANT_SYMBOLIC_ALT_SIZE (as_internal_symbolic), otherwise explicit where it can be, and a
-            symbolic svlen with its canonical sign (canonical_svlen) """
+            VARIANT_SYMBOLIC_ALT_SIZE (as_internal_symbolic), otherwise explicit where it can be, a
+            symbolic svlen with its canonical sign (canonical_svlen), and a whole chromosome gained or
+            lost as its whole-chromosome coordinate (@see snpdb.whole_chromosome_variants) """
         if not self.is_symbolic:
             return self.as_internal_symbolic(genome_build)
+        if whole_chromosome := self._as_whole_chromosome(genome_build):
+            return whole_chromosome
         if self.can_be_made_explicit and abs(self.svlen) < settings.VARIANT_SYMBOLIC_ALT_SIZE:
             return self.as_external_explicit(genome_build)
         canonical_svlen = self.canonical_svlen(self.alt, self.svlen)
@@ -569,6 +593,44 @@ class VariantCoordinate(FormerTuple, pydantic.BaseModel):
             return VariantCoordinate(chrom=self.chrom, position=self.position, ref=self.ref, alt=self.alt,
                                      svlen=canonical_svlen)
         return self
+
+    def _as_whole_chromosome(self, genome_build: GenomeBuild) -> Optional['VariantCoordinate']:
+        """ The whole-chromosome coordinate for a whole-chromosome alt (re-anchored, so it is idempotent) or a
+            <DUP>/<DEL> spanning the chromosome, None for anything else """
+        if self.svlen is None:
+            return None
+        if self.is_whole_chromosome:
+            alt = self.alt
+        elif self.alt in WHOLE_CHROMOSOME_ALT_FOR_SV_ALT and (contig := genome_build.chrom_contig_mappings.get(self.chrom)):
+            alt = whole_chromosome_alt(self.alt, self.position, self.end,
+                                       Cytoband.get_whole_chromosome_span(genome_build, contig))
+        else:
+            return None
+        if alt is None:
+            return None
+        # A record at position 1 has already had its ref checked against the fasta (bcftools norm --check-ref)
+        ref = self.ref if self.position == WHOLE_CHROMOSOME_POSITION else None
+        whole_chromosome = VariantCoordinate.whole_chromosome(genome_build, self.chrom, alt, ref=ref)
+        return self if whole_chromosome == self else whole_chromosome
+
+    def is_whole_chromosome_near_miss(self, genome_build: GenomeBuild) -> bool:
+        """ A <DUP>/<DEL> covering most of its chromosome without being whole-chromosome -
+            @see snpdb.whole_chromosome_variants.is_whole_chromosome_near_miss """
+        if self.svlen is None or not (contig := genome_build.chrom_contig_mappings.get(self.chrom)):
+            return False
+        return is_whole_chromosome_near_miss(self.alt, self.position, self.end,
+                                             Cytoband.get_whole_chromosome_span(genome_build, contig))
+
+    @staticmethod
+    def whole_chromosome(genome_build: GenomeBuild, chrom: str, alt: str,
+                         ref: Optional[str] = None) -> 'VariantCoordinate':
+        """ The one coordinate of a whole-chromosome gain or loss - @see snpdb.whole_chromosome_variants.
+            ref defaults to the fasta's base at position 1 """
+        contig = genome_build.chrom_contig_mappings[chrom]
+        if ref is None:
+            ref = genome_build.genome_fasta.fasta[chrom][0:WHOLE_CHROMOSOME_POSITION].upper()
+        return VariantCoordinate(chrom=chrom, position=WHOLE_CHROMOSOME_POSITION, ref=ref, alt=alt,
+                                 svlen=whole_chromosome_svlen(contig.length))
 
     @staticmethod
     def canonical_svlen(alt: str, svlen: Optional[int]) -> Optional[int]:
@@ -652,10 +714,17 @@ class Sequence(models.Model):
         Django 3 has ExclusionConstraint, Postgres contrib has BtreeGistExtension to add via migration
 
         Note: Even after the introduction of symbolic alts, there are still some really long sequences in here (~10kb)
-        due to large substitutions which we don't represent symbolically
+        due to large substitutions which we don't represent symbolically. Annotation routes variants with a long
+        explicit alt to the SV pipeline via alt__in (Sequence where Length(seq) >= N); the expression index gives
+        the planner statistics for that filter so the subplan stays hashed however many sequences there are (#2635)
     """
     seq = models.TextField()
     seq_sha256_hash = models.TextField(null=True, unique=True)
+
+    class Meta:
+        indexes = [
+            models.Index(Length("seq"), name="snpdb_sequence_seq_length_idx"),
+        ]
 
     def save(self, force_insert=False, force_update=False, using=None, update_fields=None):
         if not self.seq_sha256_hash:
@@ -725,6 +794,17 @@ def get_base_and_reference_sequence_ids() -> dict[str, int]:
     return sequence_ids
 
 
+_LONG_COORDINATE_SEQUENCE = re.compile(r'[ACGTN]{21,}')  # longer than Sequence.abbreviate shows in full
+
+
+def abbreviate_variant_coordinate(variant_string: Optional[str]) -> Optional[str]:
+    """ A stored "chrom:pos ref>alt" with each long ref/alt shortened as Sequence.abbreviate does
+        (17:43057062 T>TTT...TAG), for display only - matches Variant.format_tuple(abbreviate=True) (#2612) """
+    if not variant_string:
+        return variant_string
+    return _LONG_COORDINATE_SEQUENCE.sub(lambda m: Sequence.abbreviate(m.group(0)), variant_string)
+
+
 class Locus(models.Model):
     """ 1 per line in a VCF file (multiple Variants with different alt alleles point to the same locus)
         There is only 1 Locus for a given chrom/position/ref per database (handled via insertion queues) """
@@ -773,6 +853,10 @@ class Variant(PreviewModelMixin, models.Model):
     @classmethod
     def preview_can_liftover(cls) -> bool:
         return True
+
+    @property
+    def preview(self) -> PreviewData:
+        return self.preview_with(identifier=self.abbreviated_string, identifier_tooltip=self.abbreviated_string_tooltip)
 
     @staticmethod
     def get_chrom_q(chrom):
@@ -824,6 +908,12 @@ class Variant(PreviewModelMixin, models.Model):
         return Q(svlen__isnull=False)
 
     @staticmethod
+    def get_length_expression() -> Greatest:
+        """ A variant's length however it is represented: abs(svlen) for a symbolic alt, the longer of ref and
+            alt for explicit sequence (GREATEST skips the NULL svlen of an explicit variant) """
+        return Greatest(Abs("svlen"), Length("locus__ref__seq"), Length("alt__seq"))
+
+    @staticmethod
     def get_gene_level_q(path_to_variant: str = "") -> Q:
         """ Events with no coordinate (gene fusions) - @see snpdb.gene_level_variants.
             The single predicate for "keep this away from anything that reads a reference
@@ -835,6 +925,27 @@ class Variant(PreviewModelMixin, models.Model):
     def is_gene_level(self) -> bool:
         """ @see snpdb.gene_level_variants, and get_gene_level_q for the queryset form """
         return self.locus.contig.is_gene_level
+
+    @staticmethod
+    def get_whole_chromosome_q(path_to_variant: str = "") -> Q:
+        """ A whole chromosome gained or lost - @see snpdb.whole_chromosome_variants. alt_id IN (subquery)
+            rather than a join to Sequence (#1887) """
+        return Q(**{f"{path_to_variant}alt__in": Sequence.objects.filter(seq__in=WHOLE_CHROMOSOME_ALTS)})
+
+    @property
+    def is_whole_chromosome(self) -> bool:
+        """ @see snpdb.whole_chromosome_variants, and get_whole_chromosome_q for the queryset form """
+        return self.alt.seq in WHOLE_CHROMOSOME_ALTS
+
+    @property
+    def whole_chromosome_iscn(self) -> Optional[str]:
+        """ "+21" / "-X" for a whole-chromosome variant, else None - @see snpdb.whole_chromosome_variants """
+        return whole_chromosome_iscn(self.locus.contig.name, self.alt.seq)
+
+    @property
+    def whole_chromosome_label(self) -> Optional[str]:
+        """ "+21 GAIN" for a whole-chromosome variant, else None - its name where HGVS would be """
+        return whole_chromosome_label(self.locus.contig.name, self.alt.seq)
 
     @staticmethod
     def annotate_variant_string(qs, name="variant_string", path_to_variant=""):
@@ -1025,12 +1136,22 @@ class Variant(PreviewModelMixin, models.Model):
 
     @property
     def is_abbreviated(self):
-        return str(self) != self.full_string
+        return self.abbreviated_string != self.full_string
 
     @cached_property
     def full_string(self):
         """ No abbreviation """
         return self.format_tuple(*self.as_tuple())
+
+    @cached_property
+    def abbreviated_string(self) -> str:
+        """ Long ref/alt as 'TTT...TAG' - for display, with abbreviated_string_tooltip as its tooltip (#2612) """
+        return self.format_tuple(*self.as_tuple(), abbreviate=True)
+
+    @property
+    def abbreviated_string_tooltip(self) -> Optional[str]:
+        """ The full coordinate when abbreviated_string shortens it """
+        return self.full_string if self.is_abbreviated else None
 
     def __str__(self):
         return self.format_tuple(self.locus.contig.name, self.locus.position, self.locus.ref.seq, self.alt.seq, self.svlen)

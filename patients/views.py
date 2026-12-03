@@ -1,13 +1,17 @@
-import mimetypes
 
 from django.conf import settings
+from django.contrib import messages
 from django.db.models import Prefetch, Q
 from django.http.response import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
 from library.django_utils import add_save_message, set_form_read_only
-from library.django_utils.file_uploads import filepond_process_response, filepond_upload_receive
+from library.django_utils.file_uploads import (
+    filepond_process_response,
+    filepond_upload_receive,
+    serve_attachment,
+)
 from library.log_utils import log_traceback
 from library.utils.file_utils import rm_if_exists
 from ontology.forms import HGNCForm, HPOForm, MONDOForm, OMIMForm
@@ -51,6 +55,13 @@ def view_patient(request, patient_id):
 
         add_save_message(request, valid, "Patient")
 
+    # Saving keeps a code another patient already shares, so the duplicate is flagged here to be fixed (#2518)
+    if sharing := list(Patient.filter_visible_with_patient_code(request.user, patient.patient_code, exclude_pk=patient.pk)):
+        others = ", ".join(f"Patient:{p.pk}" for p in sharing)
+        messages.add_message(request, messages.WARNING,
+                             f"This patient shares its patient code with {others} - change one of them so imports "
+                             f"and the API can tell them apart")
+
     specimens = f" ({patient.num_specimens})" if patient.num_specimens else ''
     existing_files = get_patient_attachment_file_dicts(patient)
 
@@ -91,7 +102,7 @@ def view_patient_contact_tab(request, patient_id):
 
 
 def view_patient_specimens(request, patient_id):
-    patient = Patient.get_for_user(request.user, patient_id)
+    patient = Patient.get_for_user(request.user, patient_id, write=request.method == "POST")
     specimen_formset = None
     if request.method == "POST":
         specimen_formset = forms.PatientSpecimenFormSet(request.POST, instance=patient)
@@ -127,7 +138,7 @@ def _patient_extraction_formset(patient, data=None):
 
 
 def view_patient_extractions(request, patient_id):
-    patient = Patient.get_for_user(request.user, patient_id)
+    patient = Patient.get_for_user(request.user, patient_id, write=request.method == "POST")
     extraction_formset = None
     if request.method == "POST":
         extraction_formset = _patient_extraction_formset(patient, data=request.POST)
@@ -316,10 +327,7 @@ def view_patient_file_attachment(request, patient_attachment_id, thumbnail=False
     else:
         filename = patient_attachment.file.path
 
-    content_type, _ = mimetypes.guess_type(filename)
-    with open(filename, "rb") as f:
-        image_data = f.read()
-    return HttpResponse(image_data, content_type=content_type)
+    return serve_attachment(filename)
 
 
 def view_patient_file_attachment_thumbnail(request, patient_attachment_id):

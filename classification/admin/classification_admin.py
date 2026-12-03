@@ -1,3 +1,11 @@
+"""
+Django admin for the classification records and their pipeline: classifications and import runs, imported allele
+info (re-matching, validation overrides), evidence keys, clinical contexts and discordance reports (including the
+`DiscordanceReportAdminExport` spreadsheet), case reports and their templates, groupings and reclassification
+state. Most admins build on `ModelAdminBasics`, and the admin actions here are how staff repair data (re-match
+variants, fix permissions, re-publish, withdraw, refresh groupings). ClinVar export, condition text, overlaps and
+settings have their own modules in `classification/admin/`.
+"""
 import json
 from collections.abc import Callable
 from datetime import timedelta
@@ -605,9 +613,6 @@ class ClinicalContextAdmin(ModelAdminBasics):
     def has_add_permission(self, request):
         return False
 
-    # note recalculate status has been removed as ClinicalContext calculations have been removed
-    # in favor of Overlaps
-
 
 class EvidenceKeySectionFilter(admin.SimpleListFilter):
     title = 'Section Filter'
@@ -1117,7 +1122,7 @@ class DiscordanceNotificationAdmin(ModelAdminBasics):
 
 @admin.register(OverlapDiscordanceNotification)
 class OverlapDiscordanceNotificationAdmin(ModelAdminBasics):
-    list_display = ("overlap", "lab", "old_state", "new_state", "notification_sent_date")
+    list_display = ("overlap", "old_state", "new_state", "notification_sent_date")
     #list_filter = (('notification_sent_date', DateFieldListFilter))
 
     @admin_action("Resend Notifications")

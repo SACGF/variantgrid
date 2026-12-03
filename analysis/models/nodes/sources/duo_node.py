@@ -19,6 +19,7 @@ from analysis.models.nodes.family_inheritance import (
     FamilyInheritanceNodeMixin,
     FamilyMember,
     FamilyShape,
+    SharedByAllAffectedInheritance,
     SimpleFamilyInheritance,
     XLinkedRecessiveInheritance,
     _dominant_requires_affected_parent_error,
@@ -28,7 +29,7 @@ from analysis.models.nodes.family_inheritance import (
 )
 from analysis.models.nodes.node_display import NodeIcon
 from analysis.models.nodes.sources.cohort_node import AbstractCohortBasedNode
-from patients.enums import Zygosity
+from patients.enums import Zygosity, ZygosityRequirement
 from snpdb.enums import DuoRelationship
 from snpdb.models import Duo
 
@@ -160,6 +161,10 @@ class DuoAnyAffected(AnyAffectedInheritance, AbstractDuoInheritance):
     pass
 
 
+class DuoSharedByAllAffected(SharedByAllAffectedInheritance, AbstractDuoInheritance):
+    pass
+
+
 def _duo_stub_node(shape: FamilyShape, relationship: DuoRelationship, relative_affected: bool) -> SimpleNamespace:
     """ Stands in for a DuoNode whose duo reads a given way - the editor's zygosity table is built
         once per mode, before any duo is loaded """
@@ -174,7 +179,7 @@ def _duo_stub_node(shape: FamilyShape, relationship: DuoRelationship, relative_a
 class DuoNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
     FAMILY_SHAPE = FamilyShape(source_field="duo", members=(
         FamilyMember(RELATIVE, "Relative", affected_field="relative_affected",
-                     require_zygosity_field="require_zygosity"),
+                     zygosity_requirement_field="relative_zygosity_requirement"),
         FamilyMember(PROBAND, "Proband"),
     ))
     INHERITANCE = DuoInheritance
@@ -187,11 +192,14 @@ class DuoNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
         DuoInheritance.ABSENT_IN_PARENT: DuoAbsentInParent,
         DuoInheritance.XLINKED_RECESSIVE: DuoXLinkedRecessive,
         DuoInheritance.ANY_AFFECTED: DuoAnyAffected,
+        DuoInheritance.SHARED_BY_ALL_AFFECTED: DuoSharedByAllAffected,
     }
 
     duo = models.ForeignKey(Duo, null=True, on_delete=SET_NULL)
     inheritance = models.CharField(max_length=1, choices=DuoInheritance.choices, default=DuoInheritance.RECESSIVE)
-    require_zygosity = models.BooleanField(default=True)  # relative only - proband always required (#947)
+    # Relative only - the proband always needs a call (#947)
+    relative_zygosity_requirement = models.CharField(max_length=1, choices=ZygosityRequirement.choices,
+                                                     default=ZygosityRequirement.CALL_REQUIRED)
     # Mosaic parent mode only - the low VAF band the parent's alt reads have to fall in (#1830)
     mosaic_max_af = models.FloatField(default=0.35)
     mosaic_min_alt_reads = models.IntegerField(default=2)
@@ -247,6 +255,8 @@ class DuoNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
             "Proband + one relative - filter for recessive/dominant inheritance, or variants absent in "
             "the parent. 'Any Affected' returns variants present in at least one affected family "
             "member (collapsing to proband alone if the relative is unaffected). "
+            "'Shared by all affected' returns the variants every affected member carries, whatever "
+            "the unaffected members have. "
             "'Dominant (mosaic parent)' looks for parental alt reads at a low allele frequency, "
             "so it catches a mosaic parent the germline caller wrote off as 0/0. "
             "With a sibling rather than a parent the modes ask what the sibling's own affected status "

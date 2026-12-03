@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from functools import cached_property, partial
 from json import JSONDecodeError
 from collections.abc import Iterable
-from typing import Optional, Any, Self
+from typing import Optional, Any, Self, TYPE_CHECKING
 
 from auditlog.context import set_extra_data
 from auditlog.models import LogEntry
@@ -19,20 +19,25 @@ from django.utils.timezone import now
 
 from annotation.models import ClinVarRecordCollection, ClinVarRecord
 from classification.enums import TestingContextBucket, OverlapStatus, OverlapSnapshot, TriageNextStep
-from classification.models import ClassificationGrouping, ClassificationResultValue, OverlapContributionStatus, \
+from classification.models import ClassificationResultValue, OverlapContributionStatus, \
     OverlapContribution, OverlapEntrySourceTextChoices, Overlap, OverlapType, OverlapContributionNextStep, \
     TriageDecision, EffectiveDate, TriageComment, EffectiveDateType, OverlapDiscordanceNotification, \
-    DiscordanceReport, ClassificationImportRun, EvidenceKeyMap
+    DiscordanceReport, ClassificationImportRun
 from classification.enums.overlaps_enums import TriageStatus
 from classification.services.overlap_calculator import overlap_calculator_for_value_type, OVERLAP_CLIN_SIG_ENABLED
 import json
 from library.django_utils import get_url_from_view_path
-from library.log_utils import NotificationBuilder, report_exc_info
+from eventlog.notifications import NotificationBuilder
+from library.log_utils import report_exc_info
+from library.utils import first
 from library.utils.collection_utils import batch_iterator
 from review.models import Review, ReviewableModelMixin
 from snpdb.lab_picker import LabPickerData
 from snpdb.models import Lab, LabLike, UserSettings
 from snpdb.utils import LabNotificationBuilder
+
+if TYPE_CHECKING:
+    from classification.models.classification_grouping import ClassificationGrouping
 
 _discordance_notifications_suppressed: ContextVar[bool] = ContextVar("discordance_notifications_suppressed", default=False)
 _deferred_overlap_recalc_ids: ContextVar[Optional[set[int]]] = ContextVar("deferred_overlap_recalc_ids", default=None)
@@ -79,7 +84,7 @@ class OverlapServices:
 
     @staticmethod
     def update_classification_grouping_overlap_contribution(
-            classification_grouping: ClassificationGrouping,
+            classification_grouping: 'ClassificationGrouping',
             migration: bool = False,
             recalc_overlaps: bool = True):
         """
@@ -102,7 +107,6 @@ class OverlapServices:
         for value_type in value_types:
             calc = overlap_calculator_for_value_type(value_type)
             value = calc.value_from_summary(classification_grouping.latest_cached_summary_obj)
-            is_comparable = calc.is_comparable_value(value)
             is_shared = classification_grouping.share_level_obj.is_discordant_level
 
             contribution: OverlapContributionStatus
@@ -110,8 +114,6 @@ class OverlapServices:
                 contribution = OverlapContributionStatus.NO_VALUE
             elif not is_shared:
                 contribution = OverlapContributionStatus.NOT_SHARED
-            elif not is_comparable:
-                contribution = OverlapContributionStatus.NON_COMPARABLE_VALUE
             else:
                 contribution = OverlapContributionStatus.CONTRIBUTING
 
@@ -182,8 +184,7 @@ class OverlapServices:
         if expert_panel := clinvar_record_collection.expert_panel:
 
             value = expert_panel.clinical_significance
-            is_relevant_value = EvidenceKeyMap.clinical_significance_to_bucket().get(value) is not None
-            contribution_enum = OverlapContributionStatus.CONTRIBUTING if is_relevant_value else OverlapContributionStatus.NON_COMPARABLE_VALUE
+            contribution_enum = OverlapContributionStatus.CONTRIBUTING
             effective_date = EffectiveDate.from_datetime(
                 expert_panel.date_last_evaluated or expert_panel.date_clinvar_updated, EffectiveDateType.CURATED)
 
@@ -452,13 +453,11 @@ class OverlapServices:
         if not OverlapSnapshot.is_notify_relevant(old_state, new_state):
             # change isn't worth notifying, but if we were already notifying (with a previous state), update that notification
             # so find the existing notification (if one exists) and update it, but don't create one
-            odn = OverlapDiscordanceNotification.objects.filter(overlap=overlap, lab__isnull=True,
-                                                                notification_sent_date__isnull=True).first()
+            odn = OverlapDiscordanceNotification.objects.filter(overlap=overlap, notification_sent_date__isnull=True).first()
         else:
             # change is worth notifying, so find the existing notification if one exists and update it, or create a new one
             odn, created = OverlapDiscordanceNotification.objects.get_or_create(
                 overlap=overlap,
-                lab=None,
                 notification_sent_date=None,
                 defaults={
                     "old_state": old_state.to_dict(),
@@ -483,9 +482,8 @@ class OverlapServices:
         Also sends an overall notification to admins about the discordances
 
         The notifications are marked sent and the messages built inside the transaction, but only sent once it commits,
-        each send on its own, so a failing Slack/email send never rolls back or repeats the rest of the batch. A failed
-        admin message is only reported. A failed lab message is reported and its notifications left unsent for that lab
-        alone (OverlapDiscordanceNotification.lab), so the next run retries it without repeating anyone else's (#2279).
+        each send on its own: a failing Slack/email send is reported, not retried, and never rolls back or repeats the
+        rest of the batch (#2279).
         :param outstanding_notifications: which notifications to send, if blank then inspect all unsent notifications
         :return: True if notifications were processed (False if there were none, or an import is ongoing)
         """
@@ -501,14 +499,14 @@ class OverlapServices:
         if not outstanding_notifications.exists():
             return False
 
-        outstanding_notifications = outstanding_notifications.select_related("overlap", "lab")
+        outstanding_notifications = outstanding_notifications.select_related("overlap")
         with transaction.atomic():
-            outstanding_notifications = outstanding_notifications.select_for_update(of=("self", "overlap"))
+            outstanding_notifications = outstanding_notifications.select_for_update()
 
             current_date = now()
             relevant_notifications: list[OverlapDiscordanceNotification] = []
             notifications_by_lab: dict[Lab, list[OverlapDiscordanceNotification]] = defaultdict(list)
-            admin_messages: list[NotificationBuilder] = []
+            messages: list[NotificationBuilder] = []
 
             for notification in outstanding_notifications:
                 if not notification.is_still_relevant:
@@ -521,11 +519,6 @@ class OverlapServices:
                 notification.notification_sent_date = current_date
                 relevant_notifications.append(notification)
 
-                if notification.lab:
-                    # a retry of a lab message that failed to send, admins were already told
-                    notifications_by_lab[notification.lab].append(notification)
-                    continue
-
                 # we could also contact labs that were once part of the Overlap but are no longer
                 # though currently not possible to tell if they were part of the allele from years back or from minutes ago and just withdrew
                 # so for now only support notifying when new labs add to the Overlap
@@ -537,48 +530,24 @@ class OverlapServices:
                         notifications_by_lab[lab].append(notification)
 
                 # one admin message per discordance so we don't try to send a single message too big for slack
-                admin_messages.append(OverlapServices._admin_message(notification, labs))
+                messages.append(OverlapServices._admin_message(notification, labs))
 
-            lab_messages = [(OverlapServices._lab_message(lab, notifications), notifications)
-                            for lab, notifications in notifications_by_lab.items()]
+            for lab, notifications in notifications_by_lab.items():
+                messages.append(OverlapServices._lab_message(lab, notifications))
 
             OverlapDiscordanceNotification.objects.bulk_update(relevant_notifications,
                                                                fields=['notification_sent_date'])
             # on_commit rather than after the block, as we may be inside a caller's transaction (e.g. a recalc_overlap)
-            transaction.on_commit(partial(OverlapServices._send_messages, admin_messages, lab_messages))
+            transaction.on_commit(partial(OverlapServices._send_messages, messages))
         return True
 
     @staticmethod
-    def _send_messages(admin_messages: list[NotificationBuilder],
-                       lab_messages: list[tuple[LabNotificationBuilder, list[OverlapDiscordanceNotification]]]):
-        for message in admin_messages:
-            OverlapServices._send_message(message)
-
-        failed_lab_messages = [(message, notifications) for message, notifications in lab_messages
-                               if not OverlapServices._send_message(message)]
-        for message, notifications in failed_lab_messages:
-            OverlapServices._retry_for_lab(message.lab, notifications)
-
-    @staticmethod
-    def _send_message(message: NotificationBuilder) -> bool:
-        try:
-            message.send()
-            return True
-        except Exception:
-            report_exc_info(extra_data={"notification": message.message})
-            return False
-
-    @staticmethod
-    def _retry_for_lab(lab: Lab, notifications: list[OverlapDiscordanceNotification]):
-        """ Leaves notifications unsent for lab alone, so the next run sends it the lab message again """
-        retries = [notification for notification in notifications if notification.lab_id]
-        OverlapDiscordanceNotification.objects.filter(pk__in=[retry.pk for retry in retries]).update(
-            notification_sent_date=None)
-        OverlapDiscordanceNotification.objects.bulk_create([
-            OverlapDiscordanceNotification(overlap=notification.overlap, old_state=notification.old_state,
-                                           new_state=notification.new_state, lab=lab)
-            for notification in notifications if not notification.lab_id
-        ])
+    def _send_messages(messages: list[NotificationBuilder]):
+        for message in messages:
+            try:
+                message.send()
+            except Exception:
+                report_exc_info(extra_data={"notification": message.message})
 
     @staticmethod
     def _admin_message(notification: OverlapDiscordanceNotification, labs: set[Lab]) -> NotificationBuilder:
@@ -688,6 +657,7 @@ class OverlapContributionPerspective:
 class LabContext:
     lab: LabLike
     contact_subject: Optional[str]
+    contact_body: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -723,15 +693,23 @@ class OverlapPageDetails:
     def involved_labs(self) -> list[LabContext]:
         labs: set[LabContext] = set()
         for overlap_contribution in self.overlap.contributions:
-            subject = None
+            subject = f"Discordance Update for (OV_{self.overlap.pk})"
+            overlap_link = get_url_from_view_path(self.overlap.get_absolute_url())
+
+            c_hgvs = None
             if lab := overlap_contribution.lab:
                 genome_build = UserSettings.get_for(lab=lab).default_genome_build
-                subject = f"{settings.SITE_NAME} record : {self.overlap.hgvs(lab=lab, genome_build=genome_build)}"
+                c_hgvs = self.overlap.hgvs(lab=lab, genome_build=genome_build)
+            if not c_hgvs:
+                c_hgvs = first(self.overlap.hgvses)
+
+            body = f"In regards to {c_hgvs} {self.overlap.testing_context_full} {overlap_link}\n\n"
 
             labs.add(
                 LabContext(
                     lab=overlap_contribution.lab_like,
-                    contact_subject=subject
+                    contact_subject=subject,
+                    contact_body=body
                 )
             )
         return list(sorted(labs, key=lambda x: x.lab))

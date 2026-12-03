@@ -9,6 +9,7 @@ import operator
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from functools import reduce
+from itertools import batched
 from typing import Any, Optional
 
 import pandas as pd
@@ -43,7 +44,7 @@ from analysis.models.nodes.node_counts import (
     get_node_extra_filters_q,
     is_extra_filter,
 )
-from analysis.models.nodes.node_types import get_node_class_choices, get_node_class_name_expression
+from analysis.models.nodes.node_types import get_node_class_choices
 from analysis.models.nodes.node_version import NodeColumnSummaryCacheCollection
 from analysis.variant_tag_operations import VARIANT_TAG_CLASSIFIED
 from analysis.views.analysis_permissions import get_node_subclass_or_404
@@ -51,11 +52,11 @@ from annotation.models import HumanProteinAtlasAnnotation
 from classification.models import Classification
 from genes.grids import GeneListGenesColumns
 from genes.models import HGNC, GeneList
+from genes.models.models_gene_annotation_release import GeneAnnotationRelease
 from library.unit_percent import get_allele_frequency_formatter
 from library.utils import (
     JsonDataType,
     JsonObjType,
-    iter_fixed_chunks,
     sha256sum_str,
 )
 from ontology.enums import GeneDiseaseClassification
@@ -64,6 +65,7 @@ from ontology.models import OntologyTermRelation, OntologyVersion
 from patients.enums import Zygosity
 from snpdb.enums import ProcessingStatus, SequenceRole
 from snpdb.grid_columns.custom_columns import (
+    build_variant_grid_columns,
     get_all_variant_grid_columns,
     get_variantgrid_extra_annotate,
 )
@@ -140,6 +142,7 @@ class VariantGrid(AbstractVariantGrid):
         post_data['ccc_id'] = custom_columns_collection.pk
         post_data['ccc_version_id'] = custom_columns_collection.version_id
         post_data["extra_filters"] = self.extra_filters
+        post_data["cache_version"] = settings.CACHE_VERSION  # browser-cached for a week (#382)
 
         sample_ids = self.node.get_sample_ids_with_genotype()
         if sample_ids:
@@ -230,7 +233,7 @@ class VariantGrid(AbstractVariantGrid):
                 return columns[:sample_cols_pos] + new_columns + columns[sample_cols_pos:]
             return columns + new_columns
 
-        if extra_columns := self.node.get_extra_columns():
+        if extra_columns := self.node.get_extra_columns() + self._get_node_extra_grid_columns():
             rich_columns = insert_columns(rich_columns, extra_columns)
 
         if self.cohorts:
@@ -257,6 +260,17 @@ class VariantGrid(AbstractVariantGrid):
                 if rc.name == default_sort_by_column.variant_column and rc.orderable:
                     rc.default_sort = SortOrder.ASC
                     break
+        return rich_columns
+
+    def _get_node_extra_grid_columns(self) -> list[RichColumn]:
+        """ The catalogue columns the node adds (AnalysisNode.get_extra_grid_columns), with the members they draw.
+            One the user's own columns already show is dropped by insert_columns """
+        if not (names := self.node.get_extra_grid_columns()):
+            return []
+        columns_by_name = VariantGridColumn.objects.prefetch_related("composite_members__column").in_bulk(names)
+        grid_columns = [columns_by_name[name] for name in names if name in columns_by_name]
+        rich_columns, _ = build_variant_grid_columns(grid_columns, self._get_annotation_version(),
+                                                     self._get_standard_overrides(self.af_show_in_percent))
         return rich_columns
 
     @staticmethod
@@ -487,7 +501,7 @@ class ExportVariantGrid(VariantGrid):
             # A node queryset can fan out over a multi-valued join, so de-dupe (keeping order) to stop
             # a repeated PK straddling a batch boundary and being exported twice
             contig_pks = list(dict.fromkeys(contig_pks_qs.values_list("pk", flat=True)))
-            for batch in iter_fixed_chunks(contig_pks, self.EXPORT_PK_BATCH_SIZE):
+            for batch in batched(contig_pks, self.EXPORT_PK_BATCH_SIZE):
                 batch_qs = qs.filter(pk__in=batch).order_by("locus__position", "pk")
                 yield from self.render_export_rows(batch_qs.values(*value_columns).iterator())
 
@@ -540,11 +554,16 @@ class AnalysesListColumns(DatatableConfig[Analysis]):
 
     def _render_analysis(self, cell: CellData) -> JsonDataType:
         analysis_id = cell.value
-        return {
+        locked = bool(cell["analysislock__locked"])
+        link = {
             "text": analysis_id,
             "url": reverse("analysis", kwargs={"analysis_id": analysis_id}),
-            "locked": bool(cell["analysislock__locked"]),
+            "locked": locked,
         }
+        # A locked analysis is read only for everyone, which its lock icon already says
+        if not locked:
+            self.mark_read_only(link, analysis_id)
+        return link
 
     def _render_actions(self, cell: CellData) -> JsonDataType:
         analysis_id = cell.value
@@ -612,12 +631,12 @@ class AnalysisTemplatesColumns(DatatableConfig[AnalysisTemplate]):
                        renderer=self.render_delete, client_renderer='TableFormat.deleteRow'),
         ]
 
-    @staticmethod
-    def _render_analysis(cell: CellData) -> JsonDataType:
-        return {
+    def _render_analysis(self, cell: CellData) -> JsonDataType:
+        link = {
             "text": cell.value,
             "url": reverse("analysis", kwargs={"analysis_id": cell["analysis__id"]}),
         }
+        return self.mark_read_only(link, cell["id"])
 
     @staticmethod
     def _render_clone(cell: CellData) -> JsonDataType:
@@ -742,7 +761,7 @@ class AnalysisNodeIssuesColumns(DatatableConfig[AnalysisNode]):
             RichColumn(key='analysis__name', label='Analysis', orderable=True,
                        renderer=self.render_node_link,
                        client_renderer='TableFormat.linkUrl'),
-            RichColumn(key='node_class', label='Node Class', orderable=True,
+            RichColumn(key='node_type', label='Node Class', orderable=True,
                        **RichColumn.choices_client_renderer(get_node_class_choices())),
             RichColumn(key='status', orderable=True,
                        **RichColumn.choices_client_renderer(NodeStatus.choices)),
@@ -759,12 +778,11 @@ class AnalysisNodeIssuesColumns(DatatableConfig[AnalysisNode]):
 
     def get_initial_queryset(self) -> QuerySet[AnalysisNode]:
         data = {field: self.get_query_param(field) for field in AnalysisNodeIssuesFilterForm.base_fields}
-        qs = AnalysisNodeIssuesFilterForm(data).get_queryset()
-        return qs.annotate(node_class=get_node_class_name_expression())
+        return AnalysisNodeIssuesFilterForm(data).get_queryset()
 
 
 class NodeTissueExpressionGenesColumns(DatatableConfig[HumanProteinAtlasAnnotation]):
-    download_csv_button_enabled = True
+    server_csv_download = True
 
     def __init__(self, request):
         super().__init__(request)
@@ -782,7 +800,7 @@ class NodeTissueExpressionGenesColumns(DatatableConfig[HumanProteinAtlasAnnotati
 
 
 class NodeTissueUniProtGenesColumns(DatatableConfig[HGNC]):
-    download_csv_button_enabled = True
+    server_csv_download = True
 
     def __init__(self, request):
         super().__init__(request)
@@ -808,7 +826,7 @@ class NodeGeneListGenesColumns(GeneListGenesColumns):
         It's assumed that if someone added the gene list via auto-complete then they give people who can see
         that analysis permissions (according to analysis not gene list) """
 
-    def _get_gene_annotation_releases(self) -> list['GeneAnnotationRelease']:
+    def _get_gene_annotation_releases(self) -> list[GeneAnnotationRelease]:
         analysis_id = self.get_query_param("analysis_id")
         analysis = Analysis.get_for_user(self.user, pk=analysis_id)
         return [analysis.gene_annotation_release]

@@ -104,10 +104,20 @@ class CohortMembershipEditor {
                 html: `All samples come from <b>${escapeHtml(vcfName)}</b> - saved as a <b>sub cohort</b>, ready instantly.`,
             };
         }
-        return {
-            key: "rebuild",
-            html: `Samples come from <b>${vcfIds.size} VCFs</b> - saving rebuilds the genotype data in the background.`,
-        };
+        const rebuildNote = `Samples come from <b>${vcfIds.size} VCFs</b> - saving rebuilds the genotype data in the ` +
+            "background. A sample has no record at a site its own VCF didn't call, so it is stored as <b>no call</b> " +
+            "there, not REF - a cohort can't tell reference from no coverage the way a joint called VCF does. " +
+            "To confirm de novo or recessive inheritance in a family, <a target='_blank' " +
+            "href='https://variantgrid.readthedocs.io/en/latest/data/vcf_samples.html#multi-sample-vcfs'>joint call</a> " +
+            "them into one VCF instead - a merged cohort can't tell a parent's REF from no coverage.";
+        if (members.length >= this.config.large_rebuild_samples) {
+            return {
+                key: "rebuild-large",
+                html: `<i class="fas fa-exclamation-triangle"></i> <b>${members.length.toLocaleString()} samples</b> - ` +
+                    "the rebuild is one long database job that can take hours. " + rebuildNote,
+            };
+        }
+        return {key: "rebuild", html: rebuildNote};
     }
 
     /* Duo/Trio/Quad cascade off CohortSample, so a removal can take one with it - say so before saving */
@@ -167,7 +177,7 @@ class CohortMembershipEditor {
         const baselineSet = new Set(this.baseline);
         const table = $(`<table class="table membership-table">
             <thead><tr><th><input type="checkbox" class="sample-select-all" title="Select all samples"></th>
-            <th></th><th>Sample</th><th>Source VCF</th><th>Het / Hom</th><th>Sex</th><th>Phenotype</th><th></th></tr></thead>
+            <th></th><th>Sample</th><th>Source VCF</th><th>Contents</th><th>Het / Hom</th><th>Sex</th><th>Phenotype</th><th></th></tr></thead>
             <tbody></tbody></table>`);
         const tbody = $("tbody", table);
 
@@ -188,6 +198,7 @@ class CohortMembershipEditor {
                 <td class="drag-handle" title="Drag to reorder">&#8942;&#8942;</td>
                 <td class="sample-name"><a href="${sample.url}">${escapeHtml(sample.name)}</a>${newChip}</td>
                 <td class="vcf-name">${escapeHtml(sample.vcf_name)}</td>
+                <td>${TableFormat.variantContents(sample.variant_contents)}</td>
                 <td class="num">${sample.het_hom || "N/A"}</td>
                 <td>${escapeHtml(sample.sex)}</td>
                 <td class="sample-phenotype">${patientPhenotypeHtml(this.patientPhenotypes[sample.patient_id])}</td>
@@ -195,7 +206,7 @@ class CohortMembershipEditor {
             </tr>`);
         }
         if (!this.order.length) {
-            tbody.append('<tr><td colspan="8" class="text-muted">No samples - add some below.</td></tr>');
+            tbody.append('<tr><td colspan="9" class="text-muted">No samples - add some below.</td></tr>');
         }
 
         this.tableContainer.empty().append(table);

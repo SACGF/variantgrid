@@ -1,8 +1,10 @@
 from dal import forward
 from django import forms
+from django.core.validators import URLValidator
 from django.forms.widgets import HiddenInput, TextInput
 
 from genes.custom_text_gene_list import create_custom_text_gene_list
+from genes.enums import PanelAppConfidence
 from genes.models import (
     CustomTextGeneList,
     GeneAnnotationRelease,
@@ -18,8 +20,15 @@ from snpdb.forms import BaseDeclareForm, GenomeBuildAutocompleteForwardMixin
 
 
 class GeneListForm(forms.ModelForm, ROFormMixin):
+    url = forms.URLField(required=False, empty_value=None,
+                         validators=[URLValidator(schemes=["http", "https"])])
+
     def __init__(self, *args, **kwargs):
+        user = kwargs.pop("user")
         super().__init__(*args, **kwargs)
+        # Group write permission lets others edit the list, but only the owner (or an admin) hands it on
+        if not (user.is_superuser or user == self.instance.user):
+            self.fields["user"].disabled = True
         if not self.instance.error_message:
             self.fields["error_message"].widget.attrs.update({"rows": 1, "cols": 20})
 
@@ -28,7 +37,6 @@ class GeneListForm(forms.ModelForm, ROFormMixin):
         fields = ['category', 'name', 'user', 'error_message', 'locked', 'url']
         read_only = ('category', 'error_message', 'locked')
         widgets = {"name": TextInput(),
-                   "url": TextInput(),
                    "user": ModelSelect2(url='user_autocomplete',
                                         attrs={'data-placeholder': 'User...'})}
 
@@ -109,6 +117,16 @@ class UserGeneListForm(forms.Form):
     gene_list = forms.ModelChoiceField(queryset=GeneList.objects.all(),
                                        widget=ModelSelect2(url='gene_list_autocomplete',
                                                            attrs={'data-placeholder': 'Gene List...'}))
+
+
+class PanelAppGeneListForm(forms.Form):
+    """ A panel from any PanelApp server, to create a gene list from """
+    panel_app_panel = forms.ModelChoiceField(label="PanelApp panel",
+                                             queryset=PanelAppPanel.objects.filter(deleted=False),
+                                             widget=ModelSelect2(url='panel_app_panel_autocomplete',
+                                                                 attrs={'data-placeholder': 'PanelApp panel...'}))
+    min_confidence = forms.ChoiceField(label="Minimum confidence", choices=PanelAppConfidence.choices,
+                                       initial=PanelAppConfidence.LOW)
 
 
 class GeneListCategoryAutocompleteForm(forms.Form):

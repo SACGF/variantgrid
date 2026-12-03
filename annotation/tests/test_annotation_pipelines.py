@@ -29,14 +29,21 @@ from annotation.models.models_annotation_run import (
 from annotation.pipelines import blocking_pipeline_types, enabled_pipeline_types, get_runner
 from annotation.tasks.annotation_scheduler_task import (
     COUNT_LEASE_PREFIX,
+    _create_missing_runs,
     _dispatchable_runs_qs,
-    _handle_variant_annotation_version,
+    _scheduled_pipeline_versions,
     count_annotation_runs,
+    subdivide_annotation_run_range,
 )
 from genes.enums import AnnotationConsortium
+from library.genomics.vcf_enums import VCFSymbolicAllele
 from library.utils import execute_cmd
-from snpdb.models import GenomeBuild
-from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
+from snpdb.models import GenomeBuild, VariantCoordinate
+from snpdb.tests.utils.vcf_testing_utils import (
+    slowly_create_test_variant,
+    slowly_create_test_variant_from_coordinate,
+)
+from variantgrid.deployment_validation.tool_version_checks import check_pipeline_versions_installed
 
 ANNOTSV = VariantAnnotationPipelineType.ANNOTSV
 STANDARD = VariantAnnotationPipelineType.STANDARD
@@ -56,6 +63,9 @@ class AnnotSVPipelineTestCase(TestCase):
         cls.vav = VariantAnnotationVersion.objects.create(**kwargs)
         cls.av = AnnotationVersion.objects.create(genome_build=cls.grch37, variant_annotation_version=cls.vav)
 
+    def _schedule_existing_locks(self):
+        _create_missing_runs(self.vav, _scheduled_pipeline_versions(self.grch37))
+
     def _make_lock(self):
         return AnnotationRangeLock.objects.create(version=self.vav, min_variant=self.variants[0],
                                                   max_variant=self.variants[1], count=100)
@@ -71,6 +81,38 @@ class AnnotSVPipelineTestCase(TestCase):
             pipeline_type=ANNOTSV, genome_build=self.grch37, code_version=code_version,
             data_version=None, defaults={"status": status})
         return pipeline_version
+
+    def _run_types(self, lock) -> set:
+        return set(lock.annotationrun_set.values_list("pipeline_type", flat=True))
+
+    def test_subdivide_replaces_only_the_run_and_its_dependents(self):
+        lock = self._make_lock()
+        standard_run = AnnotationRun.objects.create(annotation_range_lock=lock, pipeline_type=STANDARD)
+        standard_run.dump_count = 0
+        standard_run.save()
+        sv_run, annotsv_run = self._make_runs(lock)
+
+        bottom_sv_run = subdivide_annotation_run_range(sv_run, minimum_size=0)
+
+        self.assertTrue(AnnotationRun.objects.filter(pk=standard_run.pk, annotation_range_lock=lock).exists())
+        self.assertFalse(AnnotationRun.objects.filter(pk__in=[sv_run.pk, annotsv_run.pk]).exists())
+        self.assertEqual(bottom_sv_run.annotation_range_lock, lock)
+        self.assertEqual(bottom_sv_run.pipeline_type, STRUCTURAL)
+        self.assertEqual(self._run_types(lock), {STANDARD, STRUCTURAL, ANNOTSV})
+        top_lock = AnnotationRangeLock.objects.get(version=self.vav, min_variant=self.variants[1])
+        self.assertEqual(self._run_types(top_lock), {STANDARD, STRUCTURAL, ANNOTSV})
+        self.assertEqual(top_lock.annotationrun_set.get(pipeline_type=ANNOTSV).pipeline_version,
+                         annotsv_run.pipeline_version)
+
+    def test_subdivide_refused_while_another_run_is_in_flight(self):
+        lock = self._make_lock()
+        sv_run, _ = self._make_runs(lock)
+        AnnotationRun.objects.create(annotation_range_lock=lock, pipeline_type=STANDARD, task_id="running")
+
+        with self.assertRaises(ValueError):
+            subdivide_annotation_run_range(sv_run, minimum_size=0)
+        self.assertTrue(AnnotationRun.objects.filter(pk=sv_run.pk).exists())
+        self.assertEqual(AnnotationRangeLock.objects.filter(version=self.vav).count(), 1)
 
     def test_annotsv_run_waits_for_sv_vep_run(self):
         lock = self._make_lock()
@@ -107,6 +149,40 @@ class AnnotSVPipelineTestCase(TestCase):
         self.assertIn(STANDARD, blocking_pipeline_types())
         self.assertIn(STRUCTURAL, blocking_pipeline_types())
 
+    def _count(self, annotation_run):
+        token = f"{COUNT_LEASE_PREFIX}test"  # lease it to the count lane, as _dispatch_counts would
+        AnnotationRun.objects.filter(pk=annotation_run.pk).update(
+            leased_by=token, lease_expires=timezone.now() + timedelta(seconds=60))
+        count_annotation_runs([annotation_run.pk], token)
+        annotation_run.refresh_from_db()
+
+    def test_count_records_longest_variant_symbolic_or_explicit(self):
+        """ #2749: a symbolic variant's length is its svlen; an explicit one has no svlen and is measured
+            on its sequences. The longest of either kind is what explains a run that struggled. """
+        deletion = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="1", position=200000, ref="A", alt=VCFSymbolicAllele.DEL, svlen=-5_000),
+            self.grch37)
+        explicit_insertion = slowly_create_test_variant("1", 300000, "A", "A" + "C" * 6_000, self.grch37)
+        lock = AnnotationRangeLock.objects.create(version=self.vav, min_variant=deletion,
+                                                  max_variant=explicit_insertion, count=2)
+        sv_run, _ = self._make_runs(lock)
+        standard_run = AnnotationRun.objects.create(annotation_range_lock=lock, pipeline_type=STANDARD)
+        self._count(sv_run)
+        self._count(standard_run)
+        self.assertEqual((sv_run.count, sv_run.max_variant_length), (1, 5_000))
+        self.assertEqual((standard_run.count, standard_run.max_variant_length), (1, 6_001))
+
+        longer_deletion = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="1", position=400000, ref="A", alt=VCFSymbolicAllele.DEL, svlen=-50_000),
+            self.grch37)
+        lock.max_variant = longer_deletion
+        lock.save()
+        _reset_run_counts_after_extend(lock)
+        sv_run.refresh_from_db()
+        self.assertIsNone(sv_run.max_variant_length)
+        self._count(sv_run)
+        self.assertEqual((sv_run.count, sv_run.max_variant_length), (2, 50_000))
+
     def _finish_vep_runs(self, lock):
         for pipeline_type in (STANDARD, STRUCTURAL, VariantAnnotationPipelineType.GENE_LEVEL):
             run = AnnotationRun.objects.create(annotation_range_lock=lock, pipeline_type=pipeline_type)
@@ -115,15 +191,15 @@ class AnnotSVPipelineTestCase(TestCase):
 
     @override_settings(ANNOTATION_ANNOTSV_ENABLED=True)
     def test_enabling_annotsv_creates_runs_for_existing_locks(self):
-        """ #720's backfill: enabling the pipeline makes the scheduler's orphaned-lock repair create an
-            ANNOTSV run for every lock that already finished VEP. """
+        """ #720's backfill: enabling the pipeline makes the scheduler create an ANNOTSV run for every lock
+            that already finished VEP. """
         lock = self._make_lock()
         self._finish_vep_runs(lock)
         active = self._make_pipeline_version("3.5.8")
         self.assertFalse(AnnotationRun.objects.filter(annotation_range_lock=lock,
                                                       pipeline_type=ANNOTSV).exists())
 
-        _handle_variant_annotation_version(self.vav)
+        self._schedule_existing_locks()
 
         self.assertEqual(AnnotationRun.objects.get(annotation_range_lock=lock,
                                                    pipeline_type=ANNOTSV).pipeline_version, active)
@@ -136,7 +212,7 @@ class AnnotSVPipelineTestCase(TestCase):
         lock = self._make_lock()
         self._finish_vep_runs(lock)
         old_version = self._make_pipeline_version("3.5.8")
-        _handle_variant_annotation_version(self.vav)
+        self._schedule_existing_locks()
         old_run = AnnotationRun.objects.get(annotation_range_lock=lock, pipeline_type=ANNOTSV)
         old_run.dump_count = 0
         old_run.save()
@@ -144,12 +220,12 @@ class AnnotSVPipelineTestCase(TestCase):
 
         new_version = self._make_pipeline_version("3.5.9", status=AnnotationPipelineVersion.Status.NEW)
         # Registered but not promoted - nothing is scheduled against it yet
-        _handle_variant_annotation_version(self.vav)
+        self._schedule_existing_locks()
         self.assertEqual(AnnotationRun.objects.filter(annotation_range_lock=lock,
                                                       pipeline_type=ANNOTSV).count(), 1)
 
         new_version.promote_to_active()
-        _handle_variant_annotation_version(self.vav)
+        self._schedule_existing_locks()
 
         runs = AnnotationRun.objects.filter(annotation_range_lock=lock, pipeline_type=ANNOTSV)
         self.assertEqual({r.pipeline_version for r in runs}, {old_version, new_version})
@@ -165,7 +241,7 @@ class AnnotSVPipelineTestCase(TestCase):
         lock = self._make_lock()
         self._finish_vep_runs(lock)
 
-        _handle_variant_annotation_version(self.vav)
+        self._schedule_existing_locks()
 
         self.assertFalse(AnnotationRun.objects.filter(annotation_range_lock=lock,
                                                       pipeline_type=ANNOTSV).exists())
@@ -174,20 +250,27 @@ class AnnotSVPipelineTestCase(TestCase):
     def test_annotsv_runs_not_created_while_disabled(self):
         self.assertNotIn(ANNOTSV, enabled_pipeline_types())
         lock = self._make_lock()
-        _handle_variant_annotation_version(self.vav)
+        self._schedule_existing_locks()
         self.assertFalse(AnnotationRun.objects.filter(annotation_range_lock=lock,
                                                       pipeline_type=ANNOTSV).exists())
 
-    @override_settings(ANNOTATION_VEP_SV_MAX_SIZE=1000)
+    @override_settings(ANNOTATION_VEP_SV_MAX_SIZE=10_000)
     def test_annotsv_does_not_inherit_veps_sv_size_cap(self):
         """ AnnotSV was fed the VEP dump, so it never saw SVs above ANNOTATION_VEP_SV_MAX_SIZE - the ones
             its ACMG ranking is for. Its own dump applies no such cap. """
-        lock = self._make_lock()
+        small_sv, large_sv = [
+            slowly_create_test_variant_from_coordinate(
+                VariantCoordinate(chrom="1", position=200000, ref="A", alt=VCFSymbolicAllele.DEL, svlen=svlen),
+                self.grch37)
+            for svlen in (-5_000, -50_000)  # both above the version's structural_variant_min_size
+        ]
+        lock = AnnotationRangeLock.objects.create(version=self.vav, min_variant=small_sv, max_variant=large_sv,
+                                                  count=2)
         sv_run, annotsv_run = self._make_runs(lock)
-        # VEPRunner adds the abs_svlen annotation solely to apply the cap
-        self.assertIn("abs_svlen", get_runner(STRUCTURAL).get_variants_qs(sv_run).query.annotations)
-        self.assertNotIn("abs_svlen", get_runner(ANNOTSV).get_variants_qs(annotsv_run).query.annotations)
-
+        sv_variant_ids = set(get_runner(STRUCTURAL).get_variants_qs(sv_run).values_list("pk", flat=True))
+        annotsv_variant_ids = set(get_runner(ANNOTSV).get_variants_qs(annotsv_run).values_list("pk", flat=True))
+        self.assertEqual(sv_variant_ids, {small_sv.pk})
+        self.assertEqual(annotsv_variant_ids, {small_sv.pk, large_sv.pk})
 
     def test_merge_leaves_a_superseded_run_alone(self):
         """ A merge reopens empty-finished runs so the larger range gets re-counted, but a run left
@@ -307,6 +390,58 @@ class RegisterPipelineVersionViewTest(TestCase):
             self.client.post(reverse("variant_annotation_runs"), {post_name: "1"})
         self.assertFalse(AnnotationPipelineVersion.objects.filter(pipeline_type=ANNOTSV,
                                                                  genome_build=t2t).exists())
+
+
+@override_settings(ANNOTATION_ANNOTSV_ENABLED=True,
+                   ANNOTATION_ANNOTSV_GENOME_BUILD={"GRCh37": "GRCh37"},
+                   ANNOTATION_ANNOTSV_BUNDLE_VERSION="3.5")
+class InstalledPipelineVersionTest(TestCase):
+    """ #2886: installing a new AnnotSV has to be noticed by deployment_check and the runs page, rather than
+        first showing up as its runs refused by check_tool_version. """
+
+    def setUp(self):
+        super().setUp()
+        self.genome_build = GenomeBuild.get_name_or_alias("GRCh37")
+        self.check_name = f"{ANNOTSV.label} version ({self.genome_build})"
+        AnnotationPipelineVersion.objects.create(
+            pipeline_type=ANNOTSV, genome_build=self.genome_build, code_version="3.5.10",
+            data_version="3.5", status=AnnotationPipelineVersion.Status.ACTIVE)
+
+    def _deployment_check_warning(self, installed_version: str):
+        with mock.patch("annotation.pipelines.annotsv.get_annotsv_command_line_version",
+                        return_value=installed_version):
+            check = check_pipeline_versions_installed()[self.check_name]
+        self.assertTrue(check["valid"])  # a warning: the upgrader runs deployment_check --die-if-invalid
+        return check.get("warning")
+
+    def test_installed_active_version_has_no_warning(self):
+        self.assertIsNone(self._deployment_check_warning("3.5.10"))
+
+    def test_unregistered_install_warns_to_register(self):
+        warning = self._deployment_check_warning("3.5.10-vg4")
+        self.assertIn("3.5.10-vg4/3.5 is not registered", warning)
+        self.assertIn("create_new_annotation_pipeline_version --pipeline-type=A --genome-build=GRCh37", warning)
+
+    def test_registered_new_install_warns_to_promote(self):
+        AnnotationPipelineVersion.objects.create(
+            pipeline_type=ANNOTSV, genome_build=self.genome_build, code_version="3.5.10-vg4",
+            data_version="3.5", status=AnnotationPipelineVersion.Status.NEW)
+        self.assertIn("registered as NEW", self._deployment_check_warning("3.5.10-vg4"))
+
+    def test_unreadable_install_warns_rather_than_failing(self):
+        with mock.patch("annotation.pipelines.annotsv.get_annotsv_command_line_version",
+                        side_effect=FileNotFoundError("/fake/AnnotSV")):
+            check = check_pipeline_versions_installed()[self.check_name]
+        self.assertIn("couldn't read the installed version", check["warning"])
+
+    def test_runs_page_offers_register_for_an_unregistered_install(self):
+        user = User.objects.create_superuser("installed_test_admin", "installed@test.com", "password")
+        self.client.force_login(user)
+        with mock.patch("annotation.pipelines.annotsv.get_annotsv_command_line_version",
+                        return_value="3.5.10-vg4"):
+            response = self.client.get(reverse("variant_annotation_runs"))
+        self.assertContains(response, "3.5.10-vg4/3.5 is not registered")
+        self.assertContains(response, f"register-pipeline-version-{ANNOTSV}-{self.genome_build.name}")
 
 
 class ExecuteCmdTimeoutTest(TestCase):

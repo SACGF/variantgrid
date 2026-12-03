@@ -21,13 +21,17 @@ from django.contrib.auth.models import User
 from django.db.models import Q, TextChoices
 from django.db.models.enums import IntegerChoices
 
-from library.guardian_utils import all_users_group, public_group
+from library.guardian_utils import all_users_group, public_group, user_in_group
 from library.utils import ChoicesEnum
 from snpdb.enums.snpdb_enums import (  # noqa: F401 - re-exported, see module docstring
     AlleleOriginBucket,
     ClinicalSignificance,
     SomaticClinicalSignificance,
 )
+
+if typing.TYPE_CHECKING:
+    from classification.models.classification import Classification
+    from snpdb.models.models import Lab
 
 CRITERIA_NOT_MET = 'NM'
 CRITERIA_NOT_APPLICABLE = 'NA'
@@ -49,7 +53,7 @@ class OverlapOverrideStatus(IntegerChoices):
 
 class OverlapStatus(IntegerChoices):
     NO_CONTRIBUTIONS = 0, "No contributions"
-    NO_COUNTING_CONTRIBUTIONS = 10, "No counting contributions" # used if only Risk Factor or Drug Risk
+    NO_COUNTING_CONTRIBUTIONS = 10, "No comparable contributions" # used if only Risk Factor or Drug Risk
     SINGLE_SUBMITTER = 20, "Single submitter"
     EXACT_AGREEMENT = 30, "Exact agreement"
     TERMINOLOGY_DIFFERENCES = 40, "Terminology differences"  # e.g. P vs O
@@ -455,9 +459,9 @@ class ShareLevel(ChoicesEnum):
             case _ if self.is_discordant_level:
                 return True
             case ShareLevel.ORGANISATION:
-                return user.groups.filter(name=lab.group_institution).exists()
+                return user_in_group(user, lab.group_institution)
             case ShareLevel.LAB:
-                return user.groups.filter(name=lab.group).exists()
+                return user_in_group(user, lab.group)
             case _:
                 raise ValueError(f"Unhandled share level {self}")
 
@@ -537,15 +541,9 @@ ShareLevel.ALL_LEVELS = [ShareLevel.CURRENT_USER, ShareLevel.LAB, ShareLevel.ORG
 ShareLevel.DISCORDANT_LEVEL_KEYS = {ShareLevel.ALL_USERS.value, ShareLevel.PUBLIC.value}
 
 
-class ForceUpdate(str, Enum):
-    # NONE = None - when we've got default behaviour
-    SOURCE = 'source'  # supports changing source_id and curation_date
-    # ALL (in future might support this for updating of genome_build or other immutable fields)
-
-
 class SubmissionSource(str, Enum):
     FORM = 'form'
-    CONSENSUS = 'consensus'  # now is copy from latest
+    CONSENSUS = 'consensus'  # copied from the latest classification
     API = 'api'
     VARIANT_GRID = 'variantgrid'
 

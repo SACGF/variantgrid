@@ -71,7 +71,6 @@ class AllVariantsNodeView(NodeView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['num_samples_for_build'] = self.object.num_samples_for_build
-        context["gene_level_enabled"] = settings.VARIANT_GENE_LEVEL_ENABLED
         context["max_variant_id"] = self.object.max_variant_id
         return context
 
@@ -83,6 +82,7 @@ class AllVariantsNodeView(NodeView):
         if self.object.version == 0:
             form_initial["min_het_or_hom_count"] = 1
         form_initial["contigs"] = self.object.allvariantsnodecontig_set.all().values_list("contig", flat=True)
+        form_initial["cytobands"] = self.object.allvariantsnodecytoband_set.all().values_list("cytoband", flat=True)
         return form_initial
 
     def get_form_kwargs(self):
@@ -197,6 +197,7 @@ class IntersectionNodeView(NodeView):
     def _get_form_initial(self):
         form_initial = super()._get_form_initial()
         form_initial["contigs"] = self.object.intersectionnodecontig_set.all().values_list("contig", flat=True)
+        form_initial["cytobands"] = self.object.intersectionnodecytoband_set.all().values_list("cytoband", flat=True)
         return form_initial
 
     def get_form_kwargs(self):

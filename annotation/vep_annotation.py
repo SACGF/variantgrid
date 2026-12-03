@@ -1,7 +1,8 @@
 """
 Running VEP: get_vep_command builds the command line from settings.ANNOTATION[build] (plugins,
 custom files, cache) for a pipeline type, run_vep executes it, get_vep_version reads the installed
-versions, and vep_dict_to_variant_annotation_version_kwargs turns those into the fields a
+versions (get_cached_vep_variant_annotation_version_kwargs through the shared cache, for the web), and
+vep_dict_to_variant_annotation_version_kwargs turns those into the fields a
 VariantAnnotationVersion records. The vep_check_* functions guard an annotated file against a
 version drift (VEPVersionMismatchError). Column mapping is vep_columns.py; the runs themselves are
 scheduled in annotation/tasks/.
@@ -16,21 +17,32 @@ from shlex import shlex
 from typing import Optional
 
 from django.conf import settings
+from django.core.cache import cache
 
 from annotation import vep_columns
 from annotation.enums import VariantAnnotationPipelineType, VEPCustom, VEPPlugin
 from annotation.fake_data import get_fake_vep_version
 from annotation.vep_columns import VEPColumnDef
 from annotation.vep_config import (
+    SETTINGS_SNAPSHOT_FIELDS,
+    SettingRole,
+    VAVSettingContext,
     VEPConfig,
     parse_cosmic_version_from_filename,
     parse_gnomad_version_from_filename,
+    vav_settings_kwargs,
     vep_component_version_kwargs,
 )
 from genes.enums import AnnotationConsortium
+from library.constants import DAY_SECS
 from library.utils import execute_cmd
 from library.utils.file_utils import get_extension_without_gzip, mk_path_for_file, open_handle_gzip
 from snpdb.models.models_genome import GenomeBuild
+
+# Plugins in annotation/annotation_data/generate_annotation rather than Ensembl's VEP_plugins. download_annotation_data
+# installs these over whatever the plugins dir holds, so a fix can ship ahead of Ensembl: UTRAnnotator carries
+# Ensembl/VEP_plugins#869 (every 5' UTR effect reported, deterministically), which Ensembl's plugin does only with all=1
+_VARIANTGRID_VEP_PLUGINS = {"Grantham", "UTRAnnotator"}
 
 
 class VEPVersionMismatchError(ValueError):
@@ -48,7 +60,8 @@ def _get_dbnsfp_plugin_command(genome_build: GenomeBuild, vc: VEPConfig):
     return f"dbNSFP,{dbnsfp_data_path},{','.join(fields)}"
 
 
-def _get_custom_params_list(cvf_list: list[VEPColumnDef], prefix, data_path) -> list:
+def _get_custom_params_list(cvf_list: list[VEPColumnDef], prefix, data_path,
+                            sv_overlap_min_fraction: float) -> list:
     """ All our deployments are VEP >= 110 so we can use key/value pairs """
     int_vep_version = int(settings.ANNOTATION_VEP_VERSION)
     if int_vep_version < 110:
@@ -74,8 +87,8 @@ def _get_custom_params_list(cvf_list: list[VEPColumnDef], prefix, data_path) -> 
         if prefix in ["gnomAD_SV", "gnomAD_SV_name"]:
             del params["fields"]  # Leave fields blank so that it uses ID
             params["type"] = "overlap"
-            overlap_cutoff = str(int(100 * settings.ANNOTATION_VEP_SV_OVERLAP_MIN_FRACTION))
-            params["overlap_cutoff"] = overlap_cutoff
+            # VEP checks the cutoff on the gnomAD SV only; SVOverlapProcessor checks our side (#2589)
+            params["overlap_cutoff"] = str(int(100 * sv_overlap_min_fraction))
             params["same_type"] = "1"
 
             # gnomad_sv_name doesn't have any fields
@@ -108,7 +121,6 @@ def _get_custom_params_list(cvf_list: list[VEPColumnDef], prefix, data_path) -> 
         params["format"] = fmt
 
     command = ",".join([f"{k}={v}" for k, v in params.items()])
-    logging.info(command)
     return ["--custom", command]
 
 
@@ -285,6 +297,10 @@ def get_vep_command(vcf_filename, output_filename, genome_build: GenomeBuild, an
     else:
         plugin_data_func = {}  # No plugins for SVs
 
+    # Overlap comes from the version so re-annotating an existing one matches how it was made
+    sv_overlap_min_fraction = settings.ANNOTATION_VEP_SV_OVERLAP_MIN_FRACTION
+    if variant_annotation_version is not None and variant_annotation_version.sv_overlap_min_fraction is not None:
+        sv_overlap_min_fraction = variant_annotation_version.sv_overlap_min_fraction
     # Custom - filter_for(vep_config=vc) drops anything whose data file isn't configured,
     # so we don't need to probe vc[prefix_lc] separately.
     for vep_custom in VEPCustom:
@@ -301,20 +317,62 @@ def get_vep_command(vcf_filename, output_filename, genome_build: GenomeBuild, an
         )
         if cvf_list:
             cfg = vc[prefix.lower()]
-            cmd.extend(_get_custom_params_list(cvf_list, prefix, cfg))
+            cmd.extend(_get_custom_params_list(cvf_list, prefix, cfg, sv_overlap_min_fraction))
 
     for vep_plugin, plugin_arg_func in plugin_data_func.items():
         # Skip plugins that don't apply to this build per their VEPColumnDef genome_builds
         # config (e.g. GRCh38-only plugins on GRCh37) so we never probe for their data.
         if not vep_columns.plugin_applies_to_build(vep_plugin, genome_build.name):
             continue
+        if not vep_columns.plugin_has_data_files(vep_plugin, vc):
+            continue
         try:
             cmd.extend(["--plugin", plugin_arg_func()])
         except Exception as e:
-            logging.warning(e)
-            logging.warning("No annotation set for plugin: %s", vep_plugin)
+            logging.warning("%s: skipping VEP plugin %s: %r", genome_build.name, vep_plugin.label, e)
 
     return cmd
+
+
+def get_vep_plugin_files(genome_build: GenomeBuild) -> dict[str, str]:
+    """ plugin name -> the .pm a STANDARD VEP run on this build loads """
+    vep_command = get_vep_command("in.vcf", "out.vcf", genome_build, genome_build.annotation_consortium,
+                                  VariantAnnotationPipelineType.STANDARD)
+    plugin_files = {}
+    for flag, plugin_arg in pairwise(vep_command):
+        if flag == "--plugin":
+            plugin_name = plugin_arg.split(",")[0]
+            plugin_files[plugin_name] = os.path.join(settings.ANNOTATION_VEP_PLUGINS_DIR, f"{plugin_name}.pm")
+    return plugin_files
+
+
+def is_variantgrid_vep_plugin(plugin_name: str) -> bool:
+    return plugin_name in _VARIANTGRID_VEP_PLUGINS
+
+
+def _perl_code_lines(filename: str) -> list[bytes]:
+    """ The file's lines without the whole-line comments, so a comment edit isn't a different plugin """
+    with open(filename, "rb") as f:
+        return [line for line in f if not line.lstrip().startswith(b"#")]
+
+
+def installed_vep_plugin_is_ours(plugin_name: str) -> bool:
+    """ Whether the .pm in the plugins dir is this checkout's copy of a plugin we serve - the one
+        download_annotation_data installs, the same code line for line (comment lines may differ) """
+    source = os.path.join(os.path.dirname(__file__), "annotation_data", "generate_annotation", f"{plugin_name}.pm")
+    installed = os.path.join(settings.ANNOTATION_VEP_PLUGINS_DIR, f"{plugin_name}.pm")
+    if not os.path.exists(installed):
+        return False
+    return _perl_code_lines(source) == _perl_code_lines(installed)
+
+
+def get_vep_plugin_url(plugin_name: str) -> str:
+    """ Ensembl's VEP_plugins branch for the installed VEP, or our repo for a plugin Ensembl doesn't have """
+    if is_variantgrid_vep_plugin(plugin_name):
+        return ("https://raw.githubusercontent.com/SACGF/variantgrid/refs/heads/master/annotation/annotation_data/"
+                f"generate_annotation/{plugin_name}.pm")
+    return (f"https://raw.githubusercontent.com/Ensembl/VEP_plugins/release/{settings.ANNOTATION_VEP_VERSION}/"
+            f"{plugin_name}.pm")
 
 
 def get_missing_vep_files(genome_build: GenomeBuild) -> dict[str, str]:
@@ -327,13 +385,8 @@ def get_missing_vep_files(genome_build: GenomeBuild) -> dict[str, str]:
         if rel_path is not None:
             check_files[key] = vep_config[key]
 
-    vep_command = get_vep_command("in.vcf", "out.vcf", genome_build, genome_build.annotation_consortium,
-                                  VariantAnnotationPipelineType.STANDARD)
-    for flag, plugin_arg in pairwise(vep_command):
-        if flag == "--plugin":
-            plugin_name = plugin_arg.split(",")[0]
-            check_files[f"plugin {plugin_name}"] = os.path.join(settings.ANNOTATION_VEP_PLUGINS_DIR,
-                                                                f"{plugin_name}.pm")
+    for plugin_name, filename in get_vep_plugin_files(genome_build).items():
+        check_files[f"plugin {plugin_name}"] = filename
     return {key: filename for key, filename in check_files.items() if not os.path.exists(filename)}
 
 
@@ -459,14 +512,8 @@ def vep_dict_to_variant_annotation_version_kwargs(vep_config, vep_version_dict: 
     kwargs["vep_cache"] = vep_config.cache_version
     kwargs["annotation_consortium"] = vep_config.annotation_consortium
     kwargs["columns_version"] = vep_config.columns_version
-    distance = getattr(settings, "ANNOTATION_VEP_DISTANCE", None)
-    if distance is None:
-        distance = 5000
-    kwargs["distance"] = distance
-    kwargs["structural_variant_min_size"] = settings.ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE
-
-    if vep_config.annotation_consortium == AnnotationConsortium.ENSEMBL:
-        kwargs["gencode_subset"] = getattr(settings, "ANNOTATION_VEP_ENSEMBL_GENCODE", None)
+    kwargs.update(vav_settings_kwargs(VAVSettingContext.for_vep_config(vep_config),
+                                      SettingRole.PIN, SettingRole.SNAPSHOT))
 
     # Plugins are optional
     try:
@@ -587,6 +634,20 @@ def get_vep_variant_annotation_version_kwargs(genome_build: GenomeBuild):
     return kwargs
 
 
+def get_cached_vep_variant_annotation_version_kwargs(genome_build: GenomeBuild):
+    """ get_vep_variant_annotation_version_kwargs for display: the VEP version is held in the shared cache for a
+        day, so the web runs VEP once per build rather than once per gunicorn process """
+    vep_config = VEPConfig(genome_build)
+    if settings.ANNOTATION_VEP_FAKE_VERSION:
+        return get_fake_vep_version(genome_build, vep_config.annotation_consortium, vep_config.columns_version)
+
+    cache_key = f"vep_version_{genome_build.name}_{vep_config.annotation_consortium}"
+    if (vep_version_dict := cache.get(cache_key)) is None:
+        vep_version_dict = get_vep_version(genome_build, vep_config.annotation_consortium)
+        cache.set(cache_key, vep_version_dict, DAY_SECS)
+    return vep_dict_to_variant_annotation_version_kwargs(vep_config, vep_version_dict)
+
+
 def get_vep_version_from_vcf(output_filename):
     VEP_VERSIONS_LINE_START = "##VEP="
 
@@ -621,14 +682,9 @@ def vep_parse_version_line(line):
 
 
 def _vep_check_version_match(variant_annotation_version, vep_version_kwargs: dict, vep_version_desc: str):
-    # 'gencode_subset' and 'distance' are settings-snapshot fields: they are read from settings at VAV
-    # creation and stored on the VAV, and are not recorded in the VEP annotated VCF header. Both check
-    # callers re-derive them from live settings (see vep_dict_to_variant_annotation_version_kwargs), so
-    # comparing them here can only produce false mismatches when a setting changes after the VAV was
-    # created - exclude them from every version-match check.
-    vep_version_kwargs = dict(vep_version_kwargs)
-    for snapshot_field in ("gencode_subset", "distance"):
-        vep_version_kwargs.pop(snapshot_field, None)
+    # Settings snapshots are read off the version wherever they're used, so a setting changed since it was made
+    # doesn't change what it produces - comparing them to live settings could only be a false mismatch
+    vep_version_kwargs = {k: v for k, v in vep_version_kwargs.items() if k not in SETTINGS_SNAPSHOT_FIELDS}
     for k, v in vep_version_kwargs.items():
         version_value = getattr(variant_annotation_version, k)
         if version_value != v:

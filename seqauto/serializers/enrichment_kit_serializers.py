@@ -36,7 +36,13 @@ class EnrichmentKitSerializer(serializers.ModelSerializer):
 
     @staticmethod
     def get_from_data(data):
-        return EnrichmentKit.objects.get(name=data["name"], version=data["version"])
+        """ The kit must already have been created (api/v1/enrichment_kit) """
+        name, version = data["name"], data["version"]
+        try:
+            return EnrichmentKit.objects.get(name=name, version=version)
+        except EnrichmentKit.DoesNotExist as exc:
+            raise serializers.ValidationError(
+                f"EnrichmentKit '{name}' version {version} not found - create it at api/v1/enrichment_kit first") from exc
 
     def get_enrichment_kit_type(self, obj) -> str:
         return obj.get_enrichment_kit_type_display()

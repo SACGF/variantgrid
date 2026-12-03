@@ -2,16 +2,18 @@
 Creating the VCF and Sample rows from an uploaded file's header: create_vcf_from_uploaded_vcf and
 create_vcf_from_vcf read the header only, resolve_genome_build (header, then what was declared at
 upload, then the source's fallback), configure_vcf_from_header binds the sample FORMAT fields
-(overridable per source through VCFSourceSettings in handle_vcf_source), create_cohort_genotype_collection_from_vcf
-makes the automatic cohort, and create_backend_vcf_links attaches SeqAuto records. import_vcf_file
-is the per-split-file genotype import that runs in parallel. Steps are wired in
-upload/import_task_factories/.
+(overridable per source through VCFSourceSettings in handle_vcf_source), clear_format_fields_not_in_records
+unbinds the ones no record uses once preprocess has read them all, set_sample_ploidy_from_header keeps a
+ploidy caller's sex karyotype, create_cohort_genotype_collection_from_vcf makes the automatic cohort, and
+uploaded_vcf_configured_signal lets seqauto link sequencing records. import_vcf_file is the per-split-file
+genotype import that runs in parallel. Steps are wired in upload/import_task_factories/.
 """
 import logging
 import os
 import re
 import sys
 import traceback
+from dataclasses import asdict
 from typing import Any, Optional
 
 import cyvcf2
@@ -21,22 +23,13 @@ from django.db.models.query_utils import Q
 from django.urls.base import reverse
 from django.utils import timezone
 
+from library.genomics.ploidy_vcf_header import read_ploidy_header
 from library.genomics.vcf_enums import VCFConstant
 from library.guardian_utils import assign_permission_to_user_and_groups
-from library.utils import get_single_element, invert_dict
-from patients.enums import MatchStatus
+from library.utils import invert_dict
 from patients.external_references import ExternalReference, resolve_reference
 from patients.models import Extraction
-from seqauto.models import (
-    DragenTSO500CombinedVariantOutput,
-    JointCalledVCF,
-    QCGeneList,
-    SampleFromSequencingSample,
-    SingleSampleVCF,
-    VCFFromSequencingRun,
-)
-from seqauto.signals.signals_list import backend_vcf_import_start_signal
-from snpdb.enums import ImportSource, ImportStatus, VariantOrigin, VCFInfoTypes
+from snpdb.enums import ImportStatus, VCFInfoTypes
 from snpdb.models import (
     VCF,
     AbstractVCFField,
@@ -49,6 +42,7 @@ from snpdb.models import (
     VCFSourceSettings,
 )
 from snpdb.models.models_genome import GenomeBuild
+from snpdb.models.models_vcf import SamplePloidy
 from snpdb.tasks.cohort_genotype_tasks import create_cohort_genotype_collection
 from snpdb.vcf_utils import (
     cyvcf2_get_contig_lengths_dict,
@@ -57,7 +51,6 @@ from snpdb.vcf_utils import (
 )
 from upload.enums import UploadStepTaskType, VCFPipelineStage
 from upload.models import (
-    BackendVCF,
     FileUpload,
     PipelineFailedJobTerminateEarlyException,
     SimpleVCFImportInfo,
@@ -66,6 +59,7 @@ from upload.models import (
     UploadStep,
 )
 from upload.models.models import UploadUserError
+from upload.signals.signals import uploaded_vcf_configured_signal
 from upload.tasks.vcf.import_sql_copy_task import ImportModifiedImportedVariantSQLCopyTask
 from upload.upload_metadata import (
     SAMPLE_EXTRACTIONS,
@@ -76,9 +70,6 @@ from upload.upload_metadata import (
 from upload.vcf.bulk_genotype_vcf_processor import BulkGenotypeVCFProcessor
 from upload.vcf.bulk_no_genotype_vcf_processor import BulkNoGenotypeVCFProcessor
 from user_messages.models import Message
-
-MIXED_ENRICHMENT_KIT_MESSAGE = "Joint called VCF spans sequencing runs with different enrichment kits - " \
-                               "enrichment kit settings were not applied to this VCF"
 
 
 def get_format_field(vcf_formats, wanted_format_id):
@@ -251,19 +242,10 @@ def create_vcf_from_vcf(upload_step, vcf_reader) -> VCF:
     vcf.genome_build = resolve_genome_build(vcf_reader, file_upload)
 
     configure_vcf_from_header(vcf, vcf_reader)
-    link_uploaded_vcf_to_sequencing(uploaded_vcf, upload_step)
+    uploaded_vcf_configured_signal.send(sender=os.path.basename(__file__),
+                                        uploaded_vcf=uploaded_vcf, upload_step=upload_step)
     assign_sample_extractions(vcf, upload_step)
     return vcf
-
-
-def link_uploaded_vcf_to_sequencing(uploaded_vcf, upload_step=None):
-    """ Also run when a pipeline is reloaded with its VCF already created, as the link is where a
-        first attempt fails when the samples don't match the sheet """
-    backend_vcf = create_backend_vcf_links(uploaded_vcf)
-    if backend_vcf:
-        logging.info("Handle backend VCF")
-        link_samples_and_vcfs_to_sequencing(backend_vcf, upload_step=upload_step)
-        backend_vcf_import_start_signal.send(sender=os.path.basename(__file__), backend_vcf=backend_vcf)
 
 
 def assign_sample_extractions(vcf: VCF, upload_step=None):
@@ -419,7 +401,19 @@ def configure_vcf_from_header(vcf, vcf_reader):
         }
         Sample.objects.update_or_create(vcf=vcf, vcf_sample_name=sample_name, defaults=sample_defaults)
 
+    set_sample_ploidy_from_header(vcf)
     handle_vcf_source(vcf)
+
+
+def set_sample_ploidy_from_header(vcf):
+    """ A ploidy caller's header is about the one sample it was run on, so a multi-sample VCF's is ignored """
+    samples = list(vcf.sample_set.all())
+    if (ploidy_header := read_ploidy_header(vcf.header)) and len(samples) == 1:
+        SamplePloidy.objects.update_or_create(sample=samples[0], defaults=asdict(ploidy_header))
+    else:
+        if ploidy_header:
+            logging.warning("VCF %d: ignored the ploidy header of a %d sample VCF", vcf.pk, len(samples))
+        SamplePloidy.objects.filter(sample__vcf=vcf).delete()  # A reload's file may no longer have one
 
 
 def handle_vcf_source(vcf):
@@ -429,6 +423,34 @@ def handle_vcf_source(vcf):
         # Runs last in configure_vcf_from_header, so this lands on top of the by-name defaults
         vss.apply_sample_field_overrides(vcf)
         vcf.save()
+
+
+def get_format_fields_not_in_records(vcf: VCF, record_format_fields: set[str]) -> dict[str, str]:
+    """ A header can declare FORMAT fields its records never use - a DRAGEN TSO500 CNV VCF has the shared DRAGEN
+        header (GT, AD, DP, GQ...) but every record is only FC. A field bound to one of those makes has_genotype /
+        has_depth claim calls and depths there are none of (#2833). A field bound to a key the header doesn't
+        declare (a VCFSourceSettings override) is left alone.
+        Returns {VCF field: the FORMAT key no record uses} """
+    header_formats = set(vcf.vcfformat_set.values_list("identifier", flat=True))
+    return {field: key for field in sorted(VCFSourceSettings.OVERRIDABLE_SAMPLE_FIELDS)
+            if (key := getattr(vcf, field)) in header_formats and key not in record_format_fields}
+
+
+def clear_format_fields_not_in_records(vcf: VCF, record_format_fields: set[str]) -> dict[str, str]:
+    """ Unbinds get_format_fields_not_in_records, and returns them """
+    unbound = get_format_fields_not_in_records(vcf, record_format_fields)
+    for field in unbound:
+        setattr(vcf, field, None)
+
+    if "copy_number_field" in unbound:
+        # Copy number can also come from INFO, which header binding only falls back to when FORMAT has none
+        vcf_infos = set(vcf.vcfinfo_set.values_list("identifier", flat=True))
+        vcf.copy_number_field = get_copy_number_field(record_format_fields, vcf_infos,
+                                                      single_sample=vcf.genotype_samples == 1)
+
+    if unbound:
+        vcf.save(update_fields=list(unbound))
+    return unbound
 
 
 def genotype_vcf_processor_factory(upload_step, cohort_genotype_collection, uploaded_vcf, preprocess_vcf_import_info):
@@ -464,7 +486,7 @@ def import_vcf_file(upload_step, bulk_inserter) -> int:
         tb = ''.join(traceback.format_tb(exc_traceback))
         params = (str(e), upload_step.input_filename, record_id, failed_vcf_line, tb)
         message = "Exception: '%s'\nVCF file '%s' record: %d\nLine: '%s'\nTraceback:\n%s" % params
-        raise ValueError(message)
+        raise ValueError(message) from e
 
     bulk_inserter.finish()
     update_uploaded_vcf_max_variant(uploaded_vcf.pk, bulk_inserter.get_max_variant_id_by_pipeline_type())
@@ -501,136 +523,6 @@ def create_vcf_from_uploaded_vcf(uploaded_vcf, num_genotype_samples):
     assign_permission_to_user_and_groups(user, vcf)
 
     return vcf
-
-
-def create_backend_vcf_links(uploaded_vcf):
-    """ returns backend_vcf if we can link to SeqAuto data (None if Web VCF) """
-
-    backend_vcf = None
-    if not settings.SEQAUTO_ENABLED:
-        # Only SeqAuto deployments link uploads to backend sequencing VCFs by path.
-        # Elsewhere 'path' is just an optional client hint (e.g. API dedup), so skip linking.
-        return backend_vcf
-
-    file_upload = uploaded_vcf.file_upload
-    # APIFileUploadView (including the SeqAuto API client) comes through as WEB_UPLOAD
-    sequencing_vcf_sources = {ImportSource.SEQAUTO, ImportSource.WEB_UPLOAD}
-    if file_upload.path and file_upload.import_source in sequencing_vcf_sources:
-        path = file_upload.path
-        if path:
-            joint_called_vcf = None
-            single_sample_vcf = None
-            try:
-                joint_called_vcf = JointCalledVCF.objects.get(path=path)
-            except JointCalledVCF.DoesNotExist:
-                try:
-                    single_sample_vcf = SingleSampleVCF.objects.get(path=path)
-                except SingleSampleVCF.DoesNotExist:
-                    msg = f"Couldn't find joint-called or single VCF for path '{path}'"
-                    raise ValueError(msg)
-
-            defaults = {"uploaded_vcf": uploaded_vcf}
-            backend_vcf, _ = BackendVCF.objects.update_or_create(single_sample_vcf=single_sample_vcf,
-                                                                 joint_called_vcf=joint_called_vcf,
-                                                                 defaults=defaults)
-    return backend_vcf
-
-
-def link_samples_and_vcfs_to_sequencing(backend_vcf, replace_existing=False, upload_step=None):
-    if backend_vcf:
-        logging.info("link_samples_and_vcfs_to_sequencing backend_vcf: %s", backend_vcf.pk)
-        filesystem_vcf = backend_vcf.filesystem_vcf
-        sequencing_run = backend_vcf.sample_sheet.sequencing_run
-        vcf = backend_vcf.vcf
-        if ek := filesystem_vcf.enrichment_kit:
-            vcf.variant_zygosity_count = ek.variant_zygosity_count
-            logging.info("Setting %s variant_zygosity_count to %s", vcf, vcf.variant_zygosity_count)
-        elif filesystem_vcf.has_mixed_enrichment_kits:
-            logging.warning("%s: %s", vcf, MIXED_ENRICHMENT_KIT_MESSAGE)
-            if upload_step:
-                SimpleVCFImportInfo.objects.create(upload_step=upload_step,
-                                                   message_string=MIXED_ENRICHMENT_KIT_MESSAGE)
-        vcf.fake_data = sequencing_run.fake_data
-        vcf.save()
-
-        samples_by_sequencing_sample = backend_vcf.get_samples_by_sequencing_sample()
-        if not samples_by_sequencing_sample:
-            expected = ", ".join(str(ss) for ss in filesystem_vcf.get_sequencing_samples())
-            raise ValueError("Couldn't link VCF samples to sequencing samples. "
-                             f"VCF samples must start with one of: {expected}")
-
-        if backend_vcf.joint_called_vcf:
-            VCFFromSequencingRun.objects.update_or_create(
-                vcf=vcf,
-                defaults={"sequencing_run": sequencing_run,
-                          "variant_caller": backend_vcf.variant_caller},
-            )
-        elif backend_vcf.single_sample_vcf:
-            # A re-analysis replaces the arm's earlier VCF from the same caller. A BAM can have a VCF per
-            # caller (eg DRAGEN TSO 500's small variants, gene-level CNV and fusions), and those stay
-            sequencing_sample = get_single_element(samples_by_sequencing_sample)
-            existing = VCFFromSequencingRun.objects.filter(
-                vcf__sample__in=sequencing_sample.samplefromsequencingsample_set.values_list("sample"),
-                vcf__uploadedvcf__backendvcf__single_sample_vcf__variant_caller=backend_vcf.variant_caller,
-            )
-            if existing.exists():
-                existing_vcfs = ", ".join([str(vfsr.vcf) for vfsr in existing])
-                logging.info("Removing existing VCFs linked against run: %s / sequencing_sample=%s",
-                             existing_vcfs, sequencing_sample)
-                existing.delete()
-
-            VCFFromSequencingRun.objects.create(sequencing_run=sequencing_run,
-                                                variant_caller=backend_vcf.variant_caller,
-                                                vcf=vcf)
-
-        for sequencing_sample, sample in samples_by_sequencing_sample.items():
-            modified_sample = False
-            # Set sample.variants_type from EnrichmentKit (eg to Mixed somatic for somatic panels)
-            if ek := sequencing_sample.enrichment_kit:
-                if ek.sample_variants_type != VariantOrigin.UNKNOWN:
-                    sample.variants_type = ek.sample_variants_type
-                    modified_sample = True
-
-            # One link call per sequencing sample reaches all of that arm's VCFs through here
-            if sequencing_sample.extraction_id and not sample.extraction_id:
-                sample.extraction = sequencing_sample.extraction
-                sample.extraction_match_status = MatchStatus.MATCHED
-                sample.extraction_match_date = timezone.now()
-                modified_sample = True
-            elif sequencing_sample.extraction_reference and not sample.extraction_reference:
-                # Still parked upstream - carry the claim so one reconcile pass settles both rows
-                sample.extraction_reference = sequencing_sample.extraction_reference
-                sample.extraction_match_status = sequencing_sample.extraction_match_status
-                sample.extraction_match_date = sequencing_sample.extraction_match_date
-                modified_sample = True
-
-            for alignment_file in sequencing_sample.alignmentfile_set.all():
-                alignment_file.create_sample_file_path(sample)
-
-            if modified_sample:
-                sample.save()
-
-            try:
-                sfss = SampleFromSequencingSample.objects.get(sample=sample)
-                if replace_existing or sfss.sample.import_status in ImportStatus.DELETION_STATES:
-                    logging.info("Updating SampleFromSequencingSample")
-                    sfss.sequencing_sample = sequencing_sample
-                    sfss.sample = sample
-                    sfss.save()
-                else:
-                    logging.warning("SS %s already linked to sample: %s (%s/%s)", sfss.sequencing_sample, sfss.sample,
-                                    sfss.sample.pk, sfss.sample.import_status)
-            except SampleFromSequencingSample.DoesNotExist:
-                SampleFromSequencingSample.objects.create(sample=sample,
-                                                          sequencing_sample=sequencing_sample)
-
-            DragenTSO500CombinedVariantOutput.link_arm_sample(sample, sequencing_run)
-
-            # Link any QCGeneLists
-            for qcgl in QCGeneList.objects.filter(qc__sequencing_sample=sequencing_sample,
-                                                  custom_text_gene_list__gene_list__isnull=False,
-                                                  sample_gene_list__isnull=True).distinct():
-                qcgl.create_and_assign_sample_gene_list(sample)
 
 
 def create_import_success_message(vcf):

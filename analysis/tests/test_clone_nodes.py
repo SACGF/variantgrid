@@ -6,6 +6,7 @@ from django.urls import reverse
 
 from analysis.models import (
     AlleleFrequencyNode,
+    AllVariantsNode,
     Analysis,
     AnalysisNode,
     AnalysisNodeCountConfiguration,
@@ -30,13 +31,14 @@ from analysis.tests.utils import AnalysisSetupMixin
 from annotation.fake_data import create_fake_variants, get_fake_annotation_version
 from annotation.models import AnnotationRun, VariantGeneOverlap
 from genes.fake_data import create_fake_transcript_version
-from genes.models import GeneList, GeneListGeneSymbol
+from genes.models import CustomTextGeneList, GeneList, GeneListGeneSymbol
 from ontology.models import OntologyTerm
 from patients.enums import GnomADPopulation
 from pedigree.enums import PedigreeInheritance
 from snpdb.enums import BuiltInFilters, ImportStatus
 from snpdb.fake_data import create_fake_pedigree, create_fake_trio
 from snpdb.models import AbstractNodeCountSettings, GenomeBuild, Tag, Variant
+from snpdb.models.models_genome import Cytoband
 
 
 @override_settings(ANALYSIS_NODE_CACHE_Q=False)
@@ -145,6 +147,17 @@ class TestCloneAnalysisNodes(TestCase):
         self.assertEqual([gln_gl.gene_list for gln_gl in clone.genelistnodegenelist_set.all()],
                          [self.gene_list], "Clone gets its own link to the same GeneList")
 
+    def test_clone_analysis_with_custom_text_gene_list(self):
+        custom_text_gene_list = CustomTextGeneList.objects.create(name="custom", text="BRCA1", sha256_hash="x")
+        gene_list_node = GeneListNode.objects.create(analysis=self.analysis,
+                                                     custom_text_gene_list=custom_text_gene_list)
+        analysis_copy = Analysis.objects.get(pk=self.analysis.pk).clone()
+        copy_node = GeneListNode.objects.get(analysis=analysis_copy)
+        gene_list_node.refresh_from_db()
+        self.assertEqual(gene_list_node.custom_text_gene_list, custom_text_gene_list)
+        self.assertNotEqual(copy_node.custom_text_gene_list, custom_text_gene_list)
+        self.assertEqual(copy_node.custom_text_gene_list.text, "BRCA1")
+
     def test_clone_intersection_node(self):
         # Resolved entries are concrete fields, so the clone carries them without save_clone() plumbing
         intersection_node = IntersectionNode.objects.create(analysis=self.analysis,
@@ -163,6 +176,23 @@ class TestCloneAnalysisNodes(TestCase):
         intersection_node = IntersectionNode.objects.get(pk=intersection_node.pk)  # contig_ids is cached
         clone = intersection_node.save_clone()
         self.assertEqual([inc.contig for inc in clone.intersectionnodecontig_set.all()], [contig])
+
+    def test_clone_intersection_node_cytobands(self):
+        intersection_node = IntersectionNode.objects.create(analysis=self.analysis,
+                                                            accordion_panel=IntersectionNode.CONTIG)
+        cytoband = Cytoband.objects.filter(contig__genomebuildcontig__genome_build=self.analysis.genome_build).first()
+        intersection_node.intersectionnodecytoband_set.create(cytoband=cytoband)
+        intersection_node = IntersectionNode.objects.get(pk=intersection_node.pk)  # cytobands is cached
+        clone = intersection_node.save_clone()
+        self.assertEqual([inc.cytoband for inc in clone.intersectionnodecytoband_set.all()], [cytoband])
+
+    def test_clone_all_variants_node_cytobands(self):
+        all_variants_node = AllVariantsNode.objects.create(analysis=self.analysis)
+        cytoband = Cytoband.objects.filter(contig__genomebuildcontig__genome_build=self.analysis.genome_build).first()
+        all_variants_node.allvariantsnodecytoband_set.create(cytoband=cytoband)
+        all_variants_node = AllVariantsNode.objects.get(pk=all_variants_node.pk)  # cytobands is cached
+        clone = all_variants_node.save_clone()
+        self.assertEqual([avc.cytoband for avc in clone.allvariantsnodecytoband_set.all()], [cytoband])
 
     def test_clone_moi_node(self):
         # TODO: Need to also test patient setup w/ontology etc
@@ -235,7 +265,7 @@ class TestCloneAnalysisNodeCounts(AnalysisSetupMixin, TestCase):
 
 
 class TestNodesCopy(AnalysisSetupMixin, TestCase):
-    """ nodes_copy connects each copy to its parents - copied ones swapped for their copies (#362) """
+    """ nodes_copy connects a copy only to the copies of parents copied alongside it (#362) """
 
     def setUp(self):
         self.parent = TrioNode.objects.create(analysis=self.analysis)
@@ -250,9 +280,15 @@ class TestNodesCopy(AnalysisSetupMixin, TestCase):
         copy_ids = [n["attributes"]["node_id"] for n in response.json()["nodes"]]
         return {c.cloned_from.node_id: c for c in AnalysisNode.objects.filter(pk__in=copy_ids)}
 
-    def test_copy_keeps_uncopied_parent(self):
-        child_copy = self._copy(self.child)[self.child.pk]
-        self.assertEqual([self.parent.pk], [p.pk for p in child_copy.parents()])
+    def test_copy_is_free_of_uncopied_parent(self):
+        url = reverse('nodes_copy', kwargs={"analysis_id": self.analysis.pk})
+        response = self.client.post(url, {"nodes": json.dumps([self.child.pk])})
+        data = response.json()
+        self.assertEqual([], data["edges"])
+        child_copy = AnalysisNode.objects.get(pk=data["nodes"][0]["attributes"]["node_id"])
+        self.assertFalse(child_copy.parents().exists())
+        self.assertIsNone(child_copy.cloned_from, "a copy without its parent can't use the original's counts")
+        self.assertFalse(child_copy.valid)
 
     def test_copy_with_parent_connects_to_parent_copy(self):
         copies = self._copy(self.parent, self.child)

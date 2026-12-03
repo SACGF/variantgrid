@@ -54,8 +54,9 @@ GeneAnnotationVersion built for the same GeneAnnotationRelease as the VAV, and t
 
 Annotation is scheduled by variant pk range. `annotation/tasks/annotation_scheduler_task.py:annotation_scheduler`
 (beat, and kicked by `upload/tasks/vcf/import_vcf_tasks.py:CheckStartAnnotationTask` after a VCF's variants are
-inserted) runs on `scheduling_single_worker` under a cache lock and, for each annotated build's latest VAV of the
-requested status, loops `annotation/tasks/annotation_scheduler_task.py:_handle_variant_annotation_version` until
+inserted) runs on `scheduling_single_worker` (one process, which is what serialises it with the dispatcher) and, for each
+annotated build's latest VAV of the requested status, creates any runs missing from existing locks once
+(`annotation/tasks/annotation_scheduler_task.py:_create_missing_runs`), then loops `annotation/tasks/annotation_scheduler_task.py:_handle_variant_annotation_version` until
 `annotation/annotation_versions.py:get_annotation_range_lock_and_unannotated_count` finds no more unannotated variants.
 That function walks pk blocks above the highest existing lock (never a sort-and-limit over the whole table, which does
 not scale) and returns an `annotation/models/models_annotation_run.py:AnnotationRangeLock` of at least
@@ -76,7 +77,7 @@ it sweeps the latest NEW and ACTIVE VAV per build, reclaims stalled runs, fills 
 (`annotation/tasks/annotation_scheduler_task.py:count_annotation_runs` pre-counts each run so an empty one finishes
 without a dump), merges consecutive pending locks into bigger batches once workers are busy
 (`annotation/annotation_versions.py:merge_pending_range_locks`, the inverse of
-`annotation/tasks/annotation_scheduler_task.py:subdivide_annotation_range_lock`), and leases up to the free capacity
+`annotation/tasks/annotation_scheduler_task.py:subdivide_annotation_run_range`), and leases up to the free capacity
 with `annotation/tasks/annotation_scheduler_task.py:_lease_and_launch_run`. Leases (`leased_by`, `lease_expires`) are
 written only on `scheduling_single_worker`, so they serialise without row-lock gymnastics.
 
@@ -127,7 +128,8 @@ variants already annotated. Four pieces have to agree.
 
 **The pin.** Every data file `get_vep_command` passes is pinned on the VAV, either through a dedicated field filled
 from the `##VEP=` header or through `annotation/vep_config.py:vep_component_version_kwargs` (basename or parsed
-version, from settings alone). A new source means a new VAV field (an entry in `_BASENAME_PIN_FIELDS` /
+version, from settings alone); the scalar settings (pick order, VEP args, SV sizes, the snapshots) are rows of
+`annotation/vep_config.py:VAV_SETTINGS`, whose role says what changing one does to a VAV in use. A new source means a new VAV field (an entry in `_BASENAME_PIN_FIELDS` /
 `_VERSION_PIN_FIELDS`, or header parsing in `vep_dict_to_variant_annotation_version_kwargs`). Setting the file in
 `settings.ANNOTATION[build]["vep_config"]` while the ACTIVE VAV still holds NULL in that field is a pin mismatch (see
 Traps): the VEP lane halts on that VAV, and `create_new_variant_annotation_version` would `get_or_create` a fresh
@@ -174,15 +176,27 @@ plugin was switched on), split by `--min/max-variant-id` to run VEP in parallel,
 order and flags as the pipeline so the PICK'd transcript matches, then `--import --csq <column>=<CSQ field>` with
 `--dry-run` first. Limits as it stands:
 
-- `--csq` reads the PICK'd CSQ entry into `VariantAnnotation` only; `VariantTranscriptAnnotation` keeps NULL
-  (`annotation/backfill_columns.py:_base_table_names_for_column`). A per-transcript column needs the import extended to
-  match each CSQ entry to its transcript row, or accepts representative-only history - and a page showing it reads
-  `VariantAnnotation`, since the transcript rows of backfilled variants are NULL.
+- `--csq` reads the PICK'd CSQ entry into `VariantAnnotation` and, for a column `VariantTranscriptAnnotation` holds,
+  every entry into the transcript row its `Feature` names (`annotation/backfill_columns.py:_base_table_names_for_column`,
+  `_TranscriptVersionResolver`), so the VEP run keeps `Feature` in `--fields`. An entry whose transcript the database
+  has no version for updates nothing, as the inserter left that row unlinked.
 - `--only-missing` dumps rows where every named column is NULL, which for a sparse source never shrinks, so a re-run
   re-dumps the whole version. Bound by variant id instead, and narrow it with `--not-null` (a sibling column the
-  source writes) or `--consequence` (an SO term on the representative transcript, all a `--csq` import can fill).
+  source writes) or `--consequence` (an SO term on any transcript row).
 - `--mark-backfilled <flag>` sets the VAV's `backfilled_*` flag once the import finishes. With a split dump, pass it
   on the last import only.
+
+**UTRAnnotator effects (#2499).** Ensembl's UTRAnnotator reported one of a variant's 5' UTR effects, chosen by Perl
+hash order; our copy of the plugin reports all of them. `backfilled_utr_effects` is False on the NEW/ACTIVE versions
+that ran the old plugin (migration 0009), and `annotation/vep_plugin_backfill.py:backfill_steps` prints one pass per
+version for whichever flags it has pending: UTRAnnotator alone over the variants with a consequence
+(`--not-null utr_annotator_consequence`) when only this one is, or every source over every variant with no
+`--max-variant-id` when the #2426 backfill is pending too, since the variants annotated after that switch-on were
+annotated by the old plugin. `--mark-backfilled` takes both flags comma separated. The steps start with
+`download_annotation_data`, which installs our UTRAnnotator.pm over the plugins dir's copy, and the import refuses to
+mark `backfilled_utr_effects` while the installed plugin is not ours
+(`annotation/vep_annotation.py:installed_vep_plugin_is_ours`): VEP output from Ensembl's plugin would carry the same
+one-effect-at-random values. The transcript rows keep the old plugin's values, as for any `--csq` import.
 
 **UTRAnnotator, AVI and SpliceVault (#2426)** are this recipe applied to three plugins at once, so a deployment runs
 one backfill VEP pass and one import:
@@ -201,17 +215,19 @@ one backfill VEP pass and one import:
   rather than on `AbstractVariantAnnotation` never reach the transcript rows), GRCh38 SNVs (DeepMind only publishes
   hg38), `min_vep_version=116`. It matches on position and allele, so `--refseq` is fine. `AVI.pm` was added to
   VEP_plugins `release/116` on 2026-08-27, so a VEP 116 plugins checkout made before then lacks it - `vep_data_check`
-  reports a configured plugin with no `.pm` in ANNOTATION_VEP_PLUGINS_DIR.
+  reports a configured plugin with no `.pm` in ANNOTATION_VEP_PLUGINS_DIR, and `download_annotation_data` fetches it
+  (`annotation/vep_annotation.py:get_vep_plugin_url`).
 
 - AlphaGenome merged splicing (#2433): `alphagenome_splicing` on `VariantAnnotation` only, GRCh38 SNVs,
   `min_vep_version=116`, from a `--custom` VCF (`VEPCustom.ALPHAGENOME_SPLICING`, CSQ field
   `AlphaGenome_splicing_score`). No plugin reads DeepMind's TSV and `--custom` only matches alleles for VCF, so
   `annotation/annotation_data/generate_annotation/alphagenome_splicing_to_vcf.sh` converts it once, with contigs
-  stripped of `chr` like our other GRCh38 custom VCFs. The data is licensed for non-commercial use only:
-  `ANNOTATION_NON_COMMERCIAL_DATA_ALLOWED` (default True) False clears it in
+  stripped of `chr` like our other GRCh38 custom VCFs. The data is licensed for non-commercial use only, and not for
+  diagnostic procedures (`annotation/vep_config.py:LICENCE_RESTRICTED_VEP_CONFIG_KEYS`). `DEPLOYMENT_DIAGNOSTIC_USE`
+  (default True, set False on research deployments) or `DEPLOYMENT_COMMERCIAL_USE` clears it in
   `annotation/vep_config.py:allowed_vep_config_data`, which both `VEPConfig` and `vep_component_version_kwargs` go
-  through, so a commercial deployment never passes it to VEP, never stamps its pin and never shows the column, even
-  with the file configured. The variant page shows a "non-commercial use only" note next to the score.
+  through, so a diagnostic or commercial deployment never passes it to VEP, never stamps its pin and never shows the
+  column, even with the file configured. The variant page shows a "non-commercial use only" note next to the score.
 
 All are gated `min_columns_version=5` with the `utr_annotator`, `splicevault`, `avi` and `alphagenome_splicing`
 basename pins and one flag, `backfilled_utr_avi_splicevault`. `annotation/vep_plugin_backfill.py:SOURCE_PINS` maps each
@@ -219,13 +235,18 @@ pin to its plugin or custom source, and only stamps the pins the model it is giv
 historical model still works. They are off (None) in the package defaults, so the release changes nothing until a
 deployment turns them on. `annotation/vep_plugin_backfill.py:stamp_plugin_pins` stamps the pins on a build's
 NEW/ACTIVE versions from live settings and sets the flag False where a pin changed to a file whose columns cover the
-version and the version has range locks; an unchanged pin leaves the flag alone, so it is idempotent.
+version, the version has range locks and it is the build's newest by `annotation_date` (an older one is on its way out,
+so isn't worth a backfill); an unchanged pin leaves the flag alone, so it is idempotent.
 `annotation/migrations/0004_utr_annotator_avi_splicevault.py` calls it for a deployment that set the files before
 migrating, whose ManualOperation (`annotation/migrations/0005_utr_annotator_avi_splicevault_manual_backfill.py`)
 carries the steps; `annotation/migrations/0007_alphagenome_splicing.py` does the same for AlphaGenome splicing. Otherwise, per build, under ANNOTATION_VEP_BASE_DIR:
 
 1. Data files. With the paths set in the env settings (step 2), `manage.py download_annotation_data` fetches each
-   one, already converted, from variantgrid.com. The sources, for building them from scratch:
+   one, already converted, from variantgrid.com, plus a `.csi` beside each `.tbi` where one is hosted: a 4 kb-bin
+   CSI index that htslib prefers over the `.tbi` and that makes VEP's custom/plugin lookups several times faster
+   (#2499). A file without a hosted `.csi` is reported and still works on its `.tbi`;
+   `annotation/annotation_data/generate_annotation/build_tabix_csi.sh` builds the missing ones in place. The
+   sources, for building them from scratch:
    - uORF_5UTR_GRCh37_PUBLIC.txt / uORF_5UTR_GRCh38_PUBLIC.txt from https://github.com/Ensembl/UTRannotator into
      `annotation_data/<build>/` (the plugin computes effects from the transcript sequence and runs with every
      `Evidence` NA without it).
@@ -238,9 +259,15 @@ carries the steps; `annotation/migrations/0007_alphagenome_splicing.py` does the
      alphagenome_variant_impact_score_snvs.tsv.gz (`#CHROM POS REF ALT raw_score PHRED`, `chr` contigs, which the plugin maps) is about
      as big: extract it and the .tbi into `annotation_data/GRCh38/` from a zip on another filesystem, or stream it
      (`curl <download url> | bsdtar -xf -`) so the zip never lands, as zip + extract need ~177 GB on one disk.
-   - `AVI.pm` from https://github.com/Ensembl/VEP_plugins/blob/release/116/AVI.pm into ANNOTATION_VEP_PLUGINS_DIR, or
-     update that checkout.
-   - GRCh38, non-commercial deployments only: "AlphaGenome SNV merged splicing scores",
+   - `UTRAnnotator.pm` comes from our repo (`annotation/annotation_data/generate_annotation/UTRAnnotator.pm`), not
+     Ensembl's: it carries the first revision of Ensembl/VEP_plugins#869, which reports every 5' UTR effect in a fixed
+     order where the stock plugin picks one by hash order and so differs between runs. `download_annotation_data`
+     replaces the installed copy whenever it differs from ours (`annotation/vep_annotation.py:is_variantgrid_vep_plugin`).
+     The PR reports every effect only with the plugin option `all=1`, which Ensembl's plugin will run with; the move
+     is in `claude/runbooks/upstream_watch.md` ("UTRAnnotator copy").
+   - `AVI.pm`, which `download_annotation_data` fetches from VEP_plugins `release/<ANNOTATION_VEP_VERSION>` into
+     ANNOTATION_VEP_PLUGINS_DIR along with any other configured plugin missing there.
+   - GRCh38, non-commercial research deployments only (`DEPLOYMENT_DIAGNOSTIC_USE = False`): "AlphaGenome SNV merged splicing scores",
      combined_splicing_snvs_tabix.zip (20.6 GB, same sign-in), stored rather than compressed: extract
      combined_alphagenome_splicing_snvs.tsv.gz + .tbi, then convert it with
      `annotation/annotation_data/generate_annotation/alphagenome_splicing_to_vcf.sh` to
@@ -254,7 +281,10 @@ carries the steps; `annotation/migrations/0007_alphagenome_splicing.py` does the
    including a `--plugin` with no `.pm`), and while STANDARD runs on those versions have VEP output not yet imported:
    imported once the inserter expects the new CSQ fields they fail with VEPMissingColumnsError, so let the import lane
    drain or pass `--force` and re-run them. It prints each version's pin changes and backfill steps
-   (`annotation/vep_plugin_backfill.py:backfill_steps`, the same text the ManualOperation note holds).
+   (`annotation/vep_plugin_backfill.py:backfill_steps`, the same text the ManualOperation note holds). With
+   `--bash-script PATH` it also writes them as one `set -e` script
+   (`annotation/vep_plugin_backfill.py:backfill_script`) that runs each version in order and stops at the first
+   failure, keeping the import `--dry-run` so its counts are in the log.
 4. Start annotation_workers and restart the other celery workers and gunicorn so they read the settings. If a run
    did latch VEPVersionMismatchError, the re-check on the annotation runs page clears it.
 5. The printed backfill:
@@ -267,21 +297,40 @@ carries the steps; `annotation/migrations/0007_alphagenome_splicing.py` does the
       UTRAnnotator, SpliceVault, AVI and AlphaGenome_splicing `--plugin` / `--custom`, `--fields Feature,PICK,<the CSQ
       fields>`, the output-only flags (`--hgvs --check_existing --af --pubmed --sift --domains --protein --numbers`)
       dropped, `--fork` of the cores less one and `--buffer_size 5000`. The PICK'd entry is the same without those
-      flags (all 20,000 of a GRCh38 sample), and it runs ~1.5x faster: about 300 variants/s with `--fork 3` on
-      vg-test2's 4 cores, so 7h17m for GRCh38's 8.4M variants. The import is ~2,400 records/s (59 minutes).
-      A build without AVI or AlphaGenome splicing (GRCh37) needn't send every variant: UTRAnnotator only fills a
-      5'UTR PICK and SpliceVault only its own file's positions, so VEP the union of a `--consequence
-      5_prime_UTR_variant` dump and the full dump through `bcftools view -T <SpliceVault chrom/pos, 'chr' stripped>`
-      (428k of vg-test2's 5.5M). The import never touches a variant missing from its file.
-   3. `annotation_backfill_columns --import` with the same `--genome-build` / `--variant-annotation-version` /
-      `--columns`, one `--csq <column>=<CSQ field>` per column and `--vcf <annotated>`: `--dry-run` first, then with
-      `--mark-backfilled backfilled_utr_avi_splicevault` (with a split dump, the last piece only).
+      flags (all 20,000 of a GRCh38 sample). The time is VEP's own consequence calculation, not the plugins: a sample
+      takes as long with none of them as with any one. So send VEP only the variants it can fill (below), not the
+      whole dump: on variantgrid.com the whole dump was 45M (GRCh37) and 25M (GRCh38) variants at 100-270 variants/s,
+      days of VEP, and the subsets below took hours.
+      - UTRAnnotator fills only a 5'UTR PICK and SpliceVault only its own file's positions, so VEP the union of a
+        `--consequence 5_prime_UTR_variant` dump and the full dump through `bcftools view -T <SpliceVault chrom/pos,
+        'chr' stripped>` (`sort -u` the records under the dump's header): 1.2M of GRCh37's 45M, 1.0M of GRCh38's 25M.
+      - AVI and AlphaGenome splicing are position + allele lookups, so GRCh38 skips VEP for them: `bcftools
+        annotate` the full dump (main chromosomes only, `bcftools view -t 1,...,22,X,Y`: the dump's header declares
+        no contigs and unplaced ones fail) with the AVI TSV (`-c CHROM,POS,REF,ALT,AVI_RAW,AVI_PHRED`, its contigs
+        are `chr`-prefixed so `--rename-chrs` there and back) and then, from an indexed file (`-W`), the splicing VCF
+        (`--pair-logic exact -c INFO/AlphaGenome_splicing_score:=INFO/score`). One pass reads the whole file, so it
+        costs the same for any dump size: about 75 + 110 minutes on one core. It matched VEP on all but 2 of 10,000
+        sampled variants, both left-padded MNV-shaped records (`AT>TT`), where bcftools trims to the SNV for AVI and
+        `--custom exact` does for the splicing score.
+   3. `annotation_backfill_columns --import` with the same `--genome-build` / `--variant-annotation-version`, one
+      per file: the VEP subset with the UTRAnnotator/SpliceVault `--columns` and a `--csq <column>=<CSQ field>` each,
+      the bcftools file with `--columns avi_phred,avi_raw,alphagenome_splicing --info avi_phred=AVI_PHRED --info
+      avi_raw=AVI_RAW --info alphagenome_splicing=AlphaGenome_splicing_score`. `--dry-run` first; the last import
+      to finish takes `--mark-backfilled backfilled_utr_avi_splicevault`. The import never touches a variant missing
+      from its file, and runs at ~2,400-5,000 records/s. For the VEP file, `--dump-vcf <the VCF sent to VEP>` refuses
+      unless the annotated records plus VEP's `--skipped_variants_file` rows add up to its records
+      (`annotation/backfill_columns.py:check_annotated_vcf_complete`), as VEP can exit 0 on a short file (#1701).
+   4. `rm -f` of the dumps, the annotated VCFs and VEP's warnings and skipped variants files.
 
-The `--csq` import fills `VariantAnnotation` from the PICK'd entry only, so backfilled variants have UTRAnnotator and
-SpliceVault values for the representative transcript and NULL transcript rows; SpliceVault values only land when the
-representative transcript is the MANE one (VEP's default pick order puts MANE Select first). The variant page reads
-them from `VariantAnnotation`. UTRAnnotator reports one `5UTR_consequence` per transcript even when it finds several
-effects (the last flagged, in Perl hash order); `5UTR_annotation` keeps every effect.
+The utr_annotator_* and splicevault_* columns are transcript-level, and both readers go to the transcript rows: the
+variant page's transcript switcher (`annotation/transcripts_annotation_selections.py:VariantTranscriptSelections`)
+and evidence key autopopulate
+(`classification/autopopulate_evidence_keys/evidence_from_variant.py:get_evidence_fields_from_preferred_transcript`,
+no fallback to `VariantAnnotation`). The first backfills imported the PICK'd entry into `VariantAnnotation` only, so
+`VariantAnnotationVersion.backfilled_utr_splicevault_transcripts` sends those versions through one more UTRAnnotator +
+SpliceVault pass over every variant, imported per transcript. SpliceVault values only land on the MANE transcript's
+row (the data file is keyed by it). Our UTRAnnotator reports every effect per transcript: `5UTR_consequence` the
+terms `&`-joined in a fixed order, `5UTR_annotation` each effect's uORF entries in the same order.
 
 ### ClinVar
 

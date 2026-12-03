@@ -1,8 +1,8 @@
-import itertools
+from typing import Optional
 
 import cdot
 from django.conf import settings
-from django.http.response import HttpResponse
+from django.http.response import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -14,25 +14,25 @@ from annotation.models import (
     AnnotationVersion,
     VariantAnnotationVersion,
 )
+from annotation.models.models_annotation_run import AnnotationPipelineVersion
 from annotation.models.models_gene_annotation import (
     DBNSFPGeneAnnotationVersion,
     HumanProteinAtlasAnnotation,
     HumanProteinAtlasAnnotationVersion,
 )
-from annotation.pathogenicity_predictions import COLOUR_BANDS, TOOLS
-from annotation.pipelines import vep_pipeline_types
+from annotation.pathogenicity_predictions import COLOUR_BANDS, EFFECT_NODE_FILTERS, TOOLS
+from annotation.pipelines import get_pipeline, get_runner, versioned_pipeline_types, vep_pipeline_types
 from annotation.vep_annotation import (
+    get_cached_vep_variant_annotation_version_kwargs,
     get_vep_command,
-    get_vep_variant_annotation_version_kwargs,
 )
+from annotation.vep_plugin_backfill import vep_mismatch_fix
 from genes.enums import AnnotationConsortium, GeneSymbolAliasSource
 from genes.models import (
     CdotDataVersion,
     GeneAnnotationImport,
     GeneListCategory,
     GeneSymbolAlias,
-    GeneVersion,
-    TranscriptVersion,
 )
 from library.django_utils import get_field_counts, require_superuser
 from ontology.enums import OntologyService
@@ -62,23 +62,27 @@ def get_build_contigs():
 
 
 def _get_gene_and_transcript_stats(genome_build: GenomeBuild, annotation_consortium):
-    genes_and_transcripts = {}
-    gene_counts = GeneVersion.objects.filter(gene__annotation_consortium=annotation_consortium,
-                                             genome_build=genome_build).count()
-    transcripts_qs = TranscriptVersion.objects.filter(transcript__annotation_consortium=annotation_consortium,
-                                                      genome_build=genome_build)
-    transcript_counts = transcripts_qs.count()
-    if gene_counts and transcript_counts:
-        genes_and_transcripts = {"genes": gene_counts, "transcripts": transcript_counts}
-        field_counts = get_field_counts(transcripts_qs, "import_source__url")
-        import_sources = {}
-        for import_source in GeneAnnotationImport.objects.filter(url__in=field_counts).order_by("created"):
-            field = import_source.url
-            num_transcripts = field_counts[field]
-            import_sources[field] = {"transcripts": num_transcripts, "created": import_source.created}
-        genes_and_transcripts["import_sources"] = import_sources
-        genes_and_transcripts["latest_cdot"] = CdotDataVersion.get_version(genome_build, annotation_consortium)
+    """ Counted at cdot import - or here, the first time, on a deployment last imported before that """
+    cdot_data_version = CdotDataVersion.objects.filter(genome_build=genome_build,
+                                                       annotation_consortium=annotation_consortium).first()
+    if cdot_data_version is None:
+        transcript_stats = CdotDataVersion.count_transcript_stats(genome_build, annotation_consortium)
+    else:
+        if cdot_data_version.transcript_stats is None:
+            cdot_data_version.update_transcript_stats()
+        transcript_stats = cdot_data_version.transcript_stats
 
+    genes_and_transcripts = {}
+    if transcript_stats:
+        transcripts_by_url = transcript_stats["import_sources"]
+        import_sources = {}
+        for import_source in GeneAnnotationImport.objects.filter(url__in=transcripts_by_url).order_by("created"):
+            import_sources[import_source.url] = {"transcripts": transcripts_by_url[import_source.url],
+                                                 "created": import_source.created}
+        genes_and_transcripts = {"genes": transcript_stats["genes"],
+                                 "transcripts": transcript_stats["transcripts"],
+                                 "import_sources": import_sources,
+                                 "latest_cdot": cdot_data_version and cdot_data_version.cdot_version}
     return genes_and_transcripts
 
 
@@ -112,11 +116,15 @@ def annotation_build_detail(request, genome_build_name):
             out_of_sync_with_current_vep = "Not created"
         else:
             vav = av.variant_annotation_version
-            vep_vav_kwargs = get_vep_variant_annotation_version_kwargs(vav.genome_build)
-            if diff := vav_diff_vs_kwargs(vav, vep_vav_kwargs):
-                out_of_sync_with_current_vep = f"Latest is out of sync with current VEP: {diff}"
-            else:
-                sync_with_current_vep = "In sync with current VEP"
+            try:
+                vep_vav_kwargs = get_cached_vep_variant_annotation_version_kwargs(vav.genome_build)
+                if diff := vav_diff_vs_kwargs(vav, vep_vav_kwargs):
+                    out_of_sync_with_current_vep = f"Latest is out of sync with current VEP: {diff}"
+                    annotation_details["vep_sync_fix"] = vep_mismatch_fix(vav, vep_vav_kwargs)
+                else:
+                    sync_with_current_vep = "In sync with current VEP"
+            except Exception as e:
+                out_of_sync_with_current_vep = f"Couldn't read the installed VEP's version: {e}"
 
         annotation_details["sync_with_current_vep"] = sync_with_current_vep
         annotation_details["out_of_sync_with_current_vep"] = out_of_sync_with_current_vep
@@ -151,7 +159,6 @@ def annotation_build_detail(request, genome_build_name):
         if clinvar_counts:
             annotation_details["clinvar"] = f"{clinvar_counts} ClinVar records"
 
-        clinvar_counts = av.get_clinvar().count()
         annotation_sub_components = [sync_with_current_vep, reference_ok,
                                      genes_and_transcripts, gene_annotation_release, clinvar_counts]
         if settings.ANNOTATION_GENE_ANNOTATION_VERSION_ENABLED:
@@ -317,7 +324,30 @@ def annotation_versions(request):
             vep_command = " ".join(vep_command).replace(" -", "\n")
             vep_commands[pt.value] = vep_command
 
-        anno_versions[genome_build.name] = (vep_commands, qs, latest, has_annotation, has_active)
+        # #2849: the versioned pipelines (AnnotSV) have no VAV, so show their registered versions and command here
+        pipeline_versions = []
+        for pipeline_type in versioned_pipeline_types():
+            runner = get_runner(pipeline_type)
+            if not runner.supports_genome_build(genome_build):
+                continue
+            versions_qs = AnnotationPipelineVersion.objects.filter(
+                pipeline_type=pipeline_type, genome_build=genome_build,
+            ).order_by("-created")
+            enabled = get_pipeline(pipeline_type).enabled
+            if not (enabled or versions_qs.exists()):
+                continue
+            command = None
+            if enabled and (command_args := runner.get_example_command(genome_build)):
+                command = " ".join(command_args).replace(" -", "\n-")
+            pipeline_versions.append({
+                "label": VariantAnnotationPipelineType(pipeline_type).label,
+                "slug": f"{genome_build.name}-{pipeline_type}",
+                "enabled": enabled,
+                "command": command,
+                "versions": versions_qs,
+            })
+
+        anno_versions[genome_build.name] = (vep_commands, qs, latest, has_annotation, has_active, pipeline_versions)
 
     context = {
         "annotation_versions": anno_versions,
@@ -328,21 +358,40 @@ def annotation_versions(request):
 
 def view_pathogenicity_thresholds(request):
     """ Reference page for every cutoff that colours a number on the variant details page: the
-    ClinGen-calibrated PP3/BP4 raw-score cutoffs DamageNode also filters on (TOOLS), the rankscore
-    bands, and the conservation / splicing / amino acid bands (COLOUR_BANDS). """
-    tools = [t for t in TOOLS if t.raw_field]
+    ClinGen-calibrated PP3/BP4 raw-score cutoffs DamageNode also filters on (TOOLS) with the Effect node's rules
+    over categorical or uncalibrated annotations (EFFECT_NODE_FILTERS) in the same table, the rankscore bands,
+    and the conservation / splicing / amino acid bands (COLOUR_BANDS). Each source links to its numbered
+    reference at the foot of the page, which links out to the paper. """
+    # One reference per paper (keyed by URL, so a paper cited with different detail text appears once),
+    # numbered in the order the page first cites it
+    references: dict[str, tuple[str, str, str]] = {}
+
+    def reference_anchor(source_detail: str, source_url: str) -> Optional[str]:
+        if not source_detail:
+            return None
+        key = source_url or source_detail
+        if key not in references:
+            references[key] = (f"ref-{len(references) + 1}", source_detail, source_url)
+        return references[key][0]
+
+    tools = [(t, reference_anchor(t.source_detail, t.source_url)) for t in TOOLS if t.raw_field]
+    effect_node_filters = [
+        (f, reference_anchor(f.source_detail, f.source_url),
+         [(source, reference_anchor(detail, url)) for source, detail, url in f.references])
+        for f in EFFECT_NODE_FILTERS
+    ]
+    colour_bands = [(b, reference_anchor(b.source_detail, b.source_url)) for b in COLOUR_BANDS]
     rankscore_tools = [t for t in TOOLS if t.rankscore_field]
-    references = {}  # source_detail -> source_url, first-seen order, for the citations section
-    for t in itertools.chain(tools, rankscore_tools, COLOUR_BANDS):
-        if t.source_detail and t.source_detail not in references:
-            references[t.source_detail] = t.source_url
+    for t in rankscore_tools:
+        reference_anchor(t.source_detail, t.source_url)
     context = {
         "tools": tools,
         "rankscore_tools": rankscore_tools,
-        "colour_bands": COLOUR_BANDS,
+        "colour_bands": colour_bands,
+        "effect_node_filters": effect_node_filters,
         "max_benign_rankscore": settings.ANNOTATION_MAX_BENIGN_RANKSCORE,
         "min_pathogenic_rankscore": settings.ANNOTATION_MIN_PATHOGENIC_RANKSCORE,
-        "references": references,
+        "references": references.values(),
     }
     return render(request, "annotation/view_pathogenicity_thresholds.html", context)
 
@@ -354,8 +403,14 @@ def view_annotation_version_details(request, annotation_version_id):
     return render(request, "annotation/view_annotation_version_details.html", context)
 
 
+@require_POST
 def create_manual_variant_entry_from_text(request, genome_build_name, variants_text):
+    """ Search offers to create a variant it didn't find, as a form posting here """
     genome_build = GenomeBuild.get_name_or_alias(genome_build_name)
+    variants_text = variants_text.strip()
+    if "\n" in variants_text:
+        return HttpResponseBadRequest("Only one variant can be created from search")
+
     mvec = create_manual_variants(request.user, genome_build, variants_text)
     return redirect('watch_manual_variant_entry', pk=mvec.pk)
 

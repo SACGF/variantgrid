@@ -19,12 +19,16 @@ python3 manage.py vg tests --changed                                        # on
   holding migrations that aren't on disk (another branch's) is recreated automatically.
 - `vg tests --changed` maps changed files to test labels through the
   first-party import graph and prints `manage.py test` args: a changed module selects every test module that
-  transitively imports it, templates / JS / `urls.py` select the app's `tests.test_urls`, a migration selects the
-  app's whole `tests` package. The engine is `library/vg/test_selection.py:select_tests(changed=None, base=None)`.
+  transitively imports it; templates / JS / `urls.py` and view, grid, form and template tag modules also select the
+  app's `tests.test_urls` (tests reach views by URL, not import), and a template tag library selects the `test_urls`
+  of every app whose templates load it; a migration selects the app's whole `tests` package. A settings change
+  selects nothing and prints a warning, as does a view module in an app with no `test_urls`. The engine is
+  `library/vg/test_selection.py:select_tests(changed=None, base=None)`.
   `scripts/vg tests --explain` shows which changed file selected each label without booting Django; `--run`
-  executes them.
-- `--parallel 4 --keepdb` runs the whole suite (3,212 tests) in about 65 s wall on vg-test2 (4 cores) with
-  nothing failing (2026-09-10); serially it is about 3 minutes. Django clones `test_snpdb` into
+  executes them. Name files to ask about them instead of the git diff: `scripts/vg tests --explain snpdb/grids.py`.
+- `--parallel 4 --keepdb` runs the whole suite (4,448 tests) in about 87 s wall, 78 s of it tests, on vg-test2 (4 cores)
+  with nothing failing (2026-11-02); serially it is about 4 minutes. The box is CPU-bound for the whole run (Python and
+  Postgres together), so more workers don't help - only less work per test does. Django clones `test_snpdb` into
   `test_snpdb_1..4`. `VariantGridTestRunner` drops the clones before each `--keepdb` run (about 3 s each to
   recreate) because Django would otherwise reuse them unmigrated. CI runs it the same way (`.github/workflows/django-tests.yml`). A test that fails only in parallel
   is sharing a file under `data/` or a fixed temp path - give it its own directory rather than marking it serial.
@@ -47,8 +51,14 @@ python3 manage.py vg tests --changed                                        # on
   `DJANGO_SETTINGS_MODULE=variantgrid.settings.env_developers.<name>`. The module has to live under
   `variantgrid.settings`: `variantgrid/__init__.py` imports celery, which reads settings while the settings module
   is still importing, so a module anywhere else fails with a missing attribute. Drop the `test_<name>*`
-  databases afterwards. A fresh worktree also needs `manage.py collectstatic_js_reverse` before its first run
-  (the suite fails without the generated `reverse.js`).
+  databases afterwards. The runner generates the gitignored `reverse.js` the pages load when a fresh checkout has none.
+- A worktree or agent is spawned from `/opt/variantgrid` (or the box's checkout), never from inside
+  `variantgrid_sapath/`: that directory is a separate git checkout of the private SA Pathology repo (excluded via
+  `.git/info/exclude`), so a worktree created with it as the current directory is a sapath worktree with no
+  VariantGrid code in it.
+- Test input is a checked-in fixture file (a small VCF, a JSON dump, a CSV under the app's `tests/test_data/`), not
+  a generator script that builds one: the file is what a reader checks against, and it is less code to maintain. A
+  sample a test needs is created in the test from the builders below, not imported through a pipeline.
 
 ## Fixture builders
 
@@ -70,6 +80,7 @@ one implementation. `snpdb/tests/test_create_fake_data.py` runs `create_fake_dat
 - `snpdb/tests/utils/vcf_testing_utils.py:create_mock_allele(variant, genome_build)` → `Allele` linked via a `VariantAllele` (origin IMPORTED_TO_DATABASE, tool DBSNP).
 - `snpdb/tests/utils/vcf_testing_utils.py:slowly_create_loci_and_variants_for_vcf(genome_build, vcf_filename, get_variant_id_from_info=False)` → None; inserts every record of a VCF as Loci/Variants (first ALT only, honours SVLEN); `get_variant_id_from_info` pins pks from `INFO/variant_id`.
 - `annotation/fake_data.py:create_fake_variants(genome_build)` → None; loads `annotation/tests/test_data/test_columns_version1_<build>.vep_annotated.vcf` (4 records) via the function above, pks from INFO. Pick one with `Variant.objects.filter(Variant.get_no_reference_q()).first()`.
+- `genes/tests/gene_symbol_test_utils.py:create_gene_symbol_alias_fixture()` → the HGNC / GeneSymbol / GeneSymbolAlias rows behind `GeneSymbol.resolve_names`' test table: SEPT2 (rename that is also SEPTIN6's alias), ACPP → ACP3, AIP vs AURKAIP1, the ambiguous SEPTX, a mixed-case alias, an alias of a retired symbol.
 - `genes/tests/gene_fusion_test_utils.py:create_gene_fusion(gene_a, gene_b, directionality_known=True, resolver=None)` → `GeneFusion` (plus its gene-level `Variant`), built the way the VCF insert pipeline would; needs the gene symbols to resolve.
 
 ### VCF, samples, cohorts, trios
@@ -91,6 +102,7 @@ one implementation. `snpdb/tests/test_create_fake_data.py` runs `create_fake_dat
 - `annotation/fake_data.py:retire_seeded_annotation_version(genome_build)` → None; demotes the runner-seeded ACTIVE `VariantAnnotationVersion` to HISTORICAL, for a test that creates its own ACTIVE one (only one per build is allowed).
 - `annotation/fake_data.py:get_fake_vep_version(genome_build, annotation_consortium, columns_version)` → dict of `VariantAnnotationVersion` kwargs (not saved); for tests that need a VAV at another `columns_version` - pair it with `FIXTURE_VEP_VERSIONS` and the `test_columns_version<N>_<build>.vep_annotated.vcf` fixtures in `annotation/tests/test_data/`.
 - `annotation/fake_data.py:create_fake_variant_annotation(variant, variant_annotation_version)` → `VariantAnnotation` (with its `AnnotationRangeLock` and `AnnotationRun`); only `hgvs_g` is filled, set other columns on the returned row.
+- `annotation/fake_data.py:create_fake_variant_gene_overlaps(variant_annotation_version, gene, variants, annotation_run=None)` → `list[VariantGeneOverlap]`, written into the version's partition so gene list queries and node querysets see them (an AnnotationRun is created when none is passed). Other partitioned annotation rows go in with `library/django_utils/django_partition.py:bulk_create_in_partition(partition_model, klass, base_table_name, records)`.
 - `annotation/fake_data.py:create_fake_clinvar_data(clinvar_version)` → None; a `ClinVar` row (Pathogenic, 42/42 ids) on the first fake variant plus a PubMed `ClinVarCitation`; calls `create_fake_variants` itself.
 - `ontology/tests/test_data_ontology.py:create_ontology_test_data()` → None; imports `ontology/tests/test_data/biomart_omim.tsv` and `small.owl` (OMIM + a small HPO). `create_test_ontology_version()` → `OntologyVersion`. Both already run inside `get_fake_annotation_version`.
 - `mme/tests/fakes.py:make_term(term_id, service, index, name)` → unsaved `OntologyTerm`.
@@ -103,6 +115,8 @@ one implementation. `snpdb/tests/test_create_fake_data.py` runs `create_fake_dat
 ### Analyses, nodes, tags
 - `analysis/tests/utils.py:AnalysisSetupMixin` → mix into a `TestCase`: its `setUpTestData` sets `cls.grch37`, calls `get_fake_annotation_version`, and saves `cls.analysis` for a per-class user. Extend, then add samples/nodes.
 - By hand: `analysis = Analysis(genome_build=grch37); analysis.set_defaults_and_save(user)` (needs an `AnnotationVersion` for the build). Nodes are plain creates, `SampleNode.objects.create(analysis=analysis, sample=sample)`, `TrioNode.objects.create(analysis=..., trio=..., inheritance=...)`; chain with `child.add_parent(parent)` then `child.save()` (see `_create_child_node` in `analysis/tests/test_models.py`).
+- `analysis/tests/utils.py:create_annotated_variants(vav, rows: dict[str, dict])` → `{name: Variant}`, an SNV per name with a `VariantAnnotation` row holding those columns in `vav`'s partition (the table node querysets read); `analysis/tests/utils.py:annotate_variants(vav, {name: (variant, columns)})` does the same for variants you built yourself (SVs, indels).
+- `analysis/tests/utils.py:node_keeps(node, variants_by_name, among=None)` → the names whose variants pass `node._get_node_q()` through the analysis's versioned queryset; a `None` Q keeps them all. Assert on this, not on the `Q`.
 - `analysis/tests/inheritance_node_mixin.py:InheritanceNodeTestsMixin` → shared inheritance-mode assertions for `TrioNode` / `QuadNode`; subclass sets `INHERITANCE`, `NODE_CLASS`, `REQUIRE_PARENT_ZYGOSITY`, `SHARED_ZYGOSITIES` and calls `cls.create_shared_variants(cgc)`. `DuoNode` has its own `analysis/tests/test_duo_node.py` - one parent means a different mode set and a `parent`-keyed zygosity table.
 - Tags: `Tag.objects.get_or_create(pk="artefact")[0]` then `VariantTag.objects.create(genome_build=, analysis=, variant=, tag=, user=)` (`analysis/tests/test_variant_tags.py`). `analysis/fake_data/variant_tags.py:FakeVariantTags` is the `create_fake_data tags` step for dev boxes.
 - `snpdb/tests/utils/tag_testing_utils.py:create_classify_queue_tag(tag_id="ToDo", bucket=AlleleOriginBucket.UNKNOWN)` → a live `Tag` with `requires_classification` set, for anything about the classify queue: the to-do lists, the "New Classification" buttons, tag resolution. The default bucket is "Both"; pass `AlleleOriginBucket.SOMATIC` for the somatic path. Name the tag for the property under test rather than reaching for the seeded `RequiresClassification` tag.
@@ -129,6 +143,76 @@ class Test(URLTestCase):
 - `prevent_request_warnings` decorates a test that expects 404/405 so `django.request` stays quiet.
 - Query budgets: wrap the call in `CaptureQueriesContext(connection)` and assert on `production_query_count(ctx.captured_queries)`, which drops savepoints and reads of `PRODUCTION_CACHED_TABLES` (GenomeBuild, GeneSymbol, FlagType, ResolvedVariantInfo, Allele, Organization, Lab - their managers cache in production but not under `UNIT_TEST`). Raw `assertNumQueries` over-counts by exactly those.
 - `VG_QUERY_PROFILE=/path.jsonl manage.py test ...` swaps in `QueryProfilingClient`: one JSON line per GET with status, query count, ms and duplicated (N+1) SQL. Add `VG_QUERY_TRACE=<regex>` to log a stack trace to `<path>.trace` for each matching statement.
+
+## Which tests to keep
+
+Write as many tests as you like while developing - they're a great way to check your work as you go. When the code is
+finished, audit them and delete the ones that don't earn their keep. Every test kept is code to run, read and maintain,
+and one more thing to update when refactoring. A test earns its keep when it covers logic *we* wrote: a branch, a fallback,
+a calculation, a rule that's easy to get wrong later. The most common thing to throw away is a test of framework behaviour
+rather than ours - that `blank=True` makes a field optional, that a `disabled` form field ignores POSTed data, that
+`order_fields` orders fields. Django is already tested. If the test would still pass with our logic deleted, or it only
+restates a field declaration, drop it. The other test to throw away is the change-detector - one that asserts what the
+code currently does (the text of a generated Q, which private helper was called, a value copied from the first run)
+rather than what it is supposed to do; the next section shows the five forms found in this repo and the
+behaviour-level test to write instead.
+
+## Change-detector tests
+
+A test earns its keep by checking what the code is *supposed* to do (Which tests to keep, above). The failure mode to
+watch for in a test written alongside the code it tests - which is how most tests here were written - is the
+change-detector (Google's name for it: testing.googleblog.com, "Change-Detector Tests Considered Harmful"): it
+asserts what the code *currently does*, so it fails on any equivalent rewrite and passes on any bug that keeps the
+old shape. The question to ask of each assertion is "what bug would this catch?". Five forms turn up in this repo,
+with the test that shows each and the behaviour-level version beside it:
+
+- **Asserting on the generated query instead of what it returns.** The analysis node-filter tests are where this
+  lives: build a node, call `_get_node_q()`, then `assertIn("__lte", str(q))`, check `q.connector`, or compare with
+  a hand-built `Q(...)` that mirrors the code (`analysis/tests/test_clinvar_node.py:ClinVarNodeQTest.test_somatic_tier_1_pulls_in_tier_1_or_2`).
+  Reorder an `&` or swap `__in` for `__range` and it fails; invert a bound, drop NULL rows through a `~Q` across a
+  join, or search a two-word phrase as one string (`analysis/tests/test_phenotype_node.py:TestPhenotypeNodeText.test_each_word_is_searched_separately`
+  passes on exactly that) and it still passes. The version that catches the bug builds a few named variants on both
+  sides of the rule and asserts which names the node keeps -
+  `analysis/tests/utils.py:create_annotated_variants` builds them and `analysis/tests/utils.py:node_keeps` answers,
+  and `analysis/tests/test_classifications_node.py:ClassificationsNodeFilterTest.test_somatic_tier_subset_includes_tier_1_or_2_records`
+  is the same tier rule as the ClinVar one above, tested on records. For a SpliceAI node the pair sits in one class:
+  `annotation/tests/test_spliceai.py:TestDamageNodeSpliceAIQ.test_splice_min_returns_expected_rows` against the
+  `str(q)` tests above it.
+- **Mocking an in-app collaborator and asserting it was called.** `assert_called_once()` / `assert_not_called()` /
+  `call_args` on a method of the unit under test or of another function in the same app pins the call graph, not the
+  outcome: `annotation/tests/test_annotation_dispatch.py:AnnotationDispatchTestCase.test_scheduler_makes_no_range_locks_for_blocked_vav`
+  is named for the locks but never looks at one, and `analysis/tests/test_venn_node.py:TestVennNode.test_difference_only_skips_the_side_it_subtracts`
+  asserts only which private helper got which node. Mock at the real boundary - Celery `.delay`/`apply_async`/`si`,
+  a subprocess, HTTP, disk, `time` - and assert the rows, statuses or files that result. The same dispatch file
+  shows the difference: its `dispatch_annotation_runs.si` assertion is the Celery boundary and stays.
+- **Copying the implementation into the test.** The expected value is computed the same way the code computes it,
+  so a wrong formula is wrong in both places: `genes/tests/test_transcript_geometry.py:TestTranscriptGeometry.test_last_junction_is_cdna_end_of_penultimate_exon`
+  recomputes `transcript_length - final_exon_length` (its first assertion, the penultimate exon's own cDNA end, is
+  the independent oracle). The same shape as a table: a test that restates a private helper's dict literal key
+  by key. Test through the public entry point (`filter_for(...)` for a build and columns version) against a fact
+  the code doesn't own.
+- **A literal with no rule behind it.** A count (`len(rows) == 26` for one build's VEP columns), a set of
+  phase names, or a whole response dict with the volatile keys popped
+  (`classification/tests/views/test_classification_view.py:ClassificationTestCaseViews.test_return_data`, ~120 lines
+  that nothing in the test explains) - all copied from the first run. Every legitimate addition breaks it and a
+  wrong row in place of a right one passes. Assert the properties the input was chosen to exercise: these keys are
+  present, that alias was normalised, this field is `immutable`, no gnomAD 3 rows at columns version 3. Where the
+  point is "saves nothing" (`...test_test_mode`), assert the row doesn't exist, not sixty keys of JSON.
+- **Pinning a limitation or a declaration.** A test asserting that lowercase `lrg_` isn't detected as an LRG
+  transcript pins current behaviour, not a requirement, so a fix fails it. A field default (a new
+  `VariantAnnotationVersion`'s status), an `on_delete=CASCADE`, a `CELERY_TASK_ROUTES` entry: Django applies
+  those, and the test restates the field. A test with no assertion at all ("doesn't crash": `annotation/tests/test_clinvar_xml_parser.py:TestClinVarXmlParser.test_parsing_17662`) is the
+  same thing with the declaration left out.
+
+An exact expected value is not a snapshot when it is traceable to something the code doesn't own: a checked-in
+VCF/VEP/AnnotSV fixture, an HGVS or ClinVar standard, an issue number, or a derivation written in the test -
+`annotation/tests/test_ptc.py:TestAddCalculatedPTC.test_frameshift_upstream_of_last_junction_predicts_nmd` works the
+NMD arithmetic in its docstring, so every number traces to the GATA2 geometry. Two other shapes that survive any
+rewrite: a property (`genes/tests/test_hgvs_corpus.py:HGVSCorpusTests.test_sorting_is_a_total_order` - sort forwards
+and sort reversed input must agree; `analysis/tests/test_explicit_pk_substitution.py:TestExplicitPkSubstitution.test_merge_node_equivalent_with_gate_on_vs_off` -
+the optimisation on and off give the same pks) and a relative budget
+(`classification/tests/views/test_query_scaling.py:ClassificationDatatableScalingTest.test_datatable_query_count_flat_with_more_rows` -
+queries don't grow from 2 rows to 10, rather than an exact number).
 
 ## External services in tests
 

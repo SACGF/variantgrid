@@ -117,6 +117,21 @@ class UploadFileAPITest(UploadAPITestBase):
         self.assertIn("empty", response.json()["error"])
         self.assertFalse(FileUpload.objects.filter(user=self.owner, name="empty.csv").exists())
 
+    def test_unreadable_vcf_is_accepted_as_a_vcf(self):
+        """ The ClinVar check reads every .vcf's header - one it can't read is left to the VCF import to fail,
+            reported through upload_status, rather than a 500 """
+        self.client.force_authenticate(user=self.owner)
+        with patch("upload.views.views_json.upload_processing.process_uploaded_file"):
+            response = self.client.post(
+                reverse("api_file_upload"),
+                {"file": SimpleUploadedFile("not_a_vcf.vcf", b"not a vcf\n")},
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        file_upload = FileUpload.objects.get(pk=response.json()["file_upload_id"])
+        self._temp_upload_paths.append(file_upload.get_filename())
+        self.assertEqual(file_upload.file_type, UploadedFileTypes.VCF)
+
     def test_empty_file_rejected_web(self):
         """ FilePond endpoint returns the message as text so the upload page can show it """
         self.client.force_login(self.owner)
@@ -172,6 +187,24 @@ class UploadFileAPITest(UploadAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["file_upload_id"], existing.pk)
 
+
+    def test_upload_with_new_metadata_is_not_deduped(self):
+        """ Re-sending a file with a corrected build must import it again, not return the old upload """
+        existing = self._create_vcf_upload("dedup_metadata")
+        self.client.force_authenticate(user=self.owner)
+
+        def upload(query_string):
+            with patch("upload.views.views_json.upload_processing.process_uploaded_file"):
+                return self.client.post(
+                    reverse("api_file_upload") + query_string,
+                    {"file": SimpleUploadedFile("dedup_metadata.vcf", _vcf_bytes("dedup_metadata"))},
+                    format="multipart",
+                ).json()
+
+        self.assertEqual(upload("?force=false")["file_upload_id"], existing.pk)
+        new_upload_id = upload("?genome_build=GRCh37")["file_upload_id"]
+        self._temp_upload_paths.append(FileUpload.objects.get(pk=new_upload_id).get_filename())
+        self.assertNotEqual(new_upload_id, existing.pk)
 
 class UploadMetadataAPITest(UploadAPITestBase):
     """ Upload metadata is validated while the client is still connected, so a mistyped key is a 400
@@ -363,6 +396,21 @@ class UploadStatusAPITest(UploadAPITestBase):
         response = self.client.get(reverse("api_upload_status",
                                            kwargs={"file_upload_id": file_upload.pk}))
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_status_by_sha256_only_finds_the_users_own_upload(self):
+        """ Someone else's newer upload of the same content neither hides the user's own nor answers for it """
+        own_upload = self._create_vcf_upload("status_shared_content")
+        others_upload = self._create_vcf_upload("status_shared_content")
+        others_upload.user = self.other_user
+        others_upload.save()
+        url = reverse("api_upload_status_sha256", kwargs={"sha256_hash": own_upload.sha256_hash})
+
+        self.client.force_authenticate(user=self.owner)
+        self.assertEqual(self.client.get(url).json()["file_upload_id"], own_upload.pk)
+
+        third_user = User.objects.create_user(username="api_third", password="x")
+        self.client.force_authenticate(user=third_user)
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
 
 
 class AnnotatedDownloadAPITest(UploadAPITestBase):

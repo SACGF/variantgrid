@@ -1,4 +1,5 @@
 {% load ui_utils %}
+{% load variant_kind_tags %}
 
 {% if url_name_visible.view_upload_pipeline and mvec.uploadedmanualvariantentrycollection %}
     <a class="hover-link" href="{% url 'view_upload_pipeline' mvec.uploadedmanualvariantentrycollection.file_upload.uploadpipeline.pk %}">
@@ -6,6 +7,13 @@
     </a>
 {% endif %}
 
+{% if mvec.sample %}
+    <div>
+        Sample: <a class="hover-link" href="{% url 'view_sample' mvec.sample.pk %}">{{ mvec.sample.name }}</a>
+        ({{ mvec.sample.get_import_status_display }})
+        - <a class="hover-link" href="{% url 'view_sample' mvec.sample.pk %}#create-analyses">create an analysis</a>
+    </div>
+{% endif %}
 
 {% if mvec.manualvariantentry_set.exists %}
     <table>
@@ -27,6 +35,7 @@
                     {% else %}
                         <a class="hover-link variant-coordinate un-annotated" title="Not annotated" href="{% url 'view_variant' cmv.variant_id  %}">{{ cmv.variant }}</a>
                     {% endif %}
+                    {% variant_kind_badge cmv.variant %}
                 {% endfor %}
             </td>
             <td>

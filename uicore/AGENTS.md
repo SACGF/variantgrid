@@ -7,6 +7,12 @@ Start with: templatetags/ui_utils.py (labelled, modal, preview, if_user_can_edit
   views/ajax_form_view.py (LazyRender, AjaxFormView), json/validated_json.py (ValidatedJson, JsonMessages),
   variantgrid/static_files/default_static/js/global.js (the DOM processor registry that wires behaviour to markup).
 Patterns here:
+- No new select2 or chosen widgets: both are being retired (#1497, #2009). A new dropdown is a native `<select>`
+  (or `autocomplete_light` where the page already uses it), and a page you touch keeps the widget it has unless
+  the change is to remove it.
+- An `autocomplete_light` widget reads its `forward` config from inside the select's own `<form>`
+  (`yl.getForwards`), so one rendered without a form - a field dropped bare into a modal - silently forwards
+  nothing, not even the genome build. Wrap it in a form (`classification/templates/classification/classification.html`, `#sample-change-form`).
 - Behaviour is attached to markup, not called: `registerDomProcessor(selector, func)` adds a processor that runs on
   document ready and again for every node the MutationObserver sees added
   (variantgrid/static_files/default_static/js/global.js:processDomNode). Render the attribute/class
@@ -72,6 +78,20 @@ Tests: uicore/tests/test_menus.py covers the registry and the page frame endpoin
   endpoints (hits the URL and `?dataTableDefinition=1`). No JS tests - check processors in a browser (`run` skill).
 Deep reference: __uicore_readme.md · claude/research/uicore.md
 
+## Verifying pages
+Run `vg page <url> --queries` before and after a template or view change; a rising query count is an N+1.
+`--js-writes-to-database` checks a change to a page's JavaScript (inline or static): it loads the page in headless chromium and
+reports uncaught errors and console warnings at the template or static file line they came from, plus failed
+requests; `--click '#tab'` runs a tab's JS too. Pick a URL whose data reaches the changed code. **It writes to the
+database and nothing is rolled back** - plain `vg page` rolls back, this does not: the page and the ajax it fires run
+as `claude_agent` exactly as for a user. It counts as a write under the root `AGENTS.md` "This box": fine on a
+developer box, ask first on a shared test one, and the command refuses to run anywhere else (production included).
+It needs `scripts/browser/setup.sh` once per box and serves static files from `STATIC_ROOT` (run `collectstatic`
+after a static JS edit).
+For layout - what a CSS or template change actually looks like - `scripts/browser/README.md` has a headless
+chromium harness (screenshots, element boxes, quirks-vs-standards diff, try-a-fix patches) that runs against a
+working-tree `runserver` as `claude_agent`; read the PNGs it writes rather than guessing at a render.
+
 ## Grids
 - One engine: subclass snpdb/views/datatable_view.py:DatatableConfig, set `self.rich_columns` (list of
   snpdb/views/datatable_view.py:RichColumn) in `__init__`, implement `get_initial_queryset`, and put per-request
@@ -111,6 +131,9 @@ Deep reference: __uicore_readme.md · claude/research/uicore.md
   snpdb/views/datatable_view.py:DatatableConfig.pre_render (it gets the page's rows; the page's objects under
   `server_calculate_mode = DatatableConfigQuerySetMode.OBJECTS`), never a `.get()` per row - per-row write
   permission is `_writable_pks_for_page`, and snpdb/grids.py:AbstractAlleleLiftoverColumns.pre_render is an example.
+- A row the user can view but not write shows an eye after its name: `view_primary_key` flags `read_only` on any
+  Guardian model's link, and a grid with its own link renderer passes the link through
+  snpdb/views/datatable_view.py:DatatableConfig.mark_read_only (`TableFormat.readOnlyIcon` draws it, #968).
 - A User FK column is `self.user_column(fk, label=...)` (snpdb/views/datatable_view.py:DatatableConfig.user_column):
   it sorts/exports on the username, renders through `render_user` and its search matches the "First Last" the cell
   shows via `RichColumn.search_annotations` - expressions power_search annotates only while a search is in flight.
@@ -123,10 +146,19 @@ Deep reference: __uicore_readme.md · claude/research/uicore.md
 - CSV follows the config: `server_csv_download = True` streams `csv_columns()` over `iter_export_rows()`
   (snpdb/views/datatable_view.py:DatatableConfig.export_columns) with the grid's filters and ordering; set `csv_rendered=True`
   where the server renderer changes the value, `include_in_csv=False` on action columns; a keyless (renderer only) column needs
-  `include_in_csv=True, csv_rendered=True`, and a hidden column with a key is exported. Datetimes go out as dates, not
-  the epoch seconds the JSON carries. The client CSV button only exports rows already fetched.
+  `include_in_csv=True, csv_rendered=True`, and a hidden column with a key is exported. A `csv_rendered` renderer can rely
+  on `pre_render`, called per batch of export rows. A column the grid shows as a label rather than its code exports the
+  label from `csv_choices`, which `choices_client_renderer` and snpdb/grids.py:import_status_client_renderer pass - a
+  new code-to-label client renderer gets a kwargs helper that does the same. Datetimes go out
+  as dates, not the epoch seconds the JSON carries. A table whose rows are all in the page (no endpoint) downloads through
+  `CsvExport` (variantgrid/static_files/default_static/js/csv_export.js), which writes cells as the server exports do.
+- A page is 1 to `max_page_length` (100, `UserGridConfig.MAX_ROWS`) rows: a longer request, or `length=-1`, is a 400
+  rather than a short page (snpdb/views/datatable_view.py:page_bounds) - every row is `server_csv_download`.
 - COUNTs cost: `count_unfiltered = False` skips the unfiltered one; `known_count()` / `approximate_count_enabled`
   supply a stored or estimated total (snpdb/views/datatable_view.py:datatable_response).
+- A page sorted or filtered across expensive joins sets `page_pks_first`: the OFFSET/LIMIT runs on a pk query and the
+  columns are fetched for the page's pks only (`snpdb/views/datatable_view.py:DatatableConfig.paging`). The queryset
+  must be one row per pk.
 - The Variant cell's kind badge (`VariantGridFormat.variantKindBadge` in
   variantgrid/static_files/default_static/js/variantgrid_formats.js) is drawn from members already riding along
   hidden - `alt__seq` and `svlen` - so a new "what kind of row is this?" signal needs no extra column. Small

@@ -143,9 +143,9 @@ UPDATEs plus a `bulk_create` of NodeVersions, then `update_analysis`.
 
 Auto-analyses hang off `upload`'s `vcf_import_success_signal`: `analysis/signals/signal_handlers.py:handle_vcf_import_success`
 chains `analysis/tasks/auto_analysis_tasks.py:auto_run_analyses_for_vcf` (one run per sample per matching
-`analysis/models/models_analysis.py:AutoLaunchAnalysisTemplate`, matched on enrichment kit and a sample-name regex by
-`analysis/analysis_templates.py:get_auto_launch_analysis_template_matches`, skipped when the sample already has a related
-analysis) and `analysis/tasks/auto_analysis_tasks.py:reload_auto_analyses_for_vcf`, which re-bumps the sample-tab and
+`analysis/models/models_analysis.py:AutoLaunchAnalysisTemplate`, matched on enrichment kit, sample name, variant caller
+and VCF source by `analysis/auto_launch.py:get_auto_launch_analysis_template_matches`, each template skipped once it
+has run for that sample - a group analysis covering the sample doesn't count) and `analysis/tasks/auto_analysis_tasks.py:reload_auto_analyses_for_vcf`, which re-bumps the sample-tab and
 cohort-export analyses of a re-imported VCF. A template that `requires_sample_gene_list` is skipped until the QC gene list
 arrives, and `analysis/signals/signal_handlers.py:handle_active_sample_gene_list_created` retries then. The sample tab
 and the cohort VCF export use `analysis/analysis_templates.py:get_sample_analysis` /
@@ -223,7 +223,10 @@ genotype tuple into in-phase/out-of-phase paternal and maternal bins; a referenc
 (joint-called VCF) or MISSING (merged cohort). Creating a Trio queues
 `analysis/tasks/karyomapping_tasks.py:create_genome_karyomapping_for_trio` (`snpdb/signals/signal_handlers.py:trio_post_save_handler`),
 which streams the trio's genotypes once into `GenomeKaryomappingCounts` plus one `ContigKaryomappingCounts` per contig -
-the relatedness summary and per-chromosome phase graph on the trio page (`analysis/templatetags/karyomapping_tags.py:trio_karyomapping_qc`).
+the relatedness summary and per-chromosome phase graph on the trio page's ajax-loaded "Karyomapping QC" tab
+(`analysis/views/views_karyomapping.py:trio_karyomapping_qc_tab`). Opening that tab, not the trio page, is what
+re-queues missing, failed or stuck counts (`analysis/tasks/karyomapping_tasks.py:get_or_queue_genome_karyomapping_counts`),
+as a recount takes minutes on an exome trio.
 The per-gene page (`analysis/views/views_karyomapping.py:trio_karyomapping`) bins a gene plus flanks live through
 `analysis/models/models_karyomapping.py:TrioKaryomappingGeneRegion` (cached an hour, shared with the CSV download).
 `KaryomappingAnalysis` / `KaryomappingGene` are the retired saved-analysis pages, kept only until their records are archived.

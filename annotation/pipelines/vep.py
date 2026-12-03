@@ -23,6 +23,7 @@ from annotation.vep_annotation import (
     get_vep_skipped_variants_filename,
     vep_check_command_line_version_match,
 )
+from annotation.vep_command_check import check_vep_command
 from library.utils import execute_cmd
 
 
@@ -44,9 +45,10 @@ class VEPRunner(AnnotationPipelineRunner):
 
     def get_variants_qs(self, annotation_run):
         qs = super().get_variants_qs(annotation_run)
-        if self.is_structural_variant and settings.ANNOTATION_VEP_SV_MAX_SIZE:
-            # VEP will skip variants above a certain size and fill up the logs with 'too long to annotate'
-            # So just skip these - handle_vep_skipped / handle_empty_dump write their TOO_LONG rows
+        if self.is_structural_variant:
+            # VEP will skip variants above a certain size and fill up the logs with 'too long to annotate', and
+            # can't parse a whole-chromosome alt. So just skip these - handle_vep_skipped / handle_empty_dump
+            # write their TOO_LONG rows
             qs = filter_vep_sv_max_size(qs, settings.ANNOTATION_VEP_SV_MAX_SIZE, too_long=False)
         return qs
 
@@ -103,17 +105,20 @@ class VEPRunner(AnnotationPipelineRunner):
             cmd = get_vep_command(vcf_dump_filename, vcf_annotated_filename, genome_build, annotation_consortium,
                                   annotation_run.pipeline_type,
                                   variant_annotation_version=annotation_run.variant_annotation_version)
+            check_vep_command(annotation_run.variant_annotation_version, annotation_run.pipeline_type, cmd)
             annotation_run.annotation_start = timezone.now()
             annotation_run.pipeline_command = " ".join(cmd)
-            annotation_run.save()
+            self.save_if_owner(annotation_run)
             # #1658: register VEP with the lease heartbeat so a reclaim (lost lease) kills it mid-run instead
             # of letting the losing worker annotate to completion and double-write the reassigned run's state.
             process_callback = lease_heartbeat.set_process if lease_heartbeat else None
             try:
-                return_code, std_out, std_err = execute_cmd(cmd, process_callback=process_callback)
+                cmd_output = execute_cmd(cmd, process_callback=process_callback)
             finally:
                 if lease_heartbeat:
                     lease_heartbeat.set_process(None)  # drop the finished handle so a later tick can't kill anything
+            return_code, std_out, std_err = cmd_output
+            annotation_run.tool_peak_memory_mb = cmd_output.max_rss_mb
             # VEP can produce enormous output (>1GB) for large batches - PostgreSQL has a 1GB field limit
             max_output = 1_000_000
             annotation_run.pipeline_stdout = std_out[:max_output] if std_out else std_out
@@ -147,7 +152,7 @@ class VEPRunner(AnnotationPipelineRunner):
             annotation_run.annotation_end = timezone.now()
             self.handle_empty_dump(annotation_run)
 
-        annotation_run.save()
+        self.save_if_owner(annotation_run)
 
     def _write_conservation_sidecar(self, annotation_run, vcf_dump_filename, vcf_annotated_filename):
         """ Conservation (phastCons/phyloP) _max columns for SVs - computed with pyBigWig instead of the

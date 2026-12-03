@@ -4,34 +4,58 @@
     to trust for the proband) so they share FamilyWizardView and analysis/family_wizard.html - a
     subclass names the family, its form and how to make the object from the roles.
 """
+import re
+
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.shortcuts import redirect
 from django.views.generic import FormView
 
 from analysis.enums import DuoSample, QuadSample, TrioSample
 from analysis.forms import UserDuoWizardForm, UserQuadWizardForm, UserTrioWizardForm
+from library.utils.collection_utils import remove_duplicates_from_list
+from library.utils.text_utils import longest_common_substring
 from patients.enums import Sex
 from snpdb.enums import ImportStatus
 from snpdb.models import Cohort, Duo, Quad, Sample, Trio
 
+# Shorter than this, what the sample names share is a run or lane fragment ("_S", "L00") rather than a family
+FAMILY_NAME_MIN_COMMON_LENGTH = 4
+VCF_FILE_EXTENSIONS_RE = re.compile(r"(\.(vcf|bcf|gz|bgz))+$", re.IGNORECASE)
+NAME_SEPARATORS = "_-. "
+
+
+def family_name_suggestions(samples: list[Sample]) -> list[str]:
+    """ Names for the family better than the roles-and-cohort default: the VCF's, when it was called on
+        just these samples, then the whole words the sample names have in common (#2760) """
+    suggestions = []
+    vcfs = {sample.vcf for sample in samples}
+    if len(vcfs) == 1:
+        vcf = vcfs.pop()
+        if vcf.name and vcf.sample_set.count() == len(samples):
+            if vcf_name := VCF_FILE_EXTENSIONS_RE.sub("", vcf.name):
+                suggestions.append(vcf_name)
+    common = longest_common_substring([sample.name for sample in samples],
+                                      separators=NAME_SEPARATORS).strip(NAME_SEPARATORS)
+    if len(common) >= FAMILY_NAME_MIN_COMMON_LENGTH:
+        suggestions.append(common)
+    return remove_duplicates_from_list(suggestions)
+
 
 def _confident_sex(sample: Sample) -> Sex:
-    """ The sex we'll hold the wizard's roles to: the patient record, or the chrX call when there is no
-        record. Disagreement means we don't know - the proband sex mismatch warning asks about that """
+    """ The sex the wizard works from: the patient record, or the detected sex when the record has none.
+        The record wins a disagreement - it is the one a person can correct """
     patient_sex = sample.patient_sex
-    detected_sex = sample.detected_sex
-    if patient_sex == Sex.UNKNOWN:
-        return detected_sex
-    if detected_sex in (Sex.UNKNOWN, patient_sex):
+    if patient_sex != Sex.UNKNOWN:
         return patient_sex
-    return Sex.UNKNOWN
+    return sample.detected_sex
 
 
 def _sample_sexes(samples: list[Sample]) -> list[dict]:
     """ The proband and the roles on offer are picked client side, so hand the JS every sample's sexes """
     return [{"patient_sex": s.patient_sex.value, "patient_sex_label": s.patient_sex.label,
              "detected_sex": s.detected_sex.value, "detected_sex_label": s.detected_sex.label,
-             "sex": _confident_sex(s).value}
+             "detected_sex_source": "sex karyotype" if s.ploidy and s.ploidy.sex != Sex.UNKNOWN else "chrX genotypes",
+             "sex": _confident_sex(s).value, "sex_label": _confident_sex(s).label}
             for s in samples]
 
 
@@ -71,11 +95,18 @@ class FamilyWizardView(FormView):
         sample_ids = [kwargs[f"sample{i}_id"] for i in range(1, len(self.form_class.SAMPLE_FIELDS) + 1)]
         self.samples = [Sample.get_for_user(request.user, sample_id) for sample_id in sample_ids]
         self.sample_sexes = _sample_sexes(self.samples)
+        self.name_suggestions = family_name_suggestions(self.samples)
         return super().dispatch(request, *args, **kwargs)
+
+    def get_initial(self):
+        initial = super().get_initial()
+        if self.name_suggestions:
+            initial["name"] = self.name_suggestions[0]
+        return initial
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs["sample_sexes"] = [Sex(ss["sex"]) for ss in self.sample_sexes]
+        kwargs["patient_sexes"] = [sample.patient_sex for sample in self.samples]
         return kwargs
 
     def get_context_data(self, **kwargs):
@@ -83,14 +114,17 @@ class FamilyWizardView(FormView):
         form = context["form"]
         sample_rows = []
         for i, sample in enumerate(self.samples, start=1):
+            withheld_roles = form.roles_withheld_for_sex(sample.patient_sex)
             sample_rows.append({"sample": sample,
                                 "index": i,
+                                "withheld_roles": " or ".join(role.label for role in withheld_roles),
                                 "role_field": form[f"sample_{i}"],
                                 "affected_field": form[f"sample_{i}_affected"]})
         context.update({
             "cohort": self.cohort,
             "sample_rows": sample_rows,
             "sample_sexes": self.sample_sexes,
+            "name_suggestions": self.name_suggestions,
             "patient_description_results": [_patient_description_results(s) for s in self.samples],
             "family_name": self.family_name,
             "family_icon": self.family_icon,
@@ -99,6 +133,7 @@ class FamilyWizardView(FormView):
             "role_help": self.role_help,
             "role_options": {"roleClasses": self.role_classes,
                              "roleShapeClasses": self.role_shape_classes,
+                             "parentRoleSexes": {role: sex for sex, role in form.PARENT_ROLE_BY_SEX.items()},
                              "autoAssignRoles": self.auto_assign_roles,
                              "autoAffectedRoles": self.auto_affected_roles},
         })
@@ -109,12 +144,16 @@ class FamilyWizardView(FormView):
                           for sample, role in zip(self.samples, form.roles)}
         # Roles are declared parents first, so the name reads down the pedigree
         names = "/".join(cohort_samples[role].name for role in form.ROLE_ENUM if role in cohort_samples)
+        name = form.cleaned_data["name"].strip()
         proband_sex = form.cleaned_data["proband_sex"] or None
-        defaults = {"name": f"{names} from {self.cohort}", "proband_sex": proband_sex}
+        defaults = {"name": name or f"{names} from {self.cohort}", "proband_sex": proband_sex}
 
         family, created = self.get_or_create_family(form, cohort_samples, defaults)
-        if not created and family.proband_sex != proband_sex:
+        if not created:
+            # The same roles find the family made before - what was asked for this time wins
             family.proband_sex = proband_sex
+            if name:
+                family.name = name
             family.save()
         return redirect(family)
 

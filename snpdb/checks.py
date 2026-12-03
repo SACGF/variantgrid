@@ -4,6 +4,9 @@ ordered, and names (dotted paths, URL names) that must resolve. Django runs them
 and at server start; `manage.py deployment_check` reports them alongside its own checks
 (`variantgrid/deployment_validation/settings_check.py`), so the upgrader stops on an Error.
 
+`check_unused_annotation_data` walks the annotation data directories, so it is a deploy check
+(`manage.py check --deploy`) rather than one paid for on every command.
+
 A setting the code already validates at the point of use isn't repeated here. Ids: variantgrid.E0xx stop the
 command, variantgrid.W0xx are printed. Silence one a deployment does on purpose with SILENCED_SYSTEM_CHECKS.
 """
@@ -12,13 +15,16 @@ from importlib import import_module
 
 from django.conf import settings
 from django.core.checks import Error, Tags, Warning, register
+from django.template.defaultfilters import filesizeformat
 from django.urls import get_resolver
 from django.utils.module_loading import import_string
 
 from classification.enums.classification_enums import ShareLevel
 from genes.enums import AnnotationConsortium
+from library.oauth import url_scheme_problem
 from patients.enums import SampleSourceLevel
 from snpdb.enums import AlleleOriginBucket
+from variantgrid.deployment_validation.unused_annotation_files import unused_annotation_data
 
 OIDC_BACKEND = 'oidc_auth.backend.VariantGridOIDCAuthenticationBackend'
 OIDC_LOGIN_URL = '/oidc_login/'
@@ -215,6 +221,25 @@ def check_annotation(app_configs, **kwargs):
     return messages
 
 
+def _size(num_bytes: int) -> str:
+    return filesizeformat(num_bytes).replace("\xa0", " ")
+
+
+@register(Tags.compatibility, deploy=True)
+def check_unused_annotation_data(app_configs, **kwargs):
+    """ Annotation data files nothing in ANNOTATION / VCF_IMPORT_COMMON_FILTERS refers to (#2435) """
+    messages = []
+    for directory, unused in unused_annotation_data().items():
+        total = sum(u.size for u in unused)
+        lines = "".join(f"\n  {u.path} ({_size(u.size)})" for u in sorted(unused, key=lambda u: -u.size))
+        messages.append(Warning(f"{len(unused)} entries in {directory} ({_size(total)}) are not used by the "
+                                f"annotation settings:{lines}",
+                                hint="Delete what no annotation version needs - kept on purpose (about to be "
+                                     "switched on, or to re-run an older version), add variantgrid.W007 to SILENCED_SYSTEM_CHECKS.",
+                                id="variantgrid.W007"))
+    return messages
+
+
 @register(Tags.compatibility)
 def check_ordered_thresholds(app_configs, **kwargs):
     """Pairs of numbers whose order the code relies on. A heartbeat longer than its lease means every live
@@ -389,4 +414,19 @@ def check_served_configuration(app_configs, **kwargs):
                               f"after every other middleware has run",
                               hint="An env file adding middleware should insert before it, as shariantcommon.py does.",
                               id="variantgrid.E027"))
+    return messages
+
+
+@register(Tags.security)
+def check_sync_urls(app_configs, **kwargs):
+    """ Sync and Keycloak admin connections send credentials, which library/oauth.py:ServerAuth refuses to send over
+        plain http - caught at deploy rather than on the first sync run """
+    named_details = {f"SYNC_DETAILS[{key!r}]": details for key, details in settings.SYNC_DETAILS.items()}
+    if settings.KEYCLOAK_SYNC_DETAILS:
+        named_details["KEYCLOAK_SYNC_DETAILS"] = settings.KEYCLOAK_SYNC_DETAILS
+    messages = []
+    for name, details in named_details.items():
+        for field in ("host", "oauth_url"):
+            if (url := details.get(field)) and (problem := url_scheme_problem(url, details.get("allow_http", False))):
+                messages.append(Error(f"{name} {field} {problem}", id="variantgrid.E028"))
     return messages

@@ -8,10 +8,19 @@ Start with:
 - models/has_phenotype_description_mixin.py — what a Patient or Cohort gets for having phenotype text
 - phenotype_matching.py — splitting text into sentences, matching and bulk matching; phenotype_matcher.py — the lookups
 Patterns here:
+- A patient is identified by patient code alone (sometimes all a row has), or by last name plus first name or date of
+  birth - never last name alone (patients/models/models_patient.py:Patient.match, used by the CSV import).
+  The database only insists on a non-blank patient code or last name (`Patient.Meta` constraint), which the
+  patient form and API report as a validation error. Neither will give a patient a code another patient the user
+  can see already has (patients/models/models_patient.py:Patient.validate_patient_code_unused); the database doesn't
+  enforce that, so the CSV import and older rows can still hold duplicates, which Patient.match refuses. A patient
+  that already shares its code can still be saved keeping it (otherwise it could never be edited, by the page or by
+  an API client); its page warns until one is changed, and an API post matching by that code is a 400 naming them.
 - A PhenotypeDescription is owned through the one-to-one on the description, named after the owner's model
   (`patient`, `cohort`), so deleting the owner deletes it and its sentences. New text deletes the description and makes
-  another, and the approval (`approved_by`) goes with it. An unowned description is a live preview
-  (views_json.py:phenotypes_matches) or an SA Path request's, held by sapath's own link rows.
+  another, and the approval (`approved_by`) goes with it. An unowned description is an SA Path request's, held by
+  sapath's own link rows. The live preview (views_json.py:phenotypes_matches) runs on every pause in typing, so
+  patients/phenotype_matching.py:phenotype_preview_results writes no rows and keeps one PhenotypeMatcher per process.
 - TextPhenotype is one row per distinct sentence, shared by every description containing it and matched once.
   `match_version` null is awaiting matching; patients/phenotype_matching.py:requeue_sentences sets it back to null, and
   the old matches show until patients/phenotype_matching.py:bulk_patient_phenotype_matching replaces them.

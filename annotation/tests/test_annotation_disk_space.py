@@ -12,8 +12,11 @@ import tempfile
 from datetime import timedelta
 from unittest import mock
 
+from django.contrib import messages
+from django.contrib.auth.models import User
 from django.test import TestCase
 from django.test.utils import override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from annotation.annotation_run_files import get_annotsv_dir
@@ -183,7 +186,7 @@ class AnnotationRunCleanupTestCase(TestCase):
 
     def test_queryset_delete_removes_output_files(self):
         # post_delete rather than a delete() override, so a bulk delete (eg
-        # subdivide_annotation_range_lock) cannot silently orphan the files.
+        # subdivide_annotation_run_range) cannot silently orphan the files.
         with tempfile.TemporaryDirectory() as tmp_dir, \
                 override_settings(ANNOTATION_VCF_DUMP_DIR=tmp_dir):
             run, paths, annotsv_dir = self._run_with_output(
@@ -203,6 +206,31 @@ class AnnotationRunCleanupTestCase(TestCase):
             with self.assertRaises(ValueError) as cm:
                 annotation_run_retry(run, upload_only=True)
             self.assertIn("no longer exists", str(cm.exception))
+
+    def test_upload_only_retry_offered_only_while_annotated_file_exists(self):
+        self.client.force_login(User.objects.create_superuser("annotation_run_admin"))
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+                override_settings(ANNOTATION_VCF_DUMP_DIR=tmp_dir):
+            run, _, _ = self._run_with_output(tmp_dir)
+            url = reverse("view_annotation_run", kwargs={"annotation_run_id": run.pk})
+            self.assertTrue(self.client.get(url).context["can_retry_annotation_run_upload"])
+
+            remove_annotation_run_output(run)
+            self.assertFalse(self.client.get(url).context["can_retry_annotation_run_upload"])
+
+    def test_stale_upload_only_retry_redirects_with_error(self):
+        self.client.force_login(User.objects.create_superuser("annotation_run_admin"))
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+                override_settings(ANNOTATION_VCF_DUMP_DIR=tmp_dir):
+            run, _, _ = self._run_with_output(tmp_dir)
+            remove_annotation_run_output(run)
+
+            url = reverse("retry_annotation_run_upload", kwargs={"annotation_run_id": run.pk})
+            response = self.client.post(url, follow=True)
+            self.assertRedirects(response, run.get_absolute_url())
+            error_messages = [str(m) for m in response.context["messages"] if m.level == messages.ERROR]
+            self.assertEqual(len(error_messages), 1)
+            self.assertIn("no longer exists", error_messages[0])
 
 
 @override_settings(**get_fake_annotation_settings_dict(columns_version=2))
@@ -240,7 +268,7 @@ class AnnotationDiskGateTestCase(TestCase):
                               available_nice=f"{free_gigs}G", percent_nice="95%")
 
     def _dispatch(self, free_gigs):
-        with mock.patch.object(annotation_scheduler_task, "annotation_worker_slots", return_value=4), \
+        with mock.patch.object(annotation_scheduler_task, "worker_queue_slots", return_value=4), \
                 mock.patch.object(annotation_scheduler_task, "_annotation_dump_disk_usage",
                                   return_value=self._disk_usage(free_gigs)), \
                 mock.patch.object(annotate_variants, "apply_async") as vep_launch, \

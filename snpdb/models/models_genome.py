@@ -2,7 +2,8 @@
 The genome: GenomeBuild (GRCh37, GRCh38, T2T-CHM13v2.0 - enabled flag plus settings.ANNOTATION
 decide which are usable), Contig (shared between builds, so MT is one row), GenomeBuildContig
 (the ordered join), GenomeBuildPatchVersion (future-proofing; one patch per build today) and
-GenomeFasta (chrom-to-fasta-name mapping for bcftools). GenomeBuild caches lookups
+GenomeFasta (chrom-to-fasta-name mapping for bcftools) and Cytoband (a contig's cytogenetic bands, loaded
+from each build's settings["cytoband"] file). GenomeBuild caches lookups
 (ObjectManagerCachingImmutable, a 60 s timed_cache on get_name_or_alias); use
 `GenomeBuild.builds_with_annotation()` for the annotated set and `Variant.get_contigs_q` to
 restrict variants to a build.
@@ -12,15 +13,17 @@ import operator
 import os
 import re
 from collections.abc import Iterable
-from functools import cached_property, reduce
+from functools import cached_property, lru_cache, reduce
 from typing import Optional
 
 from django.conf import settings
 from django.db import models, transaction
 from django.db.models import QuerySet
 from django.db.models.deletion import CASCADE
+from django.db.models.functions import Length
 from django.db.models.query_utils import Q
 from django.urls import reverse
+from django.utils.http import urlencode
 from django.utils.text import slugify
 
 from genes.enums import AnnotationConsortium
@@ -28,11 +31,26 @@ from library.cache import timed_cache
 from library.django_utils import SortMetaOrderingMixin
 from library.django_utils.django_object_managers import ObjectManagerCachingImmutable
 from library.genomics.fasta_wrapper import FastaFileWrapper
-from library.preview_request import PreviewModelMixin
+from library.preview_request import PreviewData, PreviewModelMixin
 from library.utils import invert_dict
-from snpdb.enums import AssemblyMoleculeType, SequenceRole
+from snpdb.enums import AssemblyMoleculeType, CytobandLevel, SequenceRole
 from snpdb.gene_level_variants import GENE_LEVEL_CONTIG_REFSEQ_ACCESSION
 from snpdb.genome.fasta_index import load_genome_fasta_index
+
+# chrX's pseudoautosomal regions (1-based, inclusive) are diploid in males too, so their hets say nothing about sex
+CHRX_PSEUDOAUTOSOMAL_REGIONS = {
+    "GRCh37": [(60_001, 2_699_520), (154_931_044, 155_260_560)],
+    "GRCh38": [(10_001, 2_781_479), (155_701_383, 156_030_895)],
+    "T2T-CHM13v2.0": [(1, 2_394_410), (153_925_835, 154_259_566)],
+}
+
+# chrY's pseudoautosomal regions (1-based, inclusive). Analysis-set references - what callers align to - mask them
+# with N, since those reads map to chrX, so a caller's whole chrY is the male-specific region between them
+CHRY_PSEUDOAUTOSOMAL_REGIONS = {
+    "GRCh37": [(10_001, 2_649_520), (59_034_050, 59_363_566)],
+    "GRCh38": [(10_001, 2_781_479), (56_887_903, 57_217_415)],
+    "T2T-CHM13v2.0": [(1, 2_458_320), (62_122_810, 62_460_029)],
+}
 
 
 class GenomeBuild(models.Model, SortMetaOrderingMixin, PreviewModelMixin):
@@ -56,6 +74,12 @@ class GenomeBuild(models.Model, SortMetaOrderingMixin, PreviewModelMixin):
     class Meta:
         ordering = ["name"]
         base_manager_name = 'objects'
+
+    def __deepcopy__(self, memo):
+        """ Immutable reference data, shared like the cached instances from ObjectManagerCachingImmutable.
+            Copying would also copy the cached contig mappings (every Contig) - Django deepcopies
+            setUpTestData attributes, and objects referencing a build, for every test """
+        return self
 
     def get_absolute_url(self):
         return reverse("view_genome_build", kwargs={"genome_build_name": self.name})
@@ -419,6 +443,10 @@ class Contig(models.Model, PreviewModelMixin):
     def get_absolute_url(self):
         return reverse("view_contig", kwargs={"contig_accession": self.refseq_accession})
 
+    @classmethod
+    def preview_one_per_build(cls) -> bool:
+        return True
+
     def get_genome_builds(self, require_annotation=True) -> Iterable[GenomeBuild]:
         if require_annotation:
             builds = GenomeBuild.builds_with_annotation()
@@ -460,6 +488,87 @@ class GenomeBuildContig(models.Model):
 
     def __str__(self):
         return f"{self.contig} ({self.genome_build})"
+
+
+@lru_cache
+def _get_euchromatic_span(contig_id: int) -> Optional[tuple[int, int]]:
+    """ Cytobands are seed data, so cached per contig """
+    bands = Cytoband.objects.filter(contig_id=contig_id).filter(Q(stain="gneg") | Q(stain__startswith="gpos"))
+    bands = bands.order_by("start")
+    first_band_start = bands.values_list("start", flat=True).first()
+    if first_band_start is None:
+        return None
+    return first_band_start, bands.values_list("end", flat=True).last()
+
+
+class Cytoband(models.Model, PreviewModelMixin):
+    """ A cytogenetic band at any level (name is the arm and band, eg "p", "p1", "p13" or "p15.5") - start/end are
+        1-based inclusive. The cytoband files only hold the finest level; the levels above are generated from them,
+        spanning their children, with a blank stain """
+    contig = models.ForeignKey(Contig, on_delete=CASCADE)
+    name = models.TextField()
+    level = models.CharField(max_length=2, choices=CytobandLevel.choices)
+    start = models.IntegerField()
+    end = models.IntegerField()
+    stain = models.TextField()
+
+    class Meta:
+        unique_together = ("contig", "name")
+
+    def __str__(self):
+        return f"{self.contig.name}{self.name}"
+
+    def get_absolute_url(self):
+        url = reverse("view_contig", kwargs={"contig_accession": self.contig.refseq_accession})
+        return f"{url}?{urlencode({'band': self.name})}"
+
+    # For a queryset filtered to one build: contig order, then position with each parent (wider) before its children
+    GENOME_BUILD_ORDERING = ("contig__genomebuildcontig__order", "start", "-end", Length("name"))
+
+    @staticmethod
+    def get_file_bands(contig: Contig) -> QuerySet['Cytoband']:
+        """ The finest level - the bands in the cytoband file, ordered by position. The generated levels have no stain """
+        return Cytoband.objects.filter(contig=contig).exclude(stain="").select_related("contig").order_by("start")
+
+    @staticmethod
+    def get_whole_chromosome_span(genome_build: GenomeBuild, contig: Contig) -> Optional[tuple[int, int]]:
+        """ (start, end) of what a caller covers calling the whole chromosome: the start of the first euchromatic
+            band (gneg/gpos*) to the end of the last, less chrY's pseudoautosomal regions. None for a contig with
+            no bands - @see snpdb.whole_chromosome_variants """
+        span = _get_euchromatic_span(contig.pk)
+        if span and contig.name == "Y" and (pars := CHRY_PSEUDOAUTOSOMAL_REGIONS.get(genome_build.name)):
+            (_, par1_end), (par2_start, _) = pars  # One at each tip
+            span = (max(span[0], par1_end + 1), min(span[1], par2_start - 1))
+        return span
+
+    @staticmethod
+    def get_band_range_name(cytobands: list['Cytoband']) -> Optional[str]:
+        """ eg 'q21.1' or 'q21.1-q21.2', which view_contig takes as ?band= - from bands ordered by position """
+        if not cytobands:
+            return None
+        first, last = cytobands[0].name, cytobands[-1].name
+        return first if first == last else f"{first}-{last}"
+
+    @classmethod
+    def preview_icon(cls) -> str:
+        return "fa-solid fa-ruler-horizontal"
+
+    @classmethod
+    def preview_one_per_build(cls) -> bool:
+        return True
+
+    @property
+    def preview(self) -> PreviewData:
+        return self.preview_with(summary=self.coordinates_label)
+
+    @property
+    def genome_builds(self):
+        return self.contig.genome_builds
+
+    @property
+    def coordinates_label(self) -> str:
+        """ eg 'chr11:31.0-36.4 Mb' """
+        return f"{self.contig.ucsc_name or self.contig.name}:{self.start / 1e6:.1f}\u2013{self.end / 1e6:.1f} Mb"
 
 
 class GenomeFasta(models.Model):

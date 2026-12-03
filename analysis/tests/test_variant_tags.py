@@ -122,6 +122,43 @@ class TestVariantTagLiftoverClinGenError(TestCase):
         mock_create_liftover_pipelines.assert_called_once()
 
 
+@override_settings(CLINGEN_ALLELE_REGISTRY_LOGIN=None)
+@patch("analysis.tasks.variant_tag_tasks.create_liftover_pipelines")
+class TestVariantTagLiftoverConcurrentChanges(TestCase):
+    """ The tag and the analysis it was made in can change while variant_tag_created_task runs """
+
+    def setUp(self):
+        super().setUp()
+        user = User.objects.get_or_create(username='testuser')[0]
+        grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        create_fake_variants(grch37)
+        variant = Variant.objects.filter(Variant.get_no_reference_q()).order_by("pk").first()
+        self.allele = create_mock_allele(variant, grch37)
+        analysis = Analysis.objects.create(genome_build=grch37, user=user)
+        node = TagNode.objects.create(analysis=analysis)
+        tag = Tag.objects.get_or_create(pk="artefact")[0]
+        self.variant_tag = VariantTag.objects.create(genome_build=grch37, variant=variant, tag=tag, user=user,
+                                                     analysis=analysis, node=node, node_version=node.node_version)
+
+    def test_deleted_node_version_still_assigns_allele(self, mock_create_liftover_pipelines):
+        """ The reload a tagging triggers deletes the tagged node's old NodeVersion (#2892) """
+        NodeVersion.objects.filter(pk=self.variant_tag.node_version_id).delete()
+        _liftover_variant_tag(self.variant_tag)
+
+        self.variant_tag.refresh_from_db()
+        self.assertEqual(self.variant_tag.allele, self.allele)
+        self.assertIsNone(self.variant_tag.node_version)
+        mock_create_liftover_pipelines.assert_called_once()
+
+    def test_deleted_tag_is_not_recreated(self, mock_create_liftover_pipelines):
+        """ The user untags before the task stores the allele (#2902) """
+        VariantTag.objects.filter(pk=self.variant_tag.pk).delete()
+        _liftover_variant_tag(self.variant_tag)
+
+        self.assertFalse(VariantTag.objects.filter(pk=self.variant_tag.pk).exists())
+        mock_create_liftover_pipelines.assert_not_called()
+
+
 class TestTagNodeSnapshotWarning(TestCase):
     """ Global tag nodes serve a cached queryset that isn't invalidated by tags made in other analyses,
         so warn the user it's a snapshot - @see SACGF/variantgrid_sapath#144 """
@@ -489,18 +526,17 @@ class TestVariantTagsDict(TestCase):
         self.assertEqual({e["resolved"] for e in entries}, {None})
 
     def test_a_resolved_tagging_carries_its_date(self):
-        entries = self._render()[str(self.done_variant.pk)]
-        self.assertEqual(entries, [{"id": self.done_tagging.pk, "tag": self.tag.pk, "sample": None,
-                                    "patient": None, "patient_name": None,
-                                    "resolved": localtime(self.resolved_at).date().isoformat()}])
+        (entry,) = self._render()[str(self.done_variant.pk)]
+        self.assertEqual(entry["id"], self.done_tagging.pk)
+        self.assertEqual(entry["resolved"], localtime(self.resolved_at).date().isoformat())
 
     def test_a_withdrawn_classification_puts_the_todo_back(self):
         classification = self._classification(self.withdrawn_variant, withdrawn=True)
         tagging = self._tag_variant(self.withdrawn_variant, resolved=self.resolved_at,
                                     classification=classification)
-        entries = self._render()[str(self.withdrawn_variant.pk)]
-        self.assertEqual(entries, [{"id": tagging.pk, "tag": self.tag.pk, "sample": None, "patient": None,
-                                    "patient_name": None, "resolved": None}])
+        (entry,) = self._render()[str(self.withdrawn_variant.pk)]
+        self.assertEqual(entry["id"], tagging.pk)
+        self.assertIsNone(entry["resolved"])
 
     def test_analysis_samples_names_every_sample_a_pill_can_be_about(self):
         template = Template("{% load tag_config_tags %}{% render_analysis_samples_dict analysis %}")

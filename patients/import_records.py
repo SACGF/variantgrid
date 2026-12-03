@@ -103,7 +103,8 @@ def assign_extraction_to_sample(patient_import, user, sample, extraction, origin
                                        patient_import=patient_import)
 
 
-def parse_date(row, column, validation_messages):
+def parse_datetime(row, column, validation_messages):
+    """ For the columns stored in a DateTimeField (specimen and extraction dates) """
     date_string = row[column]
     d = None
     if date_string and not pd.isnull(date_string):
@@ -118,6 +119,14 @@ def parse_date(row, column, validation_messages):
                     validation_messages.append(message)
 
     return d
+
+
+def parse_date(row, column, validation_messages):
+    """ For the columns stored in a DateField (date of birth and death) - a datetime never equals the
+        stored date, so comparing one with the patient would always read as a change """
+    if d := parse_datetime(row, column, validation_messages):
+        return d.date()
+    return None
 
 
 def parse_int(row, column, validation_messages):
@@ -206,23 +215,23 @@ def match_sample(user, sample_id, sample_name, validation_messages):
             else:
                 sample_without_permission = Sample.objects.filter(name=sample_name)
 
-            if sample_without_permission.exists():
+            if Sample.filter_for_user(user, queryset=sample_without_permission).exists():
                 msg += ". Samples exists with that name, but you don't have write access."
 
         if msg:
-            logging.warning(msg)
             validation_messages.append(f"Match Sample({kwargs}): {msg}")
 
     return sample
 
 
-def create_patient(patient_import, first_name, last_name, sex, date_of_birth, user):
+def create_patient(patient_import, first_name, last_name, sex, date_of_birth, user, patient_code=None):
     if first_name:
         first_name = first_name.upper()
     if last_name:
         last_name = last_name.upper()
 
-    patient = Patient.objects.create(last_name=last_name,
+    patient = Patient.objects.create(patient_code=patient_code,
+                                     last_name=last_name,
                                      first_name=first_name,
                                      date_of_birth=date_of_birth,
                                      sex=sex or Sex.UNKNOWN)
@@ -282,17 +291,16 @@ def process_record(patient_records, record_id, row):
     patient_to_check_for_phenotype_match = None
     user = patient_records.user
 
-    logging.info("row:")
-    logging.info(row)
-
     validation_messages = []
     family_code = row[PatientColumns.PATIENT_FAMILY_CODE]
     patient_code = row[PatientColumns.PATIENT_CODE]
     first_name = row[PatientColumns.PATIENT_FIRST_NAME]
     last_name = row[PatientColumns.PATIENT_LAST_NAME]
-    if not last_name:
-        raise InvalidPatientRecord(f"{PatientColumns.PATIENT_LAST_NAME}: is blank, it is needed to match or create a patient")
     date_of_birth = parse_date(row, PatientColumns.DATE_OF_BIRTH, validation_messages)
+    if not (patient_code or (last_name and (first_name or date_of_birth))):
+        raise InvalidPatientRecord(f"Needs {PatientColumns.PATIENT_CODE}, or {PatientColumns.PATIENT_LAST_NAME} with "
+                                   f"{PatientColumns.PATIENT_FIRST_NAME} or {PatientColumns.DATE_OF_BIRTH}, "
+                                   "to match or create a patient")
     date_of_death = parse_date(row, PatientColumns.DATE_OF_DEATH, validation_messages)
     sex = parse_choice(Sex.choices, row, PatientColumns.SEX, validation_messages)
     affected = parse_boolean(row, PatientColumns.AFFECTED, validation_messages)
@@ -309,25 +317,30 @@ def process_record(patient_records, record_id, row):
     specimen_reference_id = Specimen.normalize_reference_id(row[PatientColumns.SPECIMEN_REFERENCE_ID])
     specimen_description = row[PatientColumns.SPECIMEN_DESCRIPTION]
     specimen_collected_by = row[PatientColumns.SPECIMEN_COLLECTED_BY]
-    specimen_collection_date = parse_date(row, PatientColumns.SPECIMEN_COLLECTION_DATE, validation_messages)
-    specimen_received_date = parse_date(row, PatientColumns.SPECIMEN_RECEIVED_DATE, validation_messages)
+    specimen_collection_date = parse_datetime(row, PatientColumns.SPECIMEN_COLLECTION_DATE, validation_messages)
+    specimen_received_date = parse_datetime(row, PatientColumns.SPECIMEN_RECEIVED_DATE, validation_messages)
     specimen_tissue_status = parse_choice(TissueStatus.choices, row, PatientColumns.SPECIMEN_TISSUE_STATUS, validation_messages)
     specimen_age_at_collection = parse_int(row, PatientColumns.SPECIMEN_AGE_AT_COLLECTION_DATE, validation_messages)
     extraction_reference_id = Extraction.normalize_reference_id(row[PatientColumns.EXTRACTION_REFERENCE_ID])
     extraction_nucleic_acid_source = parse_choice(NucleicAcid.choices, row, PatientColumns.EXTRACTION_NUCLEIC_ACID_SOURCE, validation_messages)
-    extraction_date = parse_date(row, PatientColumns.EXTRACTION_DATE, validation_messages)
+    extraction_date = parse_datetime(row, PatientColumns.EXTRACTION_DATE, validation_messages)
 
     sample_id = parse_int(row, PatientColumns.SAMPLE_ID, validation_messages)
     sample_name = row[PatientColumns.SAMPLE_NAME]
 
     sample = match_sample(user, sample_id, sample_name, validation_messages)
     try:
-        patient, patient_match_type = Patient.match(first_name, last_name, sex, date_of_birth, user=user)
-    except Patient.MultipleObjectsReturned as e:
+        patient, patient_match_type = Patient.match(first_name, last_name, sex, date_of_birth, user=user,
+                                                    patient_code=patient_code)
+    except (Patient.MultipleObjectsReturned, ValueError) as e:
         raise InvalidPatientRecord(str(e)) from e
     if patient is None:
-        patient = create_patient(patient_records.patient_import, first_name, last_name, sex, date_of_birth, user)
+        patient = create_patient(patient_records.patient_import, first_name, last_name, sex, date_of_birth, user,
+                                 patient_code=patient_code)
         patient_match_type = PatientRecordMatchType.CREATED
+    elif user and not patient.can_write(user):
+        raise InvalidPatientRecord(f"Matched patient {_patient_details(patient)}, which you don't have write "
+                                   "access to, so it can't be updated from this row")
 
     # update date of death if not already set
     # set _deceased back to False if DOD is being set
@@ -354,13 +367,6 @@ def process_record(patient_records, record_id, row):
             patient._deceased = patient_deceased
             patient.save(check_patient_text_phenotype=False)
             description = "Updated patient as deceased = False"
-        else:
-            # only clear date_of_death and _deceased if they are not currently NULL
-            if patient.date_of_death is not None or patient._deceased is not None:
-                patient.date_of_death = None
-                patient._deceased = None
-                patient.save(check_patient_text_phenotype=False)
-                description = "Updated patient deceased and date_of_death to NULL values"
 
     # if patient has been modified, create a PatientModification record
     if description is not None:
@@ -378,7 +384,7 @@ def process_record(patient_records, record_id, row):
 
     patient_modified = False
     for patient_field, field_value in PATIENT_FIELDS.items():
-        if field_value:
+        if field_value is not None:
             old_value = getattr(patient, patient_field)
             setattr(patient, patient_field, field_value)
             description = f"Set {patient_field} to {field_value}"
@@ -516,7 +522,7 @@ def create_failed_patient_record(patient_records, record_id, row, exception):
                                  patient_family_code=row[PatientColumns.PATIENT_FAMILY_CODE],
                                  patient_code=row[PatientColumns.PATIENT_CODE],
                                  patient_first_name=row[PatientColumns.PATIENT_FIRST_NAME],
-                                 patient_last_name=row[PatientColumns.PATIENT_LAST_NAME] or "",
+                                 patient_last_name=row[PatientColumns.PATIENT_LAST_NAME],
                                  patient_phenotype=row[PatientColumns.PATIENT_PHENOTYPE],
                                  specimen_reference_id=row[PatientColumns.SPECIMEN_REFERENCE_ID],
                                  specimen_description=row[PatientColumns.SPECIMEN_DESCRIPTION],
@@ -546,7 +552,7 @@ def get_patient_record_imports_dataframe(f):
     """ A file written before #1870 (one extraction per specimen) has the nucleic acid column under its old
         Specimen name and no extraction reference / date - blank ones match the sample's extraction as before """
     df = pandas_read_encoded_csv(f, index_col=None, dtype=str)
-    df = df.map(lambda x: x.strip() if isinstance(x, str) else x)
+    df = df.map(lambda x: (x.strip() or None) if isinstance(x, str) else x)
     df = df.rename(columns=LEGACY_COLUMNS)
     for column in OPTIONAL_COLUMNS:
         if column not in df.columns:

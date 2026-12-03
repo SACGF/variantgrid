@@ -1,20 +1,26 @@
 # used for validating multiple keys when one changes
-import operator
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cached_property, reduce
-from typing import Any, Optional, Union
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 from django.contrib.auth.models import User
 from django.db.models import Q
+from django.db.models.fields.json import KT
+from django.db.models.functions import Upper
+from django.db.models.lookups import In
 
 from classification.enums import ClassificationPatchStatus
+from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from classification.models.evidence_key import VCPatch, VCStore
+from eventlog.notifications import NotificationBuilder
 from genes.models import GeneSymbol, Transcript
-from library.log_utils import NotificationBuilder
 from library.utils import VarsDict, local_date_string
 from snpdb.models import Allele
+
+if TYPE_CHECKING:
+    from classification.models.classification_json import ClassificationJsonBulk
 
 
 @dataclass
@@ -194,7 +200,8 @@ class ClassificationJsonParams:
                  fix_data_types=False,
                  remove_acmg_namespace: Optional[bool] = None,
                  inject_source_url: bool = False,
-                 populate_literature_with_citations: bool = False
+                 populate_literature_with_citations: bool = False,
+                 bulk: Optional['ClassificationJsonBulk'] = None
                  ):
         """
         :param current_user: The user who will be consuming this data
@@ -210,6 +217,7 @@ class ClassificationJsonParams:
         :param remove_acmg_namespace: if True, change "acmg:bp2" to "bp2" etc for backwards compatibility
         :param inject_source_url: if True, sets evidence key source_url to be the URL that the classification can be accessed at
         :param populate_literature_with_citations: if True, sets evidence key literature to be a list of citations found in the classification (assumes you're not exporting literature as a raw evidence)
+        :param bulk: for converting many classifications (an export), work shared between them and done a batch at a time
         """
         self.current_user = current_user
         self.include_data = include_data
@@ -225,6 +233,7 @@ class ClassificationJsonParams:
         self.remove_acmg_namespace = remove_acmg_namespace
         self.inject_source_url = inject_source_url
         self.populate_literature_with_citations = populate_literature_with_citations
+        self.bulk = bulk
 
     @cached_property
     def date_str(self) -> str:
@@ -294,22 +303,24 @@ class PatchMeta:
 
 
 def classification_gene_symbol_filter(gene_symbol: Union[str, GeneSymbol]) -> Optional[Q]:
+    """ ClassificationModification filter: the allele is in one of the symbol's genes (via variant annotation),
+        the resolved transcript is one of the genes', or the evidence gene_symbol is the symbol or an alias.
 
-    # We want to filter using the genes set via variant annotation
+        The allele and transcript matches are resolved to ImportedAlleleInfo ids in one subquery - ORing joins
+        across tables can't use an index, so Postgres would otherwise check every visible classification (#2718).
+        The aliases are matched with one IN: each separate comparison decompresses published_evidence again """
     if gene_symbol := GeneSymbol.cast(gene_symbol):
         if genes := gene_symbol.alias_meta.genes:
             allele_qs = Allele.objects.filter(variantallele__variant__variantannotation__gene__in=genes)
-            match_gene = Q(classification__variant__variantallele__allele__in=allele_qs)
-            evidence_q_list = []
-
-            for symbol in gene_symbol.alias_meta.alias_symbol_strs:
-                evidence_q_list.append(Q(published_evidence__gene_symbol__value__iexact=symbol))
-                # TODO match on gene symbol in the variant info
-
-            t_qs = Transcript.objects.filter(transcriptversion__gene_version__gene__in=genes).distinct()
-            evidence_q_list.append(Q(classification__allele_info__grch37__transcript_version__transcript__in=t_qs))
-            evidence_q_list.append(Q(classification__allele_info__grch38__transcript_version__transcript__in=t_qs))
-            match_evidence = reduce(operator.or_, evidence_q_list)
-            return match_gene | match_evidence
+            t_qs = Transcript.objects.filter(transcriptversion__gene_version__gene__in=genes)
+            allele_info_qs = ImportedAlleleInfo.objects.filter(
+                Q(allele__in=allele_qs)
+                | Q(grch37__transcript_version__transcript__in=t_qs)
+                | Q(grch38__transcript_version__transcript__in=t_qs)
+            )
+            evidence_gene_symbol = Upper(KT("published_evidence__gene_symbol__value"))
+            aliases = [symbol.upper() for symbol in gene_symbol.alias_meta.alias_symbol_strs]
+            return (Q(classification__allele_info__in=allele_info_qs.values("pk"))
+                    | Q(In(evidence_gene_symbol, aliases)))
 
     return None

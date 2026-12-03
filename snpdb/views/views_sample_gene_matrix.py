@@ -7,7 +7,7 @@ from django.contrib.auth.models import Group
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.shortcuts import render
 from django.urls.base import reverse
-from django.utils.html import escape
+from django.utils.html import escape, format_html
 from django.views.decorators.cache import cache_page
 from django.views.decorators.vary import vary_on_cookie
 from guardian.shortcuts import get_objects_for_group
@@ -43,8 +43,7 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
         genes = gene_list.get_genes(variant_annotation_version.gene_annotation_release)
         gene_symbols = set(gene_list.get_gene_names())
     else:
-        # This was originally designed around a gene list, but now we need to support no gene list (only when uses
-        # variant classifications)
+        # No gene list (used with variant classifications): take the genes of the counted variants
         genes = []
         gene_symbols = []
         qs = gene_count_variant_queryset(gene_count_type, variant_annotation_version)
@@ -76,9 +75,9 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
 
         if request.user.is_authenticated:  # Only display links to logged in users
             url = reverse('view_gene_symbol', kwargs={"gene_symbol": gene_symbol})
-            gene_symbol_text = f'<a class="{gene_classes}" href="{url}">{gene_symbol}</a>'
+            gene_symbol_text = format_html('<a class="{}" href="{}">{}</a>', gene_classes, url, gene_symbol)
         else:
-            gene_symbol_text = f"<span class='{gene_classes}'>{gene_symbol}</span>"
+            gene_symbol_text = format_html("<span class='{}'>{}</span>", gene_classes, gene_symbol)
 
         if highlight:
             highlight_gene_labels.append(gene_symbol_text)
@@ -135,18 +134,18 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
 
             if sample.patient:
                 try:
+                    # Check you have Patient permissions
+                    patient = Patient.get_for_user(request.user, sample.patient.pk)
                     try:
                         age = sample.specimen.age_at_collection_date
                     except:
                         age = None
                     text_df.loc["Age", sample_name] = age or ''
 
-                    # Check you have Patient permissions
-                    patient = Patient.get_for_user(request.user, sample.patient.pk)
                     terms_dict = OntologyTerm.split_hpo_omim_mondo_as_dict(patient.get_ontology_term_ids())
 
                     def format_ontology(ontology_term):
-                        return f"<div title='{ontology_term}'>{ontology_term.name}</div>"
+                        return format_html("<div title='{}'>{}</div>", ontology_term, ontology_term.name)
 
                     for ontology_name, terms_qs in terms_dict.items():
                         ontology_text = " ".join(map(format_ontology, terms_qs))
@@ -225,7 +224,7 @@ def global_sample_gene_matrix(request):
             genome_build = GenomeBuild.builds_with_annotation().get()
         except GenomeBuild.MultipleObjectsReturned:
             msg = "settings.PUBLIC_SAMPLE_GENE_MATRIX_GENOME_BUILD must be set when there are multiple genome builds"
-            raise ImproperlyConfigured(msg)
+            raise ImproperlyConfigured(msg)  # noqa: B904
     else:
         genome_build = GenomeBuild.get_name_or_alias(genome_build_name)
 

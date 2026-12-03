@@ -39,7 +39,7 @@ systemd units, all restarted by `scripts/restart_services.sh` (`stop_services.sh
 | `annotation_workers` | VEP dumps / runs / uploads |
 | `variant_id_single_worker` | one process: inserts new Loci/Variants so there is exactly one row per coordinate |
 | `scheduling_single_worker` | one process: schedulers that must not race (annotation, node tasks) |
-| `heavy_workers` | two processes: memory-hungry subprocesses (somalier), so a burst of imports can't OOM the box |
+| `heavy_workers` | two processes: memory-hungry subprocesses (somalier, AnnotSV via `ANNOTATION_ANNOTSV_WORKER_QUEUE`), so a burst of imports or large-CNV ranges can't OOM the box. Needed wherever either is enabled, on the machine that has AnnotSV installed |
 
 Memory: `db_workers`, `web_workers` and `analysis_workers` default to one process per CPU (~200 MB each idle), which a
 many-core box with little RAM can't afford - pass `--concurrency` in its `config/celery/*.env`. Install the redis drop-in
@@ -54,8 +54,9 @@ unit's own `.env` is relative to it (`config/systemd/README.txt`). `variantgrid/
 `deployment_check` invalid when an installed unit reads an env file that is missing or `VG_INSTALL_DIR` is another checkout, since
 the restart after the upgrade would fail; the manual step that installs them registers only on such a box.
 
-Route a task with `@celery.shared_task(queue=...)` or an entry in `CELERY_TASK_ROUTES`; `claude/maps/tasks.md` lists every
-task with its queue and enqueuers. The broker is RabbitMQ (`CELERY.broker_url` secret), the result backend and cache Redis.
+A task with no `queue=` or `CELERY_TASK_ROUTES` entry runs on the default queue, db_workers, which suits most tasks.
+Route one elsewhere when it needs a particular worker, with `@celery.shared_task(queue=...)` or an entry in
+`CELERY_TASK_ROUTES`; `claude/maps/tasks.md` lists every task with its queue and enqueuers. The broker is RabbitMQ (`CELERY.broker_url` secret), the result backend and cache Redis.
 `vg status` shows per-queue depth and consumer count from a passive declare. A worker takes several seconds after a restart
 to load Django and register, so a queue whose unit is active but has no consumer is re-read for up to 30 s; one still at
 `0c NO CONSUMER` after that is a real fault - `celery -A variantgrid inspect active_queues` shows what each worker consumes.
@@ -63,8 +64,9 @@ to load Django and register, so a queue whose unit is active but has no consumer
 Logs: `/var/log/variantgrid/` (`gunicorn.log`, `celery*.log`, `celeryd_beat.log`). Application events are also rows in
 `eventlog/models.py:Event` (severity, app, name, details) - `vg status` lists the last ten ERRORs; `ViewEvent` records page views
 (the `claude_agent` user's included). `ApiRequestLog` keeps one row per call (body, status, duration) to the endpoints in
-`INTEGRATION_API_TRACKING`, kept forever unless `API_REQUEST_LOG_DAYS` is set; admins read it at Settings → API Log.
-Uncaught exceptions go to Rollbar when `ROLLBAR.access_token` is configured, and Slack notifications through `library/log_utils.py:AdminNotificationBuilder` when `SLACK.enabled`.
+`INTEGRATION_API_TRACKING`, with the API token used, kept forever unless `API_REQUEST_LOG_DAYS` is set (which also prunes
+`ApiTokenUse`); admins read it at Settings → API Log.
+Uncaught exceptions go to Rollbar when `ROLLBAR.access_token` is configured, and Slack notifications through `eventlog/notifications.py:AdminNotificationBuilder` when `SLACK.enabled`.
 
 ## Deploy and upgrade
 
@@ -96,6 +98,34 @@ gunicorn and each celeryd_* unit: sudoers allows exactly those commands, not `re
 one call. After that it runs `vg status` (all services active, 0 manual tasks outstanding) and
 `vg page /variantopedia/dashboard`. If `--quick` stops at the menu ("No input available for the menu" under `< /dev/null`, exit 1), a step failed or manual steps are outstanding: `--auto-manage`
 runs the unblocked `manage` ones (carrying on past a failure, exit 1 if any failed), and anything else goes back to the user.
+
+### Python packages <a id="python-packages"></a>
+
+This project uses **uv**: the `.venv` is uv-created and `requirements.txt` is compiled from `requirements.in`.
+Deployments install `requirements.txt` only; dev tools (ruff, mypy, pylint, the stubs) are in `requirements-dev.in`,
+compiled against the production pins, and CI and developers install both (`scripts/install_requirements.sh --dev`).
+After editing either `.in` file:
+
+```bash
+uv pip compile requirements.in --generate-hashes -o requirements.txt --python-version 3.12
+uv pip compile requirements-dev.in --generate-hashes -o requirements-dev.txt --python-version 3.12
+scripts/install_requirements.sh --dev
+```
+
+Not `uv pip sync`, which uninstalls anything unlisted - the sibling `sapath` app's `django_auth_ldap` included. uv checks
+every hash on install. `uv.toml` holds a 7-day cooldown (`exclude-newer`): uv never picks or installs a release less
+than a week old, except packages we publish (cdot), listed in `exclude-newer-package`; a security fix let in early
+gets its own dated entry there, removed once the week has passed (`claude/runbooks/upstream_watch.md`).
+
+Admitting a release early is a judgement call, so weigh it rather than bypassing the cooldown by default:
+- Only when we are exposed: our code reaches the vulnerable path with user-controlled input. A transitive package, or
+  a code path nothing calls (soupsieve's selector API, say), waits out the week.
+- Shortens the wait: a very widely downloaded package (more eyes, so bad releases are pulled within hours), a patch
+  release from its usual maintainers, a release already out for 48 hours.
+- Lengthens it: few downloads or a new maintainer, a release that adds install scripts or new dependencies. Dev-only is
+  not safer: dev tools run on developer boxes and in CI, where the credentials are.
+- npm has no rolling window here: resolve with `npm install --before=<date a week ago>`.
+- The commit message says why a release was let in early.
 
 Releases are git tags `vg<major>.<minor>` (`vg3.0`, and `vg4.0` once cut). `VARIANTGRID_VERSION` is `git describe` against the
 latest tag for `VARIANTGRID_MAJOR_VERSION` (`vg4.0-12-gc174556`, or `vg4-gc174556` before that major has a tag), read
@@ -148,11 +178,39 @@ instead of plain collectstatic on a dev box.
 |---|---|---|
 | `PRIVATE_DATA_ROOT` | `/opt/variantgrid/data` | uploads (`UPLOAD_DIR`), per-deployment private files; gitignored |
 | `ANNOTATION_BASE_DIR` | `/data/annotation` | VEP code + caches (`ANNOTATION_VEP_BASE_DIR`), fastas, chain files, scratch, somalier |
-| `MEDIA_ROOT` | `/opt/variantgrid/media_root` | user media |
+| `MEDIA_ROOT` | `/opt/variantgrid/media_root` | generated media, served by nginx with no login check: only files behind a `SECRET_KEY`-salted name (graph PNGs, pedigree charts) belong here, which keeps that load off gunicorn; anything that needs a permission check goes in `UPLOAD_DIR` and is served by a view |
 | partition dumps | `/data/database/partition_dumps/<db>/` | pg_dump archives written before a partition is dropped (#1537) |
 
 `vg status` reports free space on each. The root filesystem on vg-test2 is small (about 30 GB) and usually above 85 %;
 large scratch output belongs under `/data`.
+
+AnnotSV (`ANNOTATION_ANNOTSV_BIN`) is built from a tag on our fork, `v<upstream version>-vg<N>` on davmlaw/AnnotSV,
+rather than an upstream release: stock AnnotSV holds whole regulatory element intersects, and every split line until
+the output is written, in memory, so a range with many SVs over 10 Mb is killed for memory on every retry; and it never
+applies ACMG criteria 4O/2C/2F from partially overlapping benign SVs (#2841). The fork's output differs from upstream's,
+so it reports its own `-version` (`<upstream>-vg<N>`), and installing it is a new pipeline version to register and
+promote, which re-runs AnnotSV on every range (`annotation/pipelines/base.py:AnnotationPipelineRunner.check_tool_version`
+refuses runs until then). `manage.py deployment_check` prints the install for the installed version
+(`annotation/annotsv_annotation.py:get_annotsv_fork_install_instructions`): as the owner of the AnnotSV install, which is
+often not the VariantGrid user, back up the code, clone the tag into a temporary directory and
+`make PREFIX=<install> install` from it. `make install` replaces only the code - the annotations bundle stays - and
+leaves no link to the clone. It also re-clones `share/python3/variantconvert` and prints "variantconvert not installed"
+(pip refusing the system Python) and "Annotations need to be installed": harmless, as VariantGrid reads the TSV. A
+deployment on a version the fork has no tag for moves to the latest tag and registers it as a new pipeline version.
+
+AnnotSV runs go to the `heavy_workers` queue (`ANNOTATION_ANNOTSV_WORKER_QUEUE`), whose `--concurrency` caps how many
+run at once; the dispatcher gives that queue its own budget (`annotation/tasks/annotation_scheduler_task.py:_dispatch_sweep`).
+Run `celeryd_heavy_workers` on the machine with AnnotSV installed, or no AnnotSV run is dispatched.
+
+`manage.py deployment_check` warns while the installed AnnotSV is not the current fork or nothing consumes its queue,
+and manual migration steps ask existing deployments to switch. `claude/runbooks/upstream_watch.md` says when the fork
+can go.
+
+Installing an AnnotSV annotations bundle (`ANNOTATION_ANNOTSV_ANNOTATIONS_DIR`) ends with sorting its regulatory
+element files, or every AnnotSV run on GRCh38 and T2T takes 1.4 GB more: `manage.py deployment_check` warns with
+the shell to run, as the files' owner on the machine that holds them (the directory is read-only to VariantGrid on
+some deployments). `annotation/annotsv_annotation.py:get_annotsv_unsorted_regulatory_element_files` has the why;
+`claude/runbooks/upstream_watch.md` says when the step can go.
 
 ## Scale <a id="scale"></a>
 
@@ -167,6 +225,12 @@ and many more variants and samples.
   parallel and one failure only loses its own batch: `snpdb/liftover.py:create_liftover_pipelines` and
   `snpdb/tasks/liftover_tasks.py:liftover_allele_batch` (`settings.LIFTOVER_BATCH_SIZE`) are the pattern. Two reasons, both
   weighed by the owner: cap resource usage, and limit how much one error destroys.
+- **VEP parallelism is the worker pool, not `--fork`.** The dispatcher fills every `annotation_workers` slot while
+  there is a backlog, so `--concurrency` × `ANNOTATION_VEP_FORK` CPU-bound VEPs run at once: keep that at or under the
+  box's cores (`deployment_check` warns) and raise `--concurrency` in `config/celery/celeryd_annotation_workers.env`
+  (~0.4 GB a standard run) before forking, which re-forks per buffer and costs ~30% more CPU per variant - the
+  reasoning is on the setting in `variantgrid/settings/components/annotation_settings.py` (#2477). The annotation runs
+  grid's Variants/s column is where a new plugin's cost shows up.
 - **Aggregate in SQL, not Python.** Grouping, deduplicating or merging tags, genotypes or annotations belongs in
   `annotate()` / `Count` / `Min` + `update()` / `delete()` on a queryset. Streaming rows into a `set`, `dict` or `Counter` is a
   design error at these sizes, in management commands as much as in views.
@@ -187,8 +251,9 @@ and many more variants and samples.
 
 ## Testing pipeline
 
-CI (`.github/workflows/django-tests.yml`) runs the suite with `--parallel 4 --keepdb` against Postgres 16, Redis and
-RabbitMQ service containers under `variantgrid/settings/env/github_actions.py`, skipping pushes that only touch `*.md` or `claude/**`;
+CI (`.github/workflows/django-tests.yml`) runs the suite with `--parallel 4 --keepdb` against Postgres 16 and Redis
+service containers under `variantgrid/settings/env/github_actions.py` (no RabbitMQ: the broker is `memory://` under
+tests), skipping pushes that only touch `*.md` or `claude/**`. The migrated test database is restored from an Actions cache keyed on the migrations, the `fake_data.py` seed, the test runner and the requirements; a run that changes one of those restores the newest older dump and migrates forward from it, so only the new migrations are paid for (a full rebuild is ~3 min, almost all of it Django's migration planning rather than SQL);
 `.github/workflows/agent-maps.yml` generates the maps and runs `vg docs check` on every push without a database, reporting dead citations as a warning rather than failing the build. Browser regression tests live in
 the private [variantgrid_autotests](https://github.com/SACGF/variantgrid_autotests) repo (Selenium, run with
 `run_tests.py <instance.ini> [test | +keyword | -keyword]` against a deployed instance) - the after-deploy net, not the edit
@@ -204,7 +269,24 @@ are mounted with `library/django_utils/view_utils.py:login_not_required_include`
 the admin login as their `login_url`, and Django marks it `login_not_required`, so `variantgrid/urls.py` wraps
 `admin.site.login` in `login_required` to keep the admin password form behind the site login. The URL path exempts nothing.
 `variantgrid/views_rest.py:CapabilitiesView` (`/api/v1/capabilities`) tells a client which calls this server accepts, as VG3 and
-VG4 run side by side. `API_FEATURES` is the client contract: add a name in the same change as a client-visible feature, and keep
+VG4 run side by side. It is public so a client can probe before it has credentials; an anonymous caller gets no `git_hash`
+and only the release tag as `version` (`vg4.0`, not `vg4.0-12-gc174556`). `API_FEATURES` is the client contract: add a name in the same change as a client-visible feature, and keep
 names once added. `upload_file_types` is derived from the import task factories, so it needs no upkeep. A server too old to have
 the endpoint answers 404, or on VG3 (which only exempts `^/api/v1/capabilities$`, not `^/api/.*`) a redirect to login. The
 client (variantgrid_api) doesn't follow redirects and reads either as "legacy server".
+
+API clients authenticate with an `Authorization: Token <key>` header (`REST_FRAMEWORK`'s `DEFAULT_AUTHENTICATION_CLASSES`).
+Every key is a `snpdb/models/models_api_token.py:ApiToken` (django-rest-knox: several per user, each with an expiry,
+only a digest stored), authenticated by `snpdb/api_token_authentication.py:ApiTokenAuthentication`, which records each token's
+use once an hour (`ApiTokenUse`) on every endpoint. New keys start `vg_`; the unprefixed 40-hex keys named "Legacy token" never
+expire and were imported from `rest_framework.authtoken` by `snpdb/migrations/0016_api_token.py`, which knox authenticates the
+same way since it looks a key up by its first characters and digest, not its prefix. Users manage their own at Settings → API Tokens when `API_TOKEN_SELF_SERVICE_ENABLED`; admins see and revoke
+every user's at Settings → All API Tokens and issue one with `manage.py drf_user_api_token`. Shariant's `REST_FRAMEWORK` has
+neither token class - its API authenticates through Keycloak - so the setting is off there. Brute force isn't throttled
+(`axes` covers only password logins), which is acceptable for 256-bit random keys.
+
+Privilege has two levels: a user and a superuser. `is_staff` is not a supported tier: the OIDC backend sets it from the same
+flag as `is_superuser` (`oidc_auth/backend.py`), no deployment grants one without the other, and a new permission check uses
+`is_superuser`. The handful of `is_staff` checks that exist (`library/django_utils/__init__.py:staff_only` on the seqauto admin
+pages, ClinVar VCF import, sequencing run edits) are therefore superuser checks in practice, and a Django admin action without
+`allowed_permissions` is reachable by every admin user, which today means every superuser.

@@ -103,7 +103,6 @@
                     <li>Analysis templates - reveal a node hidden by ignorable errors (eg a trio where part stopped due to detected sex)</li>
                     <li>Phenotype node can take its terms from a cohort as well as a patient</li>
                     <li>Node warnings - a badge on the node card, eg out of date PanelApp panels, or new variants / classifications since the analysis was saved</li>
-                    <li>Copying nodes keeps their parent connections, so the copy keeps the original's counts</li>
                     <li>Karyomapping moved onto the trio page - per-chromosome phase QC graph, per-gene graph and CSV</li>
                 </ul>
 
@@ -357,6 +356,138 @@
 
 
     {% else %}
+       <div class="card mt-4">
+            <div class="card-header">18 November 2026</div>
+            <div class="card-body">
+                <h4>Accounts</h4>
+                <ul>
+                    <li>#2852 - Data &amp; privacy page, linked from the login page: who sees your data, storage and deletion</li>
+                </ul>
+
+                <h4>Analysis</h4>
+                <ul>
+                    <li>#2784 - Zoom the analysis node graph, with a slider in analysis settings (saved as a user setting)</li>
+                    <li>#2767 - All Variants node filters by cytoband (eg 11p13, 17p) as well as chromosome</li>
+                    <li>#2769 - Region filters place fusions, gene copy number and splice variants by their genes</li>
+                    <li>#2759 - Sample, Cohort, Pedigree, Duo, Trio and Quad nodes show what kinds of calls the VCF holds</li>
+                    <li>#2760 - Duo / Trio / Quad wizards have a Name field, prefilled from the VCF or sample names</li>
+                    <li>#2745 - Duo / Trio / Quad wizards let any sample take any role, warning when detected sex disagrees</li>
+                    <li>#2787 - T2T: Effect and Conservation nodes only offer filters the annotation has, and warn on unavailable ones</li>
+                    <li>#2788 - T2T: gnomAD frequencies added where the T2T reference differs from GRCh38</li>
+                    <li>#2773 - Analysis export / import keeps more node settings (cytobands, tags, labs, PanelApp panels)</li>
+                    <li>#2836 - Effect node editor laid out as "Any of" / "All of" groups, showing only the filters in use, with "+ Add filter"</li>
+                    <li>#2836 - Splicing "keep if not scored" only keeps variants with no splicing scores at all (existing nodes keep the old rule, with a switch)</li>
+                    <li>#2846 - Node Genes / Coverage tab splits uncovered genes into below minimum depth and no coverage data</li>
+                    <li>#2770 - Zero node counts are hidden</li>
+                </ul>
+                <h4>Samples / VCFs</h4>
+                <ul>
+                    <li>#2759 - VCF and sample pages show their contents (Small, CNV, SV, Fusion, Gene CN, Splice), with a Contents column and filter on the VCF and Samples grids</li>
+                    <li>#2846 - Sample Genes Of Interest tab: apply an existing gene list to a sample, with coverage per list (low coverage genes highlighted)</li>
+                </ul>
+                <h4>Genes</h4>
+                <ul>
+                    <li>#2846 - "Create from PanelApp" makes an editable gene list that shows its source panel and your changes to it</li>
+                </ul>
+                <h4>Variants / Search</h4>
+                <ul>
+                    <li>#1946 - HGVS using n. on a coding transcript (or c. on a non-coding one) is an error, rather than finding the wrong variant</li>
+                    <li>#2804 - Search and manual variant entry show a variant kind badge (DEL / DUP / INV, copy number, fusion)</li>
+                    <li>#2828 - Gene level splice variants in grids are labelled by gene, without repeating coordinates</li>
+                    <li>#2612 - Long HGVS / coordinates shortened in search results and on the variant page</li>
+                    <li>#2757 - External Beacon copy number counts only match events of similar size</li>
+                </ul>
+                <h4>Classification</h4>
+                <ul>
+                    <li>#2737 - Classify &amp; Report lists the samples the variant was called in first</li>
+                    <li>#2743 - Classify &amp; Report - "Build multiple variant report" waits for classifications still populating</li>
+                    <li>Condition matching automatically matches on exact MONDO synonyms</li>
+                    <li>Overlaps download (was Discordance Reports), clearer overlap emails, and legacy discordance reports greyed out</li>
+                    <li>Allele page overlaps dull Drug Response values (full values in a tooltip) and show ClinVar Expert Panel status</li>
+                    <li>Grouped classification CSV export has clearer column headings, with criteria grouped by assertion method</li>
+                    <li>New molecular consequence option - disruptive inframe deletion</li>
+                    <li>Pending changes on the classification form are easier to see</li>
+                </ul>
+                <h4>Accounts</h4>
+                <ul>
+                    <li>#2800 - Self-service API tokens with names, expiry and revoke (not on Shariant)</li>
+                    <li>New self-registered users get their own private lab, and can request to join their institution's lab</li>
+                </ul>
+            </div>
+       </div>
+
+       <div class="card mt-4">
+            <div class="card-header">9 November 2026</div>
+            <div class="card-body">
+                <h4>Classification</h4>
+                <ul>
+                    <li>#1392 - Lab heads can move a classification to another sample, re-populating its sample fields</li>
+                </ul>
+            </div>
+       </div>
+
+       <div class="card mt-4">
+            <div class="card-header">5 November 2026</div>
+            <div class="card-body">
+                <h4>Analysis</h4>
+                <ul>
+                    <li>#2662 - Clicking a node count adds an Effect, ClinVar or Classifications node set up to match; Built In Filter nodes are retired</li>
+                </ul>
+            </div>
+       </div>
+
+       <div class="card mt-4">
+            <div class="card-header">4 November 2026</div>
+            <div class="card-body">
+                <h4>Genes</h4>
+                <ul>
+                    <li>#2637 - Genes menu "Symbol Matching" page explains how a gene name, old symbol or alias is matched, and lets you try one</li>
+                    <li>#2235 - Gene lists, PanelApp and the export filter match names by the same rule as classifications: renames follow HGNC, an alias of several genes is reported rather than guessed</li>
+                </ul>
+            </div>
+       </div>
+
+       <div class="card mt-4">
+            <div class="card-header">3 November 2026</div>
+            <div class="card-body">
+                <h4>Analysis</h4>
+                <ul>
+                    <li>#2600 - Effect node filters on gnomAD gene constraint (LOEUF, missense Z) and outside repeat regions, NMD tweaks</li>
+                    <li>#2599 - Node names show what the node reads (sample, family, gene list), with chips for its filters</li>
+                    <li>#2605 - ACMG presets (PVS1, PP3, PP2, PM2, PP5) on the Effect, Population and ClinVar node editors</li>
+                </ul>
+            </div>
+       </div>
+
+       <div class="card mt-4">
+            <div class="card-header">30 October 2026</div>
+            <div class="card-body">
+                <h4>Annotation</h4>
+                <ul>
+                    <li>#2426 - New UTRAnnotator, SpliceVault and AVI annotation - grid columns and variant page</li>
+                    <li>#2433 - AlphaGenome splicing scores (GRCh38, where licensing allows)</li>
+                </ul>
+                <h4>Analysis</h4>
+                <ul>
+                    <li>#2561 - Effect node can filter on AVI, AlphaGenome splicing, SpliceVault and UTRAnnotator</li>
+                    <li>#23 - IGV links open structural variants across their whole start-end</li>
+                    <li>#2528 - Intersection node accepts multi-rsID lines (rs1&amp;rs2)</li>
+                </ul>
+                <h4>Variant page / Search</h4>
+                <ul>
+                    <li>#2511 - SVs too long for VEP list their overlapping genes, and say why there's no transcript</li>
+                </ul>
+                <h4>Genes</h4>
+                <ul>
+                    <li>#2363 - Gene list page - edit genes as text (shows what will be added / removed), copy a gene list</li>
+                </ul>
+                <h4>Patients / Data</h4>
+                <ul>
+                    <li>Somalier ancestry fixed (was predicting AMR for every sample); VCF Ancestry tab shows its own samples</li>
+                </ul>
+            </div>
+       </div>
+
        <div class="card mt-4">
             <div class="card-header">20 October 2026</div>
             <div class="card-body">
@@ -1219,8 +1350,6 @@
                 </ul>
             </div>
         </div>
-
-        <!-- TODO missing changelog here -->
 
 
        <div class="card mt-4">

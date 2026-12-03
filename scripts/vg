@@ -2,9 +2,9 @@
 """
 scripts/vg — thin dispatcher for `manage.py vg` (see snpdb/management/commands/vg.py).
 
-Subcommands that need no Django (`tests`, `outline`, `docs`, `imports`, `health`, `deprecations`, `css` without `--rendered`, and the static maps: signals, settings, tasks)
+Subcommands that need no Django (`tests`, `outline`, `issue`, `docs`, `imports`, `health`, `deprecations`, `css` without `--rendered`, and the static maps: signals, settings, tasks)
 run here in well under a second. Everything else delegates to `manage.py vg` with the repo's virtualenv, and
-`map` is run under the canonical CI settings module so the committed maps are deterministic.
+`map` is run under the canonical CI settings module so the (gitignored) maps come out the same on every box.
 """
 import json
 import os
@@ -22,8 +22,15 @@ from library.vg.deprecations import find_deprecations, render_deprecations  # no
 from library.vg.docs import check_docs, render_report  # noqa: E402
 from library.vg.health import gather_health, render_health  # noqa: E402
 from library.vg.import_graph import build_import_graph, import_cycles, render_cycles  # noqa: E402
+from library.vg.issue import (  # noqa: E402
+    gather_issue,
+    issue_work_json,
+    origin_repo,
+    parse_issue_ref,
+    render_issue,
+)
 from library.vg.outline import outline, render_coverage, render_outline  # noqa: E402
-from library.vg.test_selection import select_tests  # noqa: E402
+from library.vg.test_selection import paths_as_changed, select_tests  # noqa: E402
 
 CANONICAL_SETTINGS_MODULE = "variantgrid.settings.env.github_actions"
 CI_SETTINGS_CONFIG = REPO_ROOT / "config" / "ci" / "settings_config.json"
@@ -43,10 +50,10 @@ def _delegate(argv: list[str], canonical_settings: bool) -> int:
 
 
 def _static_tests(argv: list[str]) -> int:
-    base = None
-    if "--base" in argv:
-        base = argv[argv.index("--base") + 1]
-    selection = select_tests(base=base)
+    valued = {"--base", "--parallel"}
+    base = argv[argv.index("--base") + 1] if "--base" in argv else None
+    paths = [a for i, a in enumerate(argv) if not a.startswith("--") and (i == 0 or argv[i - 1] not in valued)]
+    selection = select_tests(paths_as_changed(paths)) if paths else select_tests(base=base)
     if not selection.changed:
         print("No changed files.")
         return 0
@@ -54,6 +61,8 @@ def _static_tests(argv: list[str]) -> int:
         for label in selection.labels:
             print(f"{label}  <- {', '.join(selection.reasons[label])}")
         print()
+    for warning in selection.warnings:
+        print(f"warning: {warning}")
     if not selection.labels:
         print(f"{len(selection.changed)} changed file(s) select no tests.")
         return 0
@@ -108,7 +117,7 @@ def _static_imports(argv: list[str]) -> int:
 
 
 def _static_health(argv: list[str]) -> int:
-    health = gather_health(ci="--no-ci" not in argv, deprecations="--no-deprecations" not in argv)
+    health = gather_health(ci="--no-ci" not in argv, deprecations="--deprecations" in argv)
     print(json.dumps(asdict(health), indent=1) if "--json" in argv else render_health(health))
     return 0
 
@@ -117,6 +126,20 @@ def _static_deprecations(argv: list[str]) -> int:
     report = find_deprecations(runtime="--no-runtime" not in argv)
     print(json.dumps(asdict(report), indent=1) if "--json" in argv else render_deprecations(report))
     return 0 if report.ok else 1
+
+
+def _static_issue(argv: list[str]) -> int:
+    refs = [a for a in argv if not a.startswith("--")]
+    if len(refs) != 1:
+        print("usage: vg issue <number|owner/repo#number|url> [--no-body] [--no-comments] [--json]")
+        return 2
+    ref = parse_issue_ref(refs[0], default_repo=origin_repo())
+    work = gather_issue(ref, comments="--no-comments" not in argv)
+    if "--json" in argv:
+        print(issue_work_json(work))
+    else:
+        print(render_issue(work, body="--no-body" not in argv, comments="--no-comments" not in argv), end="")
+    return 0
 
 
 def _static_outline(argv: list[str]) -> int:
@@ -144,6 +167,8 @@ def main(argv: list[str]) -> int:
         return _static_tests(argv[1:])
     if subcommand == "outline":
         return _static_outline(argv[1:])
+    if subcommand == "issue":
+        return _static_issue(argv[1:])
     if subcommand == "docs":
         return _static_docs(argv[1:])
     if subcommand == "imports":

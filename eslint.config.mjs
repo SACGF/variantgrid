@@ -43,6 +43,7 @@ export default [
                 debounce: "readonly", // global.js
                 escapeHtml: "readonly", // global.js
                 svgSelect: "readonly", // global.js
+                CsvExport: "readonly", // csv_export.js
                 toFixedString: "readonly", // scientific_number_widget.js
                 toPercent: "readonly", // scientific_number_widget.js
                 loadNodeData: "readonly", // analysis.js
@@ -69,6 +70,7 @@ export default [
                 variantTaggingPillOptions: "readonly", // grid.js
                 createIgvUrl: "readonly", // igv.js (typeof-guarded use in vc_links.js)
                 createIgvLink: "readonly", // igv.js
+                igvVariantLocus: "readonly", // igv.js - the locus rule the grid and quick links share
                 renderIgvLocusLinks: "readonly", // igv.js
                 deleteNodesFromDOM: "readonly", // analysis_nodes.js
                 unselectActive: "readonly", // analysis_nodes.js
@@ -94,6 +96,7 @@ export default [
                 SampleSelectionActions: "readonly", // sample_selection_actions.js
                 VariantGridFilterBuilder: "readonly", // variantgrid_filter_builder.js
                 VariantGridFormat: "readonly", // variantgrid_formats.js
+                TableFormat: "readonly", // datatable_definition.js
                 getValue: "readonly", // global.js
                 setAutocompleteValue: "readonly", // global.js
                 setCrossLink: "readonly", // global.js
@@ -122,6 +125,8 @@ export default [
                 VCTable: "readonly", // classification/vc_table.js
                 Flags: "readonly", // flags.js
                 VCLinks: "readonly", // vc_links.js
+                Ideogram: "readonly", // snpdb/ideogram.js
+                SVG_NS: "readonly", // global.js
                 // cross-execution state in fragment-loaded files: these scripts are
                 // re-executed on AJAX load, so the state must stay a plain assignment
                 // (a top-level let/const would throw on re-execution)

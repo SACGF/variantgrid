@@ -9,6 +9,7 @@ duplicates.
 from typing import Optional
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Model, Q
 from drf_spectacular.utils import extend_schema_field
@@ -131,6 +132,19 @@ class ExternallyManagedModelSerializer(serializers.ModelSerializer):
     def _post_create(self, instance, user):
         """ Anything a brand new row needs beyond being saved """
 
+    def _validate_for_user(self, instance, user):
+        """ A rule on the row as it will be saved that depends on what the user can see """
+
+    @staticmethod
+    def _save(instance):
+        """ A model constraint the request breaks (eg a patient with no code or last name) is a 400,
+            checked here rather than in validate() as an upsert only knows its row once it has found it """
+        try:
+            instance.validate_constraints()
+        except DjangoValidationError as e:
+            raise serializers.ValidationError(e.messages) from e
+        instance.save()
+
     def _get_existing(self, validated_data, external_pk_data, user) -> Optional[Model]:
         qs = self.Meta.model.filter_for_user(user)
         if external_pk_data:
@@ -140,7 +154,14 @@ class ExternallyManagedModelSerializer(serializers.ModelSerializer):
             if existing:
                 return existing
         if q := self._local_reference_q(validated_data):
-            return qs.filter(q).first()
+            matches = list(qs.filter(q).order_by("pk").values_list("pk", flat=True))
+            if len(matches) > 1:
+                # Updating whichever came first would be a guess - name them so the duplicate gets fixed (#2518)
+                model = self.Meta.model
+                names = ", ".join(f"{model.__name__}:{pk}" for pk in matches)
+                raise serializers.ValidationError({model.LOCAL_REFERENCE_FIELD: f"Matches more than one record: {names}"})
+            if matches:
+                return qs.get(pk=matches[0])
         return None
 
     def _external_pk_for(self, instance, external_pk_data) -> ExternalPK:
@@ -171,7 +192,8 @@ class ExternallyManagedModelSerializer(serializers.ModelSerializer):
                     setattr(instance, field, value)
             if external_pk_data:
                 instance.external_pk = self._external_pk_for(instance, external_pk_data)
-            instance.save()
+            self._validate_for_user(instance, user)
+            self._save(instance)
             if created:
                 self._post_create(instance, user)
         return instance
@@ -180,9 +202,14 @@ class ExternallyManagedModelSerializer(serializers.ModelSerializer):
         external_pk_data = validated_data.pop("external_pk", None)
         user = self.context["request"].user
         instance.check_can_write(user)
-        if external_pk_data:
-            instance.external_pk = self._external_pk_for(instance, external_pk_data)
-        return super().update(instance, validated_data)
+        with transaction.atomic():
+            if external_pk_data:
+                instance.external_pk = self._external_pk_for(instance, external_pk_data)
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            self._validate_for_user(instance, user)
+            self._save(instance)
+        return instance
 
 
 class PatientSerializer(ExternallyManagedModelSerializer):
@@ -197,6 +224,12 @@ class PatientSerializer(ExternallyManagedModelSerializer):
             return Q(patient_code=patient_code)
         return None
 
+    def _validate_for_user(self, instance, user):
+        try:
+            Patient.validate_patient_code_unused(user, instance.patient_code, exclude_pk=instance.pk)
+        except DjangoValidationError as e:
+            raise serializers.ValidationError({"patient_code": e.messages}) from e
+
     def _post_create(self, instance, user):
         assign_permission_to_user_and_groups(user, instance)
 
@@ -209,6 +242,8 @@ class SpecimenSerializer(ExternallyManagedModelSerializer):
         fields = ("id", "patient", "reference_id", "description", "collected_by", "collection_date",
                   "received_date", "tissue_status", "external_pk")
         read_only_fields = ("id",)
+        # DRF's UniqueTogetherValidator would 400 a re-post before create() finds the row to update
+        validators = []
 
     def validate_patient(self, reference: ExternalReference) -> Patient:
         """ A specimen has nowhere to live without its patient, so an unresolvable one is a 400 rather
@@ -228,6 +263,7 @@ class ExtractionSerializer(ExternallyManagedModelSerializer):
         fields = ("id", "specimen", "reference_id", "nucleic_acid_source", "extraction_date",
                   "external_pk")
         read_only_fields = ("id",)
+        validators = []  # @see SpecimenSerializer.Meta
 
     def validate_specimen(self, reference: ExternalReference) -> Specimen:
         return resolve_or_raise(Specimen, reference, self.context["request"].user)

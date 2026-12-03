@@ -7,6 +7,7 @@ from django.utils.text import slugify
 
 from library.utils import StashFile
 from library.utils.date_utils import local_date_string
+from library.utils.text_utils import spreadsheet_safe
 
 # Rows written per yielded chunk - one chunk per row costs far more in WSGI/nginx (and file write)
 # overhead than it saves in memory
@@ -36,7 +37,7 @@ def grid_export_csv(csv_columns, items, label_overrides: Optional[dict] = None) 
     yield pseudo_buffer.value
     for i, obj in enumerate(items, start=1):
         # labels dict is in same sorted order as header
-        row = [obj.get(k) for k in labels]
+        row = [spreadsheet_safe(obj.get(k)) for k in labels]
         writer.writerow(row)
         if i % EXPORT_ROWS_PER_CHUNK == 0:
             yield pseudo_buffer.value

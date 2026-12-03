@@ -1,4 +1,3 @@
-import json
 import re
 import uuid
 from collections.abc import Iterable
@@ -19,6 +18,7 @@ from library.enums.log_level import LogLevel
 from library.log_utils import log_level_to_bootstrap
 from library.preview_request import PreviewData, PreviewModelMixin, preview_coordinator_icon_html
 from library.utils import diff_text, emoji_to_unicode, format_diff_text, html_id_safe, pretty_label
+from uicore.templatetags.js_tags import jsonify_for_js
 from uicore.views.ajax_form_view import LazyRender
 from variantgrid.perm_path import get_visible_url_names
 
@@ -48,8 +48,7 @@ def update_django_messages(context):
             tags = message.tags
             text = str(message)
             message_json.append({"tags": tags, "text": text})
-    message_json_string = json.dumps(message_json)
-    return SafeString(f"update_django_messages({message_json_string});")
+    return SafeString(f"update_django_messages({jsonify_for_js(message_json)});")
 
 
 # Taken from https://www.caktusgroup.com/blog/2017/05/01/building-custom-block-template-tag/
@@ -480,7 +479,7 @@ def badge(count: Union[int, str, None], status: Optional[str] = None) -> str:
     render_status = status
     if count == 0:
         render_status = "info"
-    return SafeString(f' <span class="d-inline-block ml-1 badge badge-{render_status}">{count}</span>')
+    return html.format_html(' <span class="d-inline-block ml-1 badge badge-{}">{}</span>', render_status, count)
 
 
 @register.filter()
@@ -522,7 +521,7 @@ def value(value: Any, no_value: Optional[str] = None) -> str:
     if isinstance(value, bool):
         return boolean(value)
     if not value:
-        return SafeString(f'<span class="no-value">{no_value or value}</span>')
+        return html.format_html('<span class="no-value">{}</span>', no_value or value)
     elif isinstance(value, int):
         return f'{value:,}'
     else:
@@ -571,7 +570,7 @@ def segmented_text(text: str, divider: str = ':') -> str:
     for segment in parts[:-1]:
         output.append(f"<span class='text-monospace text-small text-muted'>{escape(segment)}</span>")
         output.append(f"<span class='text-monospace text-muted'>{escape(divider)}</span>")
-    output.append(parts[-1])
+    output.append(escape(parts[-1]))
     output_str = "".join(output)
     return SafeString(f"<span>{output_str}</span>")
 
