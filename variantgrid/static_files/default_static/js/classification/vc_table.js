@@ -163,6 +163,8 @@ VCTable.format_hgvs = (parts) => {
     }
     dom.append(cDom);
     if (pHgvs) {
+        // a real space (not just the margin) so copy/paste gives a searchable "c.HGVS p.HGVS" - #2953
+        dom.append(' ');
         dom.append($('<span>', {class: 'p-hgvs', text: limitLength(pHgvs), title: parts.p_hgvs_full || pHgvs}));
     }
     if (icon) {

@@ -204,7 +204,7 @@ class RelatedModelsPartitionModel(models.Model):
 
 
 def bulk_create_in_partition(partition_model: RelatedModelsPartitionModel, klass, base_table_name: str, records: list,
-                             batch_size: int = 2000):
+                             batch_size: int = 2000, ignore_conflicts: bool = False):
     """ bulk_create records straight into partition_model's partition of base_table_name. Querysets
         rewritten by sql_partition_transformer read the partition directly, so a row left in the base
         table is invisible to them. """
@@ -213,4 +213,4 @@ def bulk_create_in_partition(partition_model: RelatedModelsPartitionModel, klass
         return
     partition_table = partition_model.get_partition_table(base_table_name=base_table_name)
     with temporary_db_table(klass, partition_table):
-        klass.objects.bulk_create(records, batch_size=batch_size)
+        klass.objects.bulk_create(records, batch_size=batch_size, ignore_conflicts=ignore_conflicts)

@@ -1,4 +1,5 @@
 from typing import Optional
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.db import connection
@@ -139,6 +140,34 @@ class CommonVariantClassifiedTest(TestCase):
         self.assertEqual(self._partition_count(self.uncommon_cgc), 1)
         self.assertTrue(CommonVariantClassified.objects.filter(variant=self.variant,
                                                                common_filter=self.common_filter).exists())
+
+    def test_queued_twice_completes_both_times(self):
+        """ A variant can be queued again before its first task has created the CommonVariantClassified (#2948) """
+        common_variant_classified_task(self.variant.pk, self.common_filter.pk)
+        common_variant_classified_task(self.variant.pk, self.common_filter.pk)
+
+        self.assertEqual(self._partition_count(self.common_cgc), 0)
+        self.assertEqual(self._partition_count(self.uncommon_cgc), 1)
+
+    def test_overlapping_duplicate_finishes_the_move(self):
+        """ A concurrent duplicate has inserted into uncommon but not yet deleted from common (#2948) """
+        with temporary_db_table(CohortGenotype, self.uncommon_cgc.get_partition_table()):
+            CohortGenotype.objects.create(collection=self.uncommon_cgc, variant=self.variant,
+                                          samples_zygosity="OOO", het_count=0, hom_count=3)
+
+        common_variant_classified_task(self.variant.pk, self.common_filter.pk)
+
+        self.assertEqual(self._partition_count(self.common_cgc), 0)
+        self.assertEqual(self._partition_count(self.uncommon_cgc), 1)
+
+    def test_failure_after_the_move_leaves_genotypes_in_common(self):
+        """ The insert into uncommon and delete from common are one transaction (#2960) """
+        with mock.patch.object(CommonVariantClassified.objects, "get_or_create", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                common_variant_classified_task(self.variant.pk, self.common_filter.pk)
+
+        self.assertEqual(self._partition_count(self.common_cgc), 1)
+        self.assertEqual(self._partition_count(self.uncommon_cgc), 0)
 
     def test_delete_does_not_expand_over_the_inheritance_parent(self):
         """ A delete off snpdb_cohortgenotype locks every other collection's partition, which deadlocks
