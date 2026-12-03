@@ -71,14 +71,8 @@ class BulkAlleleLinkingVCFProcessor(BulkMinimalVCFProcessor):
             if info := self.info_by_variant_hash.get(variant_hash):
                 al.set_info(info)
 
-            existing_allele_id = variants_with_existing_allele.get(variant_id)
-            if existing_allele_id:
-                al.status = ProcessingStatus.SKIPPED
-                error_message = f"{variant_id=} already linked to AlleleID={existing_allele_id}"
-                if allele_id != existing_allele_id:
-                    self.merge_alleles(allele_id, existing_allele_id)
-                    error_message += f" (merged {allele_id=} + {existing_allele_id=})"
-                al.error = {"message": error_message}
+            if existing_allele_id := variants_with_existing_allele.get(variant_id):
+                self.link_to_existing_allele(al, variant_id, existing_allele_id)
                 continue  # Only one VariantAllele allowed, bulk_create below would have not inserted anything
 
             if variant_id in normalized_variants:
@@ -105,13 +99,29 @@ class BulkAlleleLinkingVCFProcessor(BulkMinimalVCFProcessor):
         self.allele_ids = []
         self.info_by_variant_hash = {}
 
-    def merge_alleles(self, allele_1_id, allele_2_id):
+    def link_to_existing_allele(self, allele_liftover: AlleleLiftover, variant_id: int, existing_allele_id: int):
+        """ The lifted over variant already belongs to an allele: the same one (nothing to do), or another one,
+            which is merged with ours. A refused merge (Allele.merge) leaves the allele without this build, so
+            it is an error rather than a skip """
+        allele_id = allele_liftover.allele_id
+        message = f"{variant_id=} already linked to AlleleID={existing_allele_id}"
+        allele_liftover.status = ProcessingStatus.SKIPPED
+        if allele_id != existing_allele_id:
+            if self.merge_alleles(allele_id, existing_allele_id):
+                message += f" (merged {allele_id=} + {existing_allele_id=})"
+            else:
+                allele_liftover.status = ProcessingStatus.ERROR
+                message += (f" - could not merge {allele_id=} + {existing_allele_id=} as they have different"
+                            f" ClinGen Alleles")
+        allele_liftover.error = {AlleleLiftover.ERROR_JSON_MESSAGE_KEY: message}
+
+    def merge_alleles(self, allele_1_id, allele_2_id) -> bool:
         # We always merge into the lowest PK so that things are consistent if merge(a, b) and merge(b, a) both run
         # in a race condition
         allele_1_id, allele_2_id = sorted((allele_1_id, allele_2_id))
         allele_1 = Allele.objects.get(pk=allele_1_id)
         allele_2 = Allele.objects.get(pk=allele_2_id)
-        allele_1.merge(self.liftover.conversion_tool, allele_2)
+        return allele_1.merge(self.liftover.conversion_tool, allele_2)
 
 
 class FailedLiftoverVCFProcessor(BulkMinimalVCFProcessor):
