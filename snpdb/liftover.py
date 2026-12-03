@@ -4,7 +4,6 @@
 import itertools
 import logging
 import os
-import re
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import lru_cache
@@ -16,6 +15,7 @@ from django.db.models import Prefetch, QuerySet
 
 from annotation.models.models_version import VariantAnnotationVersion
 from genes.hgvs import HGVSMatcher
+from genes.hgvs.hgvs_converter import HGVSNomenclatureException
 from genes.hgvs.hgvs_matcher import get_hgvs_variant_coordinate
 from genes.models import TranscriptVersion
 from library.django_utils.django_file_utils import get_import_processing_dir
@@ -42,8 +42,6 @@ from upload.upload_processing import process_upload_pipeline
 
 # VariantCoordinate can be None, with an error string at the end
 LIFTOVER_TUPLE = tuple[Optional[AlleleConversionTool], Optional['VariantCoordinate'], Optional[str]]
-
-_TRANSCRIPT_HGVS_POSITIONS = re.compile(r"^[^:]+:[cn]\.(?P<positions>[0-9+\-_*]+)")
 
 def create_liftover_pipelines(user: User, alleles: Iterable[Allele],
                               import_source: ImportSource,
@@ -327,12 +325,13 @@ def _liftover_using_existing_contig(allele, dest_genome_build: GenomeBuild) -> t
     return conversion_tool, variant
 
 
-def _within_transcript_body(transcript_hgvs: str) -> bool:
-    """ Whether every position of a c./n.HGVS is exonic or intronic - not before the transcript (c.-N, which can be
-        upstream) or after it (c.*N, which can be downstream) """
-    if m := _TRANSCRIPT_HGVS_POSITIONS.match(transcript_hgvs):
-        return all(position[:1].isdigit() for position in m.group("positions").split("_"))
-    return False
+def _within_transcript_body(hgvs_matcher: HGVSMatcher, transcript_hgvs: str) -> bool:
+    """ Whether every position of a c./n.HGVS is exonic or intronic - not before the CDS (c.-N, which can be
+        upstream of the transcript) or after it (c.*N, which can be downstream) """
+    try:
+        return not hgvs_matcher.create_hgvs_variant(transcript_hgvs).in_utr
+    except HGVSNomenclatureException:
+        return False
 
 
 def clingen_transcript_misalignment(clingen_allele: ClinGenAllele, genome_build: GenomeBuild,
@@ -344,23 +343,17 @@ def clingen_transcript_misalignment(clingen_allele: ClinGenAllele, genome_build:
         disagree, and no c.HGVS can be made on the transcript the variant was classified against (#2955).
         Unusable only if none of the exact transcript versions ClinGen lists that we have on that contig are
         aligned over it - one version's alignment can be partial (an assembly gap) where another's is whole """
-    transcript_hgvs_by_accession = {}
-    for transcript_accession, transcript_allele in clingen_allele.transcript_alleles_by_transcript_accession.items():
-        for transcript_hgvs in transcript_allele["hgvs"]:
-            if transcript_hgvs.startswith(f"{transcript_accession}:") and _within_transcript_body(transcript_hgvs):
-                transcript_hgvs_by_accession[transcript_accession] = transcript_hgvs
-    if not transcript_hgvs_by_accession:
-        return None
-
-    transcript_ids = {TranscriptVersion.get_transcript_id_and_version(ac).identifier
-                      for ac in transcript_hgvs_by_accession}
+    transcript_accessions = clingen_allele.transcript_alleles_by_transcript_accession
+    transcript_ids = {TranscriptVersion.get_transcript_id_and_version(ac).identifier for ac in transcript_accessions}
     tv_qs = TranscriptVersion.objects.filter(genome_build=genome_build, transcript_id__in=transcript_ids,
                                              contig=genome_build.chrom_contig_mappings[variant_coordinate.chrom])
+    hgvs_matcher = HGVSMatcher.instance(genome_build)
     misaligned = []
     for transcript_id, version, tv_start, tv_end in tv_qs.order_by("transcript_id", "version").values_list(
             "transcript_id", "version", "start", "end"):
         transcript_accession = f"{transcript_id}.{version}"
-        if transcript_accession in transcript_hgvs_by_accession:
+        transcript_hgvs, _ = clingen_allele.get_raw_hgvs_and_data(transcript_accession)
+        if transcript_hgvs and _within_transcript_body(hgvs_matcher, transcript_hgvs):
             if variant_coordinate.position <= tv_end and variant_coordinate.end >= tv_start:
                 return None
             misaligned.append(f"{transcript_accession} ({tv_start}-{tv_end})")

@@ -111,6 +111,20 @@ class TestHGVS(TestCase):
             hgvs_actual_no_trim = hgvs_variant.format(max_ref_length=100)
             self.assertEqual(hgvs_actual_no_trim, hgvs_string)  # No change
 
+    def test_in_utr(self):
+        IN_UTR = {
+            "NM_001021.6:c.47T>A": False,
+            "NM_001021.6:c.33-12T>A": False,
+            "NR_002929.2:n.47T>A": False,
+            "NM_001021.6:c.-47T>A": True,
+            "NM_001021.6:c.*47T>A": True,
+            "NM_001021.6:c.-94+3536T>A": True,
+            "NM_001021.6:c.400_*5del": True,
+        }
+        parser = Parser()
+        for hgvs_string, expected_in_utr in IN_UTR.items():
+            self.assertEqual(HGVSVariant(parser.parse(hgvs_string)).in_utr, expected_in_utr, hgvs_string)
+
     @skip("Needs Ensembl contigs")
     def test_c_hgvs_out_of_range(self):
         genome_build = GenomeBuild.get_name_or_alias("GRCh37")
