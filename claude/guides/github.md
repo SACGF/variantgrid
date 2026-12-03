@@ -92,6 +92,13 @@ already tracked elsewhere is undone here and noted there. Closing out a plan nev
 ("when a consumer appears"): record it in the plan's close-out or the parent issue's comment, and if an issue is
 genuinely wanted for tracking, create it without a milestone and say so.
 
+**A problem found in one issue and raised as another is recorded where it was found.** The new issue's body says
+where it came from ("Found while testing #N"), and that is not enough by itself: GitHub's back-link is easy to miss, so
+a reader of the original sees a problem reported and nothing done. Edit the comment that reported it (the testing
+notes, a results comment) so the note itself reads "raised as #M" and links it. When that comment isn't yours to edit,
+add one saying which note went to which issue. An original issue is ready to close only when each problem noted on it
+points at where it was handled: an issue, a PR or commit, or a stated decision to leave it.
+
 **Install or admin steps** for a change (settings, downloads, commands to run on a deployment) go in a comment on the
 issue tracking its development, written so a human can follow them on a box without an agent: minimal numbered
 steps in order, each a command. Not a new issue, and not the user-facing changelog (`variantgrid/templates/default_templates/changelog.html`).
