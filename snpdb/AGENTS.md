@@ -62,6 +62,7 @@ Gotchas:
 - A tool that has ever errored on an allele/build is skipped forever (models/models_variant.py:AlleleLiftover.get_failed_conversion_tools),
   which is why re-clicking liftover does nothing. Pass `retry_conversion_tools=` to liftover.py:create_liftover_pipelines to
   override it for chosen tools - the liftover page's per-tool retry buttons, "Create Variant" and the admin action all do (#1273).
+- In a region a build has twice (GRCh37 RPS17 / RPS17L) ClinGen can put an allele on a different copy than RefSeq aligns the transcript to, so its g.HGVS has no c.HGVS on that transcript. liftover.py:clingen_transcript_misalignment rejects ClinGen for that build when no transcript version it lists is aligned over the position, and bcftools (UCSC chain, which follows the transcript alignment) lifts it instead (#2955).
 - ClinGen Allele Registry calls are network I/O (clingen_allele.py:populate_clingen_alleles_for_variants); models/models_variant.py:Variant.can_have_clingen_allele bounds what may be sent.
   They happen on many ordinary paths - the variant page itself calls `api/variant_allele_for_variant`
   (`variantopedia/templates/variantopedia/variant_details.html`), tagging, classifications and liftover - so throttling one

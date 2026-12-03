@@ -1,5 +1,6 @@
 from typing import Optional
 
+from hgvs.enums import Datum
 from hgvs.sequencevariant import SequenceVariant
 
 
@@ -73,6 +74,13 @@ class HGVSVariant:
 
     def get_cdna_coords(self) -> str:
         return str(self._sequence_variant.posedit.pos.start)
+
+    @property
+    def in_utr(self) -> bool:
+        """ Whether either end is numbered from outside the CDS: 5' of the start codon (c.-N) or 3' of the stop
+            (c.*N), including an intron of the UTR (c.-94+3536). Never the case for n. """
+        pos = self._sequence_variant.posedit.pos
+        return any(p.datum == Datum.CDS_END or p.base < 0 for p in (pos.start, pos.end))
 
     def format(self, max_ref_length=None):
         sv: SequenceVariant = self._sequence_variant
