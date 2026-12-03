@@ -7,7 +7,6 @@ from django.conf import settings
 from django.contrib import messages
 from django.db.models.aggregates import Count
 from django.http import Http404
-from django.http.response import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -15,19 +14,23 @@ from django.utils.datastructures import OrderedSet
 from django.views.decorators.cache import cache_page
 from django.views.decorators.http import require_POST
 from requests import RequestException
+from rest_framework.exceptions import NotFound
 
 from annotation.models.models_annotation_version import AnnotationVersion
 from classification.views.exports import ClassificationExportFormatterCSV
 from classification.views.exports.classification_export_filter import ClassificationFilter
 from classification.views.exports.classification_export_formatter_csv import FormatDetailsCSV
+from genes.enums import GeneSymbolAliasSource
 from genes.forms import (
     GeneAnnotationReleaseGenomeBuildForm,
     GeneListForm,
     GeneSymbolForm,
     NamedCustomGeneListForm,
+    PanelAppGeneListForm,
     UserGeneListForm,
 )
 from genes.gene_matching import GeneSymbolMatcher
+from genes.gene_symbol_matching import GENE_NAME_EXAMPLES, explain_gene_names
 from genes.gene_symbol_view_info import GeneSymbolViewInfo
 from genes.graphs.gene_list_chromosome_graph import GeneListChromosomeGraph
 from genes.hgvs import HGVSMatcher
@@ -38,21 +41,27 @@ from genes.models import (
     GeneList,
     GeneListCategory,
     GeneSymbol,
+    GeneSymbolAlias,
+    HGNCImport,
     NoTranscript,
     SampleGeneList,
     Transcript,
     TranscriptVersion,
     TranscriptVersionSequenceInfo,
 )
+from genes.panel_app import create_gene_list_from_panel_app
+from genes.sample_gene_lists import get_sample_gene_list_cards
 from genes.serializers import SampleGeneListSerializer
 from library.constants import WEEK_SECS
 from library.django_utils import add_save_message, get_field_counts
 from library.utils import LazyAttribute, full_class_name
+from library.utils.text_utils import clean_string
 from snpdb.genome_build_manager import GenomeBuildManager
 from snpdb.graphs import graphcache
 from snpdb.models import Sample
 from snpdb.models.models_genome import GenomeBuild
 from snpdb.models.models_user_settings import UserSettings
+from variantgrid.perm_path import url_name_enabled
 
 
 def genes(request, genome_build_name=None):
@@ -172,8 +181,11 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
             "dbnsfp_gene_annotation",
             "gene_symbol",
             "gene_external_urls",
+            "gene_biotypes",
             "gene_constraint",
+            "gene_description",
             "gene_in_gene_lists",
+            "gene_location",
             "gene_summary",
             "genome_build",
             "has_classified_variants",
@@ -183,6 +195,7 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
             "panel_app_servers",
             "omim_and_hpo_for_gene",
             "has_variants",
+            "ideogram_data",
             "show_classifications_hotspot_graph",
             "show_hotspot_graph",
             "unmatched_classifications",
@@ -191,8 +204,28 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
     )
     context["show_wiki"] = settings.VIEW_GENE_WIKI
     context["show_annotation"] = settings.VARIANT_DETAILS_SHOW_ANNOTATION
+    context["gene_symbol_page_data"] = _gene_symbol_page_data(view_info)
 
     return render(request, "genes/view_gene_symbol.html", context)
+
+
+def _gene_symbol_page_data(view_info: GeneSymbolViewInfo) -> dict:
+    """ The options for view_gene_symbol.js initViewGeneSymbol """
+    gene_coverage_url = None
+    if view_info.has_gene_coverage and url_name_enabled("gene_symbol_coverage_collection_graphs"):
+        gene_coverage_url = reverse("gene_symbol_coverage_collection_graphs",
+                                    kwargs={"genome_build_name": view_info.genome_build.name,
+                                            "gene_symbol": view_info.gene_symbol.pk})
+    return {
+        "geneSymbol": view_info.gene_symbol.symbol,
+        "genomeBuildName": view_info.genome_build.name,
+        "quickLinksAllowList": settings.VARIANT_DETAILS_QUICK_LINKS_ALLOW_LIST,
+        "quickLinksBlockList": settings.VARIANT_DETAILS_QUICK_LINKS_BLOCK_LIST,
+        "showClassificationsHotspotGraph": view_info.show_classifications_hotspot_graph(),
+        "showHotspotGraph": view_info.show_hotspot_graph(),
+        "geneCoverageUrl": gene_coverage_url,
+        "ideogram": view_info.ideogram_data,
+    }
 
 
 @dataclass(frozen=True)
@@ -360,6 +393,7 @@ def gene_symbol_info_tab(request, gene_symbol, tool_tips):
         view_info,
         [
             "annotation_description",
+            "gene_description",
             "gene_summary",
             "gene_symbol",
             "hgnc",
@@ -369,14 +403,51 @@ def gene_symbol_info_tab(request, gene_symbol, tool_tips):
     return render(request, 'genes/gene_symbol_info_tab.html', context=context)
 
 
+def gene_symbol_matching(request):
+    """ Reference page (#2637) for how a gene name a user writes becomes a gene: the rules of GeneSymbol.resolve_names
+        shown over worked examples resolved against this database, a name the user typed (?name=), where the
+        aliases come from, and where the rule is applied """
+    typed_name = clean_string(request.GET.get("name", ""))
+    names = [example_name for example_name, _why in GENE_NAME_EXAMPLES]
+    if typed_name:
+        names.append(typed_name)
+    explanations = explain_gene_names(names)
+    examples = [(explanations[example_name], why) for example_name, why in GENE_NAME_EXAMPLES]
+
+    alias_source_counts = get_field_counts(GeneSymbolAlias.objects.all(), "source")
+    alias_sources = [(GeneSymbolAliasSource(source).label, count)
+                     for source, count in sorted(alias_source_counts.items(), key=lambda sc: -sc[1])]
+    context = {
+        "typed_name": typed_name,
+        "typed": explanations.get(typed_name),
+        "examples": examples,
+        "alias_sources": alias_sources,
+        "hgnc_import": HGNCImport.objects.order_by("-pk").first(),
+        "gene_level_enabled": settings.VARIANT_GENE_LEVEL_ENABLED,
+    }
+    return render(request, "genes/gene_symbol_matching.html", context)
+
+
 def gene_lists(request):
-    create_gene_list_form = NamedCustomGeneListForm(request.POST or None, username=request.user)
-    if request.method == "POST" and create_gene_list_form.is_valid():
+    action = request.POST.get("action")
+    create_gene_list_form = NamedCustomGeneListForm(request.POST if action == "custom_text" else None,
+                                                    username=request.user)
+    panel_app_form = PanelAppGeneListForm(request.POST if action == "panel_app" else None, prefix="panel_app")
+    if create_gene_list_form.is_bound and create_gene_list_form.is_valid():
         custom_text_gene_list = create_gene_list_form.save()
         return redirect(reverse('view_gene_list', kwargs={'gene_list_id': custom_text_gene_list.gene_list.pk}))
 
+    if panel_app_form.is_bound and panel_app_form.is_valid():
+        try:
+            gene_list = create_gene_list_from_panel_app(panel_app_form.cleaned_data["panel_app_panel"],
+                                                        panel_app_form.cleaned_data["min_confidence"], request.user)
+            return redirect(gene_list)
+        except (NotFound, RequestException) as e:
+            panel_app_form.add_error(None, f"Could not retrieve panel from PanelApp: {e}")
+
     context = {
         "create_gene_list_form": create_gene_list_form,
+        "panel_app_form": panel_app_form,
         "gene_list_form": UserGeneListForm(),
     }
     return render(request, 'genes/gene_lists.html', context=context)
@@ -408,7 +479,15 @@ def view_gene_list(request, gene_list_id):
     # Unmatched symbols are shown by the name entered, so they can be removed by editing the text
     symbol_or_name = gene_list.genelistgenesymbol_set.values_list("gene_symbol_id", "original_name")
     gene_symbols = sorted({gene_symbol or original_name for gene_symbol, original_name in symbol_or_name})
+    source = gene_list.get_source()
+    if source and (panel_app_version := source.panel_app_version) and panel_app_version.has_newer_version:
+        panel_app_panel = panel_app_version.panel_app_panel
+        msg = (f"{panel_app_panel} is now v{panel_app_panel.current_version} - this list was "
+               f"created from v{panel_app_version.version}")
+        messages.add_message(request, messages.INFO, msg)
     context = {'gene_list': gene_list,
+               'source': source,
+               'modifications': source.modifications if source else gene_list.get_modifications(),
                'gene_list_form': gl_form,
                'gene_symbols_text': "\n".join(gene_symbols),
                'num_gene_symbols': len(gene_symbols),
@@ -422,7 +501,8 @@ def set_gene_list_genes_from_text(request, gene_list_id):
     gene_list.check_can_write(request.user)
     modification_info = f"Added manually by {request.user} on {timezone.now()}"
     added, removed = GeneSymbolMatcher().set_gene_list_gene_symbols_from_text(gene_list, request.POST["gene_text"],
-                                                                              modification_info=modification_info)
+                                                                              modification_info=modification_info,
+                                                                              user=request.user)
     if added or removed:
         messages.add_message(request, messages.INFO, f"Added {len(added)}, removed {len(removed)} genes")
     else:
@@ -436,6 +516,24 @@ def copy_gene_list(request, gene_list_id):
     copy = gene_list.copy_for_user(request.user)
     messages.add_message(request, messages.INFO, f"Copied from '{gene_list.name}'")
     return redirect(reverse('view_gene_list', kwargs={'gene_list_id': copy.pk}))
+
+
+@require_POST
+def create_gene_list_from_panel_app_latest(request, gene_list_id):
+    """ A new list from the latest version of the panel gene_list was created from - gene_list is unchanged """
+    gene_list = GeneList.get_for_user(request.user, gene_list_id)
+    source = gene_list.get_source()
+    if not (source and (panel_app_version := source.panel_app_version)):
+        raise Http404(f"{gene_list} was not created from PanelApp")
+    panel_app_panel = panel_app_version.panel_app_panel
+    try:
+        new_gene_list = create_gene_list_from_panel_app(panel_app_panel, panel_app_version.panel_app_confidence,
+                                                        request.user)
+    except (NotFound, RequestException) as e:
+        messages.add_message(request, messages.ERROR, f"Could not retrieve panel from PanelApp: {e}")
+        return redirect(gene_list)
+    messages.add_message(request, messages.INFO, f"Created from latest version of {panel_app_panel}")
+    return redirect(new_gene_list)
 
 
 def view_canonical_transcript_collection(request, pk):
@@ -483,25 +581,34 @@ def sample_gene_lists_tab(request, sample_id):
     sample = Sample.get_for_user(request.user, sample_id)
     has_write_permission = sample.can_write(request.user)
 
-    create_gene_list_form = NamedCustomGeneListForm(request.POST or None, username=request.user,
+    # A user's GOI is a copy in the hidden sample category, so later edits to the list it came from don't change it
+    action = request.POST.get("action")
+    create_gene_list_form = NamedCustomGeneListForm(request.POST if action == "custom_text" else None,
+                                                    username=request.user,
                                                     initial={"name": "Sample Gene List"})
+    apply_gene_list_form = UserGeneListForm(request.POST if action == "apply" else None, prefix="apply")
     if request.method == "POST":
         sample.check_can_write(request.user)
-        if create_gene_list_form.is_valid():
-            custom_text_gene_list = create_gene_list_form.save()
-            category = GeneListCategory.get_or_create_category(GeneListCategory.SAMPLE_GENE_LIST, hidden=True)
-            gene_list = custom_text_gene_list.gene_list
+        category = GeneListCategory.get_or_create_category(GeneListCategory.SAMPLE_GENE_LIST, hidden=True)
+        gene_list = None
+        if create_gene_list_form.is_bound and create_gene_list_form.is_valid():
+            gene_list = create_gene_list_form.save().gene_list
             gene_list.category = category
             gene_list.save()
+        elif apply_gene_list_form.is_bound and apply_gene_list_form.is_valid():
+            source_gene_list = GeneList.get_for_user(request.user, apply_gene_list_form.cleaned_data["gene_list"].pk)
+            gene_list = source_gene_list.copy_for_user(request.user, name=source_gene_list.name, category=category)
+        if gene_list:
             SampleGeneList.objects.create(sample=sample, gene_list=gene_list)
 
+    sample_gene_list_cards = get_sample_gene_list_cards(sample)
     sample_gene_lists_data = []
     gene_grid_arg_list = []
-    for sgl in sample.samplegenelist_set.all():
-        sgl_serializer = SampleGeneListSerializer(sgl)
+    for card in sample_gene_list_cards:
+        sgl_serializer = SampleGeneListSerializer(card.sample_gene_list)
         sgl_serializer.context["request"] = request
         sample_gene_lists_data.append(sgl_serializer.data)
-        gene_grid_arg_list.append(f"gene-list-{sgl.gene_list_id}")
+        gene_grid_arg_list.append(f"gene-list-{card.sample_gene_list.gene_list_id}")
 
     if gene_grid_arg_list:
         gene_grid_url = reverse("passed_gene_grid", kwargs={"columns_from_url": "/".join(gene_grid_arg_list)})
@@ -512,6 +619,9 @@ def sample_gene_lists_tab(request, sample_id):
                "has_write_permission": has_write_permission,
                "gene_grid_url": gene_grid_url,
                "create_gene_list_form": create_gene_list_form,
+               "apply_gene_list_form": apply_gene_list_form,
+               "sample_gene_list_cards": sample_gene_list_cards,
+               "has_sample_qc_tab": bool(sample.sequencing_run) and url_name_enabled("view_sample_qc_tab"),
                "sample_gene_lists_data": sample_gene_lists_data}
     return render(request, 'genes/sample_gene_lists_tab.html', context)
 

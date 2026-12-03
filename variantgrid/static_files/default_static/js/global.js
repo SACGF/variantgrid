@@ -13,6 +13,11 @@ if (!String.prototype.replaceAll) {
 	};
 }
 
+/** CSRF_COOKIE_NAME is per deployment, as instances sharing a hostname (on other ports) share cookies */
+function getCsrfToken() {
+    return Cookies.get(window.CSRF_COOKIE_NAME || 'csrftoken');
+}
+
 function tweakAjax() {
     // automatically send X-CSRFToken on ajax calls
     $.ajaxSetup({
@@ -20,7 +25,7 @@ function tweakAjax() {
             //if (settings.type == 'POST' || settings.type == 'PUT' || settings.type == 'DELETE' || settings.type == 'PATCH') {
                 if (!(/^http:.*/.test(settings.url) || /^https:.*/.test(settings.url))) {
                     // Only send the token to relative URLs i.e. locally.
-                    xhr.setRequestHeader("X-CSRFToken", Cookies.get('csrftoken'));
+                    xhr.setRequestHeader("X-CSRFToken", getCsrfToken());
                 } else {
                     // console.log("Didn't add CSRF! to external url '" + settings.url + "'");
                 }
@@ -33,13 +38,13 @@ function tweakAjax() {
             console.log("suppressErrors = True");
             return;
         }
+        if (settings.retriesTooManyRequests && jqxhr.status === 429) {
+            return;  // DataTableDefinition asks again shortly
+        }
         // only relevant when using ODIC https://mozilla-django-oidc.readthedocs.io/en/stable/xhr.html
         if (jqxhr.status === 403 && jqxhr.getResponseHeader('refresh_url')) {
-                // shouldn't happen anymore if avoid sending cookie refresh on ajax call
-                alert('Session has timed out, refreshing');
-                //document.location.href = jqxhr.headers.get("refresh_url");
-                location.reload();
-            //}
+            alert('Session has timed out, refreshing');
+            location.reload();
         }
         console.log(`Ajax error: ${thrownError}`);
         console.log(event);
@@ -145,6 +150,29 @@ function processInitialDom() {
     }
 }
 
+/**
+ * A tooltip or popover only hides on its element's mouseleave, which never comes once the element has left the page
+ * (a grid redraw, a deleted tag), so the tip would stay on screen until a reload. Bootstrap marks an element with
+ * aria-describedby while its tip is up. jQuery's remove() has already dropped the Bootstrap instance by now, so then
+ * the tip is removed directly; a detached element (DataTables keeps its rows) is hidden, so it can show again
+ * @param {Node} removedNode
+ */
+function hideTipsOfRemovedNode(removedNode) {
+    if (removedNode.nodeType !== Node.ELEMENT_NODE) {
+        return;
+    }
+    const node = $(removedNode);
+    node.find('[aria-describedby]').addBack('[aria-describedby]').each((index, element) => {
+        const describedBy = $(element);
+        const instance = describedBy.data('bs.tooltip') || describedBy.data('bs.popover');
+        if (instance) {
+            instance.hide();
+        } else {
+            $(document.getElementById(describedBy.attr('aria-describedby'))).filter('.tooltip, .popover').remove();
+        }
+    });
+}
+
 function enhanceAndMonitor() {
     processInitialDom();
 
@@ -168,6 +196,9 @@ function enhanceAndMonitor() {
                     // run the risk of adding a child of something that's already been added
                     node.attr('data-p', '1');
                 }
+            }
+            for (const removedNode of mutation.removedNodes) {
+                hideTipsOfRemovedNode(removedNode);
             }
         });
     });
@@ -400,7 +431,7 @@ registerDomProcessor('input[name=csrfmiddlewaretoken]', (node) => {
     const form = node.closest('form');
     form.submit(function (e) {
         // if a page load has changed the cookie, change it in the form
-        const cookie = Cookies.get('csrftoken');
+        const cookie = getCsrfToken();
         node.val(cookie);
         return true;
     });
@@ -551,10 +582,11 @@ $(document).on("ajaxStart", () => {
 });
 
 $(document).on("ajaxStop", () => {
-    // give 100ms timeout before reducing ajaxCount, in case there's some JavaScript to run & animate etc when it finished
+    // short buffer before reducing ajaxCount, in case there's some JavaScript to run & animate etc when it finishes
+    // (spinners and modals have their own timeouts)
     window.setTimeout(
         () => {alterAjaxCount(-1, "ajaxEnd");},
-        200); // timeout was 350, but now we have timeout on spinners and modals, so can put a small buffer on this
+        200);
 });
 
 function loadAjaxBlock(dom, url) {
@@ -647,11 +679,12 @@ function globalSetup() {
     $.fn.selector = { split: function() { return ""; }};
 })(jQuery);
 
-/* The menus and the rest of the per-user page frame (uicore/page_frame.py), requested while the page is still loading
-   and filled in once it is ready - the page body itself is the same for every user. */
-function loadPageFrame(frameUrl, urlName) {
-    const frameRequest = $.getJSON(frameUrl, {url_name: urlName});
-    $(() => frameRequest.done(applyPageFrame));
+/* The menus and the rest of the per-user page frame (uicore/page_frame.py) - the page body itself is the same for
+   every user. base.html starts the request in its first script tag, before the stylesheets and libraries download,
+   and calls this once the frame's placeholders are in the DOM, so the menus appear as soon as the response lands
+   rather than after the page's other scripts have loaded and run. */
+function loadPageFrame(frameRequest) {
+    frameRequest.then(applyPageFrame);
 }
 
 function applyPageFrame(frame) {
@@ -682,7 +715,7 @@ function postUrl(url) {
     const input = document.createElement('input');
     input.type = 'hidden';
     input.name = 'csrfmiddlewaretoken';
-    input.value = Cookies.get('csrftoken');
+    input.value = getCsrfToken();
     form.appendChild(input);
     document.body.appendChild(form);
     form.submit();
@@ -881,10 +914,47 @@ function setAutocompleteValue(selector, value, label) {
 }
 
 function setupUnsavedChangesMessage(form, excludeSelector) {
-    /* Reveals the form's .unsaved-changes-message as soon as any field is altered */
-    const fields = excludeSelector ? ":input:not(" + excludeSelector + ")" : ":input";
-    $(form).on("change", fields, function() {
-        $(".unsaved-changes-message", form).show();
+    /* While any field differs from its value at page load, shows the form's .unsaved-changes-message and marks
+       each changed field with a hint beside it, as the message sits by the save button, often below the fold */
+    form = $(form);
+    // A field with no name isn't submitted (a UI toggle like the phenotype editor's "Only add new terms"), so is never saved
+    const fieldSelector = excludeSelector ? ":input[name]:not(" + excludeSelector + ")" : ":input[name]";
+    const message = $(".unsaved-changes-message", form);
+    const messageText = message.first().text().trim();
+    const hintText = messageText ? "Unsaved - " + messageText.charAt(0).toLowerCase() + messageText.slice(1) : "Unsaved";
+
+    function fieldValue(field) {
+        return JSON.stringify($(field).is(":checkbox, :radio") ? field.checked : $(field).val());
+    }
+
+    function markField(field) {
+        const savedValue = $(field).data("unsaved-changes-saved-value");
+        const changed = savedValue === undefined || fieldValue(field) !== savedValue;
+        $(field).toggleClass("unsaved-change", changed);
+        if (field.type === "hidden") {
+            return;
+        }
+        $(field).next(".select2-container").toggleClass("unsaved-change", changed);
+        // Fields sharing a parent (a radio group, a table cell) share one hint
+        const fieldParent = $(field).parent();
+        const parentChanged = fieldParent.children(":input.unsaved-change").length > 0;
+        let hint = fieldParent.children(".unsaved-change-hint");
+        if (parentChanged && hint.length === 0) {
+            hint = $("<div/>", {"class": "unsaved-change-hint", text: hintText}).appendTo(fieldParent);
+        }
+        hint.toggle(parentChanged);
+    }
+
+    $(fieldSelector, form).each(function() {
+        $(this).data("unsaved-changes-saved-value", fieldValue(this));
+    });
+
+    // input as well as change, so a text field is marked as it is typed in rather than when it loses focus
+    form.on("change input", fieldSelector, function() {
+        // Checking a radio unchecks the rest of its group without a change event on them
+        const fields = this.type === "radio" ? $(":radio", form).filter((i, radio) => radio.name === this.name) : $(this);
+        fields.each((i, field) => markField(field));
+        message.toggle($(":input.unsaved-change", form).length > 0);
     });
 }
 
@@ -1098,6 +1168,39 @@ function limitLengthSpan(text, limit) {
     }
 }
 
+// Matches genes/hgvs/hgvs.py:abbreviate_hgvs_sequences - a long explicit del/dup/ins sequence shown as its length (#2612)
+const LONG_HGVS_SEQUENCE = /(del|dup|ins)([ACGTN]{21,})/g;
+
+function abbreviateHgvsSequences(hgvs) {
+    if (!hgvs) {
+        return hgvs;
+    }
+    return hgvs.replace(LONG_HGVS_SEQUENCE, (match, operation, sequence) => `${operation}<${sequence.length.toLocaleString('en')} bp>`);
+}
+
+// Matches genes/hgvs/phgvs_canonical.py:abbreviate_p_hgvs_sequences - an inserted sequence in either letter form as its residue count
+const LONG_P_HGVS_INSERTION = /ins([A-Z*]{21,}|(?:[A-Z][a-z]{2}){21,})/g;
+
+function abbreviatePHgvsSequences(pHgvs) {
+    if (!pHgvs) {
+        return pHgvs;
+    }
+    return pHgvs.replace(LONG_P_HGVS_INSERTION, (match, sequence) => {
+        const residues = /[a-z]/.test(sequence) ? sequence.length / 3 : sequence.length;
+        return `ins<${residues.toLocaleString('en')} aa>`;
+    });
+}
+
+// Matches snpdb/models/models_variant.py:abbreviate_variant_coordinate - "17:43057062 T>TTT...TAG"
+const LONG_COORDINATE_SEQUENCE = /[ACGTN]{21,}/g;
+
+function abbreviateVariantCoordinate(variantCoordinate) {
+    if (!variantCoordinate) {
+        return variantCoordinate;
+    }
+    return variantCoordinate.replace(LONG_COORDINATE_SEQUENCE, (sequence) => `${sequence.substring(0, 3)}...${sequence.substring(sequence.length - 3)}`);
+}
+
 function limitLength(text, limit) {
     if (text && text.length > limit) {
         return text.substring(0, limit) + '...';
@@ -1150,7 +1253,7 @@ function escapeHtml(text) {
     });
 }
 
-// Minimal chainable SVG element builder - replaces the d3 v2 subset we used.
+// Minimal chainable SVG element builder.
 // jQuery can't do this: SVG elements need createElementNS to render.
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1246,9 +1349,10 @@ function createModal(id, title, body) {
 function suggestionDialog() {
     let modalDialog = window.MODAL_SUGGESTION;
     if (!modalDialog) {
-        const userName = $('<span>', {text: window.CURRENT_USERNAME || ''}).html();
-        const siteName = window.SITE_NAME || 'Variant Grid';
-        // FIXME need to escape username, siteName, location etc
+        const escapeHtml = (text) => $('<span>', {text: text}).html();
+        const userName = escapeHtml(window.CURRENT_USERNAME || '');
+        const siteName = escapeHtml(window.SITE_NAME || 'Variant Grid');
+        const pageUrl = escapeHtml(window.location.href);
         const modalContent = createModalShell('suggestionModal', 'Suggestion / Bug Report');
         modalContent.find('.modal-body').html(
             `<p>Thank you for taking the time to report a bug or raise a suggestion to help us improve this product.</p>
@@ -1263,7 +1367,7 @@ function suggestionDialog() {
                 </div>
                 <div class="form-group row">
                     <label class="col-form-label col-12 col-md-3 text-md-right">URL</label>
-                    <div class="col-12 col-md-9 text-left align-self-center text-break">${window.location}</div>
+                    <div class="col-12 col-md-9 text-left align-self-center text-break">${pageUrl}</div>
                 </div>
                 <div class="form-group row">
                     <label class="col-form-label col-12 col-md-3 text-md-right" for="suggestion-subject">Subject</label>

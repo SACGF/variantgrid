@@ -32,8 +32,10 @@
             that is removed once a run imports successfully - otherwise use Retry Annotation.</dd>
             <dt>Subdivide AnnotationRun</dt>
             <dd>Splits the range lock in half and replaces this run with one run per half. Use when a run keeps failing
-            from running out of memory or time; subdivide a half again if it still fails. Every run on this range,
-            of any pipeline type, is replaced - the scheduler recreates the other types for both halves. Offered for
+            from running out of memory or time; subdivide a half again if it still fails. This run, and any run of a
+            pipeline that depends on it (AnnotSV on structural variants), is replaced on both halves; the range's
+            other runs keep what they annotated and get a fresh run on the top half. Refused while one of those
+            other runs is in progress. Offered for
             ranges spanning at least 1,000 variant IDs.</dd>
             <dt>Make Local (annotate locally)</dt>
             <dd>For a run awaiting external annotation: drops the external dump and returns the run to the local
@@ -100,6 +102,8 @@
                 <div class="col-6">
                     {% labelled hint="tiny" label="Upload Attempts" %}{{ annotation_run.upload_attempts }}{% endlabelled %}
                     {% labelled hint="tiny" label="Run Count" %}{{ annotation_run.count }}{% endlabelled %}
+                    {% labelled hint="tiny" label="Longest Variant" %}{% if annotation_run.max_variant_length is not None %}{{ annotation_run.max_variant_length | intcomma }} bp{% endif %}{% endlabelled %}
+                    {% labelled hint="tiny" label="Tool Peak Memory" %}{% if annotation_run.tool_peak_memory_mb is not None %}{{ annotation_run.tool_peak_memory_mb | intcomma }} MB{% endif %}{% endlabelled %}
                     {% labelled hint="tiny" label="Dump Count" %}{{ annotation_run.dump_count }}{% endlabelled %}
                     {% labelled hint="tiny" label="Annotated Count" %}{{ annotation_run.annotated_count }}{% endlabelled %}
                     {% labelled hint="tiny" label="VEP Skipped Count" %}{{ annotation_run.vep_skipped_count }}{% endlabelled %}
@@ -112,6 +116,9 @@
                     {% labelled hint="tiny" label="Dump End" %}{% timestamp annotation_run.dump_end show_seconds=True %}{% endlabelled %}
                     {% labelled hint="tiny" label="Annotation Start" %}{% timestamp annotation_run.annotation_start show_seconds=True %}{% endlabelled %}
                     {% labelled hint="tiny" label="Annotation End" %}{% timestamp annotation_run.annotation_end show_seconds=True %}{% endlabelled %}
+                    {% if annotation_run.annotation_variants_per_second %}
+                        {% labelled hint="tiny" label="Annotation Rate" %}{{ annotation_run.annotation_variants_per_second|floatformat:1 }} variants/s{% endlabelled %}
+                    {% endif %}
                     {% labelled hint="tiny" label="Upload Start" %}{% timestamp annotation_run.upload_start show_seconds=True %}{% endlabelled %}
                     {% labelled hint="tiny" label="Upload End" %}{% timestamp annotation_run.upload_end show_seconds=True %}{% endlabelled %}
                 </div>

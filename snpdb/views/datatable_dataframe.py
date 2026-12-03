@@ -23,6 +23,7 @@ from snpdb.views.datatable_view import (
     SortOrder,
     check_client_renderer_name,
     escape_cell,
+    page_bounds,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class DataFrameDatatableConfig:
 class DataFrameTableView(JSONResponseView):
     """ Wraps a DataFrameDatatableConfig to serve the DataTables client """
     column_class: Optional[type[DataFrameDatatableConfig]] = None
-    max_display_length = 100
+    max_display_length = UserGridConfig.MAX_ROWS
 
     config: DataFrameDatatableConfig
 
@@ -137,12 +138,12 @@ class DataFrameTableView(JSONResponseView):
         escape_columns = {column_name for _, column_name in columns[1:]
                           if for_html and not config.get_column_client_renderer(column_name)}
         rows = []
-        for index, row in df.iterrows():
+        # itertuples, not iterrows: pandas 3 re-infers each iterrows() Series as str dtype, turning None into NaN
+        for index, *values in df.itertuples(name=None):
             if isinstance(index, float) and math.isnan(index):
                 index = None
             data = {INDEX_COLUMN_KEY: escape_cell(index) if escape_index else index}
-            for column_key, column_name in columns[1:]:
-                value = row[column_name]
+            for (column_key, column_name), value in zip(columns[1:], values):
                 data[column_key] = escape_cell(value) if column_name in escape_columns else value
             rows.append(data)
         return rows
@@ -154,12 +155,9 @@ class DataFrameTableView(JSONResponseView):
         df = self._sort(self._dataframe())
         records_total = len(df)
 
-        length = min(int(self._querydict.get('length', 10)), self.max_display_length)
-        if length == -1:
-            df_page = df
-        else:
-            start = int(self._querydict.get('start', 0))
-            df_page = df[start:start + length]
+        start, length = page_bounds(self._querydict.get('start'), self._querydict.get('length'),
+                                    self.max_display_length)
+        df_page = df[start:start + length]
 
         return {
             'draw': int(self._querydict.get('draw', 0)),
@@ -190,8 +188,6 @@ class DataFrameTableView(JSONResponseView):
         data: JsonObjType = {
             "responsive": False,
             "searchBoxEnabled": config.search_box_enabled,
-            "downloadCsvButtonEnabled": False,
-            "csvName": self._csv_name(),
             "expandClientRenderer": None,
             "scrollX": config.scroll_x,
             "extra": config.get_extra(),

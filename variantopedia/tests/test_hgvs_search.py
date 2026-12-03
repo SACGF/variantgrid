@@ -1,15 +1,21 @@
 from unittest import mock
 
+from django.conf import settings
+from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase, override_settings
 
+from annotation.fake_data import get_fake_annotation_version
+from genes.fake_data import create_gata2_transcript_version
+from genes.models import MissingTranscript
 from library.enums.log_level import LogLevel
 from library.preview_request import PreviewData
 from snpdb.models import GenomeBuild, Variant
-from snpdb.search import SearchMessage, SearchResult
+from snpdb.search import SearchMessage, SearchResult, search_data
 from variantopedia.signals.hgvs_search import (
     _contig_not_in_build_message,
     _gene_symbol_search_message,
     _hgvs_nomenclature_error_message,
+    _hgvs_strings_for_variant_label,
     _search_hgvs_using_gene_symbol,
     _transcript_substitution_messages,
 )
@@ -88,3 +94,80 @@ class SearchHGVSUsingGeneSymbolTestCase(TestCase):
                           "resolved ENST_A.1", "resolved NM_A.1"],
             "variant_b": ["Results for: NM_B.1 (MANE Plus Clinical)", "resolved NM_B.1"],
         })
+
+    def test_transcript_missing_for_every_candidate(self):
+        """ None of the symbol's transcripts being in the build isn't a resolution error to report (#2692) """
+        def missing_search_hgvs(transcript_hgvs, *args):
+            raise MissingTranscript(f"{transcript_hgvs.split(':')[0]} is not available for T2T-CHM13v2.0")
+
+        with mock.patch("variantopedia.signals.hgvs_search._search_hgvs", side_effect=missing_search_hgvs):
+            with self.assertRaises(MissingTranscript):
+                list(_search_hgvs_using_gene_symbol({"NM_A.1": "MANE Select"}, "c.1A>G", None,
+                                                    GenomeBuild.grch38(), Variant.objects.none()))
+
+
+@override_settings(PREFER_ALLELE_LINKS=False)
+class SearchHGVSTranscriptMissingFromBuildTestCase(TestCase):
+    """ A transcript in one build only (T2T has no ClinGen to fall back on) is reported against the build it is
+        missing from, not sent to Rollbar (#2692) """
+    HGVS = "NM_001145661.2(GATA2):c.1121G>A"
+    MISSING_MESSAGE = "NM_001145661.2 is not available for T2T-CHM13v2.0"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.user = User.objects.get_or_create(username="testuser")[0]
+        cls.grch37 = GenomeBuild.grch37()
+        cls.t2t = GenomeBuild.t2tv2()
+        get_fake_annotation_version(cls.grch37)
+        get_fake_annotation_version(cls.t2t)
+        create_gata2_transcript_version(cls.grch37)
+
+    def _search(self, *annotated_builds: GenomeBuild):
+        annotated_names = {genome_build.name for genome_build in annotated_builds}
+        annotation = {name: {**build_settings, "enabled": name in annotated_names}
+                      for name, build_settings in settings.ANNOTATION.items()}
+        with self.settings(ANNOTATION=annotation), \
+                mock.patch("variantopedia.signals.hgvs_search.report_exc_info") as report_exc_info:
+            search_results = search_data(self.user, self.HGVS, False)
+        report_exc_info.assert_not_called()
+        return search_results
+
+    def test_info_when_another_build_resolved(self):
+        search_results = self._search(self.grch37, self.t2t)
+        self.assertFalse([r for r in search_results.results if r.preview.is_error])
+        missing = [m for m in search_results.messages_overall if m.message == self.MISSING_MESSAGE]
+        self.assertEqual([(m.severity, m.genome_builds) for m in missing], [(LogLevel.INFO, [self.t2t])])
+
+    def test_error_when_no_build_resolved(self):
+        search_results = self._search(self.t2t)
+        errors = [(m.message, r.preview.genome_builds) for r in search_results.results for m in r.messages]
+        self.assertEqual(errors, [(self.MISSING_MESSAGE, {self.t2t})])
+
+
+class VariantLabelHGVSTestCase(TestCase):
+    """ The Variant column's label leads HGVS with a gene, the genes an SV spans or the contig (#2696) """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        create_gata2_transcript_version(cls.grch37)
+
+    def _hgvs(self, label: str) -> list[str]:
+        return _hgvs_strings_for_variant_label(label, self.grch37)
+
+    def test_genomic_change_goes_on_the_contig(self):
+        self.assertEqual(self._hgvs("chr3 g.128198980A>G"), ["NC_000003.11:g.128198980A>G"])
+        self.assertEqual(self._hgvs("chrMT m.5782_13922del"), ["NC_012920.1:m.5782_13922del"])
+        self.assertEqual(self._hgvs("chr3 +5 genes g.128198980_128199980del"), ["NC_000003.11:g.128198980_128199980del"])
+
+    def test_genomic_change_goes_on_the_genes_contig(self):
+        self.assertEqual(self._hgvs("GATA2, RPN1 +3 genes g.128198980_128199980del"),
+                         ["NC_000003.11:g.128198980_128199980del"])
+
+    def test_transcript_change_keeps_the_first_gene(self):
+        self.assertEqual(self._hgvs("GATA2, RPN1 c.1113dup"), ["GATA2:c.1113dup"])
+
+    def test_hgvs_that_is_not_a_label_is_unchanged(self):
+        for hgvs in ["GATA2 c.1113dup", "NM_001145661.2(GATA2):c.1113dup", "NM_001145661.2:c.1113dup"]:
+            self.assertEqual(self._hgvs(hgvs), [hgvs])

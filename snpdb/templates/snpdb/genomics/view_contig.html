@@ -4,13 +4,45 @@
 {% load js_tags %}
 {% load humanize %}
 {% load ui_tabs_builder %}
+{% load static %}
+{% load tag_config_tags %}
 {% block title %}Contig: {{ contig.refseq_accession }}{% endblock title %}
-{% block content %}
+{% block head %}
+    {{ block.super }}
+    {% if has_annotation %}
+        {% render_tag_styles_and_formatter %}
+        <script src="{% static 'js/variantopedia/variants.js' %}"></script>
+        <script>
+            window.ANALYSIS_SETTINGS = {
+                show_igv_links : true,
+                igv_data : {{ igv_data | jsonify }},
+                open_variant_details_in_new_window: true,
+            };
+
+            initAllVariants({
+                initialFilters: {{ all_variants_filters|jsonify }},
+                lockedFilters: {{ all_variants_locked_filters|jsonify }},
+                genomeBuildName: {{ genome_build.name|jsonify }},
+                defaultContigId: null,
+                numVariantTypes: {{ variant_types|length }},
+                saveFilters: false,
+            });
+        </script>
+        <style>
+            {% render_node_count_styles %}
+        </style>
+    {% endif %}
+    <script src="{% static 'js/snpdb/ideogram.js' %}"></script>
+    <script src="{% static 'js/snpdb/view_contig.js' %}"></script>
     <script>
-        function contigGenesFilter(data) {
-            data.contig_id = {{ contig.pk }};
-        }
+        initViewContig({{ contig_page_data|jsonify }});
     </script>
+    <style>
+        #contig-ideogram .ideogram-band { cursor: pointer; }
+        #contig-ideogram .ideogram-label { font-size: 10px; fill: #555; }
+    </style>
+{% endblock head %}
+{% block content %}
 
     <div class="current-record-menu-item">
         <div class="text-small text-muted">viewing</div>
@@ -34,20 +66,85 @@
             </div>
         </div>
 
-        {% if has_annotation %}
+        {% if cytobands %}
         <div class="card">
-            <div class="card-header">Genes on contig</div>
+            <div class="card-header">Ideogram</div>
             <div class="card-body">
-                <table id="contig-genes-grid" class="sticky-header"
-                       data-datatable-url="{% url 'genes_datatable' genome_build_name=genome_build.name %}"
-                       data-datatable-data="contigGenesFilter"></table>
+                <div id="contig-ideogram"></div>
+                <div class="text-small text-muted">
+                    <span id="ideogram-click-hint" {% if cytoband_interval %}style="display: none"{% endif %}>Click a band to show its genes and variants below</span>
+                    <span id="selected-band-summary" {% if not cytoband_interval %}style="display: none"{% endif %}>
+                        Showing <b id="selected-band-name">{{ contig.name }}{{ band }}</b>
+                        &middot; <a id="selected-band-clear" href="javascript:void(0)">Show the whole chromosome</a>
+                    </span>
+                </div>
             </div>
         </div>
-        {% else %}
-            This build has no annotation, so we can't list genes
+        {% endif %}
+        {% if band and not cytoband_interval %}
+        <div class="card" id="unknown-band-card">
+            <div class="card-header">Cytoband: {{ contig.name }}{{ band }}</div>
+            <div class="card-body">
+                <div class="no-value">{{ contig.name }}{{ band }} is not a band on this contig in {{ genome_build }}</div>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if cytobands %}
+        <div class="accordion round-indicator indicator-plus-before">
+            <div class="card">
+                <div class="card-header hover-link collapsed" data-toggle="collapse" data-target="#cytoband-table-collapse" aria-expanded="false">Cytobands</div>
+                <div id="cytoband-table-collapse" class="collapse">
+                    <div class="card-body">
+                        <table id="cytoband-table" class="table table-sm">
+                            <thead><tr><th>Band</th><th class="text-right">Start</th><th class="text-right">End</th><th>Stain</th></tr></thead>
+                            <tbody>
+                            {% for cytoband in cytobands %}
+                                <tr data-band="{{ cytoband.name }}" data-start="{{ cytoband.start }}" data-end="{{ cytoband.end }}" {% if cytoband.in_selected_band %}class="table-active"{% endif %}>
+                                    <td><a class="cytoband-link" href="{{ cytoband.get_absolute_url }}">{{ cytoband }}</a></td>
+                                    <td class="text-right">{{ cytoband.start|intcomma }}</td>
+                                    <td class="text-right">{{ cytoband.end|intcomma }}</td>
+                                    <td>{{ cytoband.stain }}</td>
+                                </tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if not has_annotation %}
+            This build has no annotation, so we can't list genes or variants
         {% endif %}
 
     </div>
 
+    {% if has_annotation %}
+    <div class="container-table" id="contig-grids">
+        {% ui_register_tabs tab_set="contig_tabs" %}
+        {% ui_register_tab_embedded tab_set="contig_tabs" label="Variants" %}
+            <div class="container">
+                {% include "variantopedia/all_variants/filter_controls.html" with filters=all_variants_filters %}
+                {% labelled label="" %}
+                    <button class="btn btn-outline-primary" id='search-button'>Search</button>
+                {% endlabelled %}
+                <p id='all-variants-filter-description' class='mt-2'>
+                    Filtering to <span id='all-variants-filter'></span>.
+                </p>
+            </div>
+            <table id="all-variants-datatable" class="sticky-header"
+                   data-datatable-url="{% url 'all_variants_grid' genome_build_name=genome_build.name %}"
+                   data-datatable-data="allVariantsDatatableFilter"></table>
+        {% end_ui_register_tab_embedded %}
+        {% ui_register_tab_embedded tab_set="contig_tabs" label="Genes" %}
+            <table id="contig-genes-grid" class="sticky-header"
+                   data-datatable-url="{% url 'genes_datatable' genome_build_name=genome_build.name %}"
+                   data-datatable-data="contigGenesFilter"></table>
+        {% end_ui_register_tab_embedded %}
+        {% ui_render_tabs tab_set="contig_tabs" %}
+    </div>
+    {% endif %}
 
 {% endblock %}

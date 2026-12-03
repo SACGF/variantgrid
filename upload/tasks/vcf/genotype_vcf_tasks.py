@@ -9,9 +9,8 @@ from annotation.models.models_annotation_run import VCFAnnotationStats
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.tasks.calculate_sample_stats import calculate_vcf_stats
 from eventlog.models import create_event
-from library.log_utils import log_traceback
+from library.log_utils import get_traceback
 from library.utils import full_class_name
-from seqauto.signals.signals_list import backend_vcf_import_success_signal
 from snpdb.enums import ImportStatus, VariantOrigin
 from snpdb.import_status import set_vcf_and_samples_import_status
 from snpdb.models import VCF
@@ -31,9 +30,12 @@ from upload.models import (
     UploadPipeline,
     UploadStep,
 )
-from upload.signals.signals import vcf_import_success_signal
+from upload.signals.signals import uploaded_vcf_configured_signal, vcf_import_success_signal
 from upload.tasks.vcf.import_vcf_step_task import ImportVCFStepTask
 from upload.upload_processing import process_upload_pipeline
+from upload.vcf.bulk_manual_variant_entry_linking_vcf_processor import (
+    BulkNoGenotypeManualVariantEntryLinkingVCFProcessor,
+)
 from upload.vcf.vcf_import import (
     configure_vcf_from_header,
     create_cohort_genotype_collection_from_vcf,
@@ -41,13 +43,17 @@ from upload.vcf.vcf_import import (
     create_vcf_from_vcf,
     genotype_vcf_processor_factory,
     import_vcf_file,
-    link_uploaded_vcf_to_sequencing,
 )
 from variantgrid.celery import app
 
 
 class ImportCreateVCFModelForGenotypeVCFTask(ImportVCFStepTask):
-    """ Create VCF model from header """
+    """ Creates the VCF model from the header, plus its Cohort and CohortGenotypeCollection, and schedules the
+        steps run once the variants are annotated.
+
+        "Genotype VCF" in the upload code is the import that builds the sample side - VCF, Samples, Cohort and a
+        CohortGenotype row per variant - rather than a VCF with GT calls. A sites-only VCF comes this way too,
+        its rows written with unknown zygosity by BulkNoGenotypeVCFProcessor. The rename is #2721 """
 
     def process_items(self, upload_step):
         vcf_filename = upload_step.input_filename
@@ -61,7 +67,8 @@ class ImportCreateVCFModelForGenotypeVCFTask(ImportVCFStepTask):
             logging.info("VCF already existed - reusing!")
             # Maybe reloading really old VCF - need to re-detect format fields etc
             configure_vcf_from_header(vcf, vcf_reader)
-            link_uploaded_vcf_to_sequencing(uploaded_vcf, upload_step)
+            uploaded_vcf_configured_signal.send(sender=os.path.basename(__file__),
+                                                uploaded_vcf=uploaded_vcf, upload_step=upload_step)
         except (AttributeError, UploadedVCF.DoesNotExist):
             vcf = create_vcf_from_vcf(upload_step, vcf_reader)
 
@@ -76,20 +83,24 @@ class ImportCreateVCFModelForGenotypeVCFTask(ImportVCFStepTask):
 
         # If past this point - we have VCF w/genome build
         create_cohort_genotype_collection_from_vcf(vcf, vcf_reader)
+        self._create_vcf_stats_step(upload_step)
+        self._create_mutational_signature_steps(upload_step, vcf)
 
-        # CalculateVCFStatsTask - called after annotation finished
-        vcf_stats_task_class_name = full_class_name(CalculateVCFStatsTask)
-        calculate_mutational_signature_task_class_name = full_class_name(CalculateMutationalSignaturesForSampleTask)
-
-        sort_order = upload_step.upload_pipeline.get_max_step_sort_order()
-        sort_order += 1
+    @staticmethod
+    def _create_vcf_stats_step(upload_step):
+        """ CalculateVCFStatsTask - run once the VCF's variants are annotated """
         UploadStep.objects.create(upload_pipeline=upload_step.upload_pipeline,
                                   name="Calculate VCF Stats",
-                                  sort_order=sort_order,
+                                  sort_order=upload_step.upload_pipeline.get_max_step_sort_order() + 1,
                                   task_type=UploadStepTaskType.CELERY,
                                   pipeline_stage_dependency=VCFPipelineStage.ANNOTATION_COMPLETE,
-                                  script=vcf_stats_task_class_name)
+                                  script=full_class_name(CalculateVCFStatsTask))
 
+    @staticmethod
+    def _create_mutational_signature_steps(upload_step, vcf):
+        """ One per somatic sample, run once the VCF's variants are annotated """
+        calculate_mutational_signature_task_class_name = full_class_name(CalculateMutationalSignaturesForSampleTask)
+        sort_order = upload_step.upload_pipeline.get_max_step_sort_order()
         for sample in vcf.sample_set.all():
             if sample.variants_type == VariantOrigin.SOMATIC_ONLY:
                 sort_order += 1
@@ -100,6 +111,27 @@ class ImportCreateVCFModelForGenotypeVCFTask(ImportVCFStepTask):
                                           pipeline_stage_dependency=VCFPipelineStage.ANNOTATION_COMPLETE,
                                           input_filename=str(sample.pk),
                                           script=calculate_mutational_signature_task_class_name)
+
+
+class ImportCreateVCFModelForManualVariantEntryTask(ImportCreateVCFModelForGenotypeVCFTask):
+    """ Manual Variant Entry "create as sample": the VCF and its one Sample, linked to the collection.
+        The sample is a list of variants to look at together, not an individual, so it gets no mutational
+        signature and is kept out of the global zygosity counts. It keeps the VCF stats, which SampleNode
+        uses as its count cache """
+
+    @staticmethod
+    def _create_mutational_signature_steps(upload_step, vcf):
+        pass
+
+    def process_items(self, upload_step):
+        super().process_items(upload_step)
+        vcf = UploadedVCF.objects.get(upload_pipeline=upload_step.upload_pipeline).vcf
+        vcf.variant_zygosity_count = False
+        vcf.save()
+
+        mvec = upload_step.file_upload.uploadedmanualvariantentrycollection.collection
+        mvec.vcf = vcf
+        mvec.save()
 
 
 class VCFCheckAnnotationTask(ImportVCFStepTask):
@@ -128,9 +160,22 @@ class ProcessGenotypeVCFDataTask(ImportVCFStepTask):
 
         vcf = uploaded_vcf.vcf
         preprocess_vcf_import_info = ModifiedImportedVariants.get_for_pipeline(upload_pipeline)
-        bulk_inserter = genotype_vcf_processor_factory(upload_step, vcf.cohort.cohort_genotype_collection,
-                                                       uploaded_vcf, preprocess_vcf_import_info)
+        bulk_inserter = self._get_vcf_processor(upload_step, vcf.cohort.cohort_genotype_collection,
+                                                uploaded_vcf, preprocess_vcf_import_info)
         return import_vcf_file(upload_step, bulk_inserter)
+
+    def _get_vcf_processor(self, upload_step, cohort_genotype_collection, uploaded_vcf, preprocess_vcf_import_info):
+        return genotype_vcf_processor_factory(upload_step, cohort_genotype_collection,
+                                              uploaded_vcf, preprocess_vcf_import_info)
+
+
+class ProcessManualVariantEntryGenotypeVCFDataTask(ProcessGenotypeVCFDataTask):
+    """ Manual Variant Entry "create as sample" - a sites-only VCF whose ID column links each record
+        to its ManualVariantEntry """
+
+    def _get_vcf_processor(self, upload_step, cohort_genotype_collection, uploaded_vcf, preprocess_vcf_import_info):
+        return BulkNoGenotypeManualVariantEntryLinkingVCFProcessor(upload_step, cohort_genotype_collection,
+                                                                   uploaded_vcf, preprocess_vcf_import_info)
 
 
 class CalculateVCFStatsTask(ImportVCFStepTask):
@@ -206,11 +251,6 @@ class ImportGenotypeVCFSuccessTask(ImportVCFStepTask):
             create_event(archived_by, "vcf_restored",
                          details=f"vcf_id={vcf.pk} name={vcf.name!r} restored_from={archived_from!r}")
 
-        try:
-            backend_vcf = vcf.uploadedvcf.backendvcf
-            backend_vcf_import_success_signal.send(sender=os.path.basename(__file__), backend_vcf=backend_vcf)
-        except:
-            pass
         vcf_import_success_signal.send(sender=os.path.basename(__file__), vcf=vcf)
 
         create_import_success_message(vcf)
@@ -220,31 +260,32 @@ class ImportGenotypeVCFSuccessTask(ImportVCFStepTask):
 def reload_vcf_task(upload_pipeline_id, vcf_id):
     """ Needs to be done thread safely for zygosity count """
 
+    upload_pipeline = UploadPipeline.objects.get(pk=upload_pipeline_id)
     try:
-        upload_pipeline = UploadPipeline.objects.get(pk=upload_pipeline_id)
         if vcf_id:
             vcf = VCF.objects.get(pk=vcf_id)
             vcf.import_status = ImportStatus.IMPORTING
             vcf.save()
 
             logging.info("VariantCount")
-            try:
-                update_all_variant_zygosity_counts_for_vcf(vcf, '-')
-            except:
-                pass
+            # A failed first attempt may never have counted, so there is nothing to subtract
+            update_all_variant_zygosity_counts_for_vcf(vcf, '-', skip_if_cannot_delete=True)
 
             logging.info("Delete internal data")
             vcf.delete_internal_data()
 
         logging.info("Reloading pipeline")
         process_upload_pipeline(upload_pipeline)
-    except:
-        log_traceback()
+    except Exception:
+        # The retry already claimed the pipeline as CREATED - put it back to ERROR so it can be retried again
+        upload_pipeline.error(get_traceback())
 
 
 ImportCreateVCFModelForGenotypeVCFTask = app.register_task(ImportCreateVCFModelForGenotypeVCFTask())
+ImportCreateVCFModelForManualVariantEntryTask = app.register_task(ImportCreateVCFModelForManualVariantEntryTask())
 VCFCheckAnnotationTask = app.register_task(VCFCheckAnnotationTask())
 ProcessGenotypeVCFDataTask = app.register_task(ProcessGenotypeVCFDataTask())
+ProcessManualVariantEntryGenotypeVCFDataTask = app.register_task(ProcessManualVariantEntryGenotypeVCFDataTask())
 CalculateVCFStatsTask = app.register_task(CalculateVCFStatsTask())
 CalculateMutationalSignaturesForSampleTask = app.register_task(CalculateMutationalSignaturesForSampleTask())
 UpdateVariantZygosityCountsTask = app.register_task(UpdateVariantZygosityCountsTask())

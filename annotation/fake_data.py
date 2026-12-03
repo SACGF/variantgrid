@@ -11,12 +11,13 @@ from typing import Optional
 from uuid import uuid4
 
 from django.conf import settings
+from django.db.models import F
 from django.db.models.fields import IntegerField, TextField
 from django.utils import timezone
 
 from annotation.enums import AnnotationStatus, CitationSource, PathogenicityImpact
 from annotation.models import ClinVarReviewStatus
-from annotation.models.models import VariantAnnotation
+from annotation.models.models import VariantAnnotation, VariantGeneOverlap
 from annotation.models.models_annotation_run import AnnotationRangeLock, AnnotationRun
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_citations import CitationIdNormalized
@@ -31,12 +32,12 @@ from annotation.models.models_gene_annotation import (
     HumanProteinAtlasAnnotationVersion,
 )
 from annotation.models.models_version import SubVersionPartition, VariantAnnotationVersion
-from annotation.vep_config import VEPConfig
+from annotation.vep_config import SettingRole, VAVSettingContext, VEPConfig, vav_settings_kwargs
 from genes.enums import AnnotationConsortium
 from genes.hgvs import HGVSMatcher
-from genes.models import GeneAnnotationImport, TranscriptVersion
+from genes.models import Gene, GeneAnnotationImport, TranscriptVersion
 from genes.models.models_gene_annotation_release import GeneAnnotationRelease
-from library.django_utils.django_partition import temporary_db_table
+from library.django_utils.django_partition import bulk_create_in_partition
 from library.fake_data import FakeData, FakeDataContext, register
 from library.genomics.vcf_enums import VariantClass
 from ontology.tests.test_data_ontology import (
@@ -179,9 +180,11 @@ def get_fake_vep_version(genome_build: GenomeBuild, annotation_consortium, colum
                     "assembly": assembly,
                     "annotation_consortium": annotation_consortium,
                     "columns_version": columns_version}
+    context = VAVSettingContext(annotation_consortium=annotation_consortium, columns_version=columns_version)
+    creation_defaults = vav_settings_kwargs(context, SettingRole.DEFAULT)
     for f in VariantAnnotationVersion._meta.fields:  # @UndefinedVariable
-        if f.name in fake_version or f.name in ("vep_version_mismatch_reason", "explicit_structural_variant_min_size"):
-            continue  # already set, or not a VEP pin (#1679 latch, #1708 set on creation)
+        if f.name in fake_version or f.name == "vep_version_mismatch_reason" or f.name in creation_defaults:
+            continue  # already set, or not a VEP pin (#1679 latch, set on creation)
         if isinstance(f, IntegerField):
             value = -1
         elif isinstance(f, TextField):
@@ -201,14 +204,34 @@ def get_fake_vep_version(genome_build: GenomeBuild, annotation_consortium, colum
     # Real COSMIC release from the (test-pinned) vep_config, as the sample count INFO field is
     # gated on it - see the cosmic_count VEPColumnDefs
     fake_version["cosmic"] = VEPConfig(genome_build).cosmic_version
-    fake_version["structural_variant_min_size"] = settings.ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE
+    fake_version.update(vav_settings_kwargs(context, SettingRole.PIN, SettingRole.SNAPSHOT))
     return fake_version
+
+
+# Dotted version, like the real NCBI/Ensembl releases - it ends up in labels and column names
+FAKE_GENE_ANNOTATION_RELEASE_VERSION = "42.20240101"
+FAKE_CLINVAR_FILENAME = "fake_clinvar.vcf"
+FAKE_HPA_FILENAME = "fake_hpa"
 
 
 def get_fake_annotation_version(genome_build: GenomeBuild) -> AnnotationVersion:
     if not settings.UNIT_TEST:
         raise ValueError("Called get_fake_annotation_version while not in a test!")
-    return create_fake_annotation_version(genome_build)
+    return _seeded_fake_annotation_version(genome_build) or create_fake_annotation_version(genome_build)
+
+
+def _seeded_fake_annotation_version(genome_build: GenomeBuild) -> Optional[AnnotationVersion]:
+    """ The chain create_fake_annotation_version builds, found in one query. VariantGridTestRunner seeds it
+        before cloning the test database, so the full get_or_create walk (with an md5 of each ontology test
+        file) is only needed when a test has replaced part of it, eg retire_seeded_annotation_version """
+    return AnnotationVersion.objects.filter(
+        genome_build=genome_build,
+        variant_annotation_version__status=VariantAnnotationVersion.Status.ACTIVE,
+        gene_annotation_version__gene_annotation_release__version=FAKE_GENE_ANNOTATION_RELEASE_VERSION,
+        gene_annotation_version__ontology_version=F("ontology_version"),
+        clinvar_version__filename=FAKE_CLINVAR_FILENAME,
+        human_protein_atlas_version__filename=FAKE_HPA_FILENAME,
+    ).order_by("pk").last()
 
 
 def create_fake_annotation_version(genome_build: GenomeBuild) -> AnnotationVersion:
@@ -216,8 +239,7 @@ def create_fake_annotation_version(genome_build: GenomeBuild) -> AnnotationVersi
     gene_annotation_import = GeneAnnotationImport.objects.get_or_create(genome_build=genome_build,
                                                                         annotation_consortium=AnnotationConsortium.ENSEMBL,
                                                                         url="fake")[0]
-    # Dotted version, like the real NCBI/Ensembl releases - it ends up in labels and column names
-    gene_annotation_release = GeneAnnotationRelease.objects.get_or_create(version="42.20240101",  # TextField
+    gene_annotation_release = GeneAnnotationRelease.objects.get_or_create(version=FAKE_GENE_ANNOTATION_RELEASE_VERSION,
                                                                           genome_build=genome_build,
                                                                           annotation_consortium=AnnotationConsortium.ENSEMBL,
                                                                           defaults={
@@ -239,16 +261,17 @@ def create_fake_annotation_version(genome_build: GenomeBuild) -> AnnotationVersi
         vav_kwargs["gene_annotation_release"] = gene_annotation_release
         vav_defaults = {k: vav_kwargs.pop(k) for k in list(vav_kwargs) if k != "genome_build"}
         vav_defaults["status"] = VariantAnnotationVersion.Status.ACTIVE
-        vav_defaults["explicit_structural_variant_min_size"] = settings.ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE
+        vav_defaults.update(vav_settings_kwargs(VAVSettingContext(2, AnnotationConsortium.ENSEMBL),
+                                                SettingRole.DEFAULT))
         variant_annotation_version, _ = VariantAnnotationVersion.objects.get_or_create(
             genome_build=genome_build,
             status=VariantAnnotationVersion.Status.ACTIVE,
             defaults=vav_defaults,
         )
-        clinvar_version = ClinVarVersion.objects.get_or_create(filename="fake_clinvar.vcf",
+        clinvar_version = ClinVarVersion.objects.get_or_create(filename=FAKE_CLINVAR_FILENAME,
                                                                sha256_hash="not_a_real_hash",
                                                                genome_build=genome_build)[0]
-        human_protein_atlas_version = HumanProteinAtlasAnnotationVersion.objects.get_or_create(filename="fake_hpa",
+        human_protein_atlas_version = HumanProteinAtlasAnnotationVersion.objects.get_or_create(filename=FAKE_HPA_FILENAME,
                                                                                                sha256_hash="not_a_real_hash",
                                                                                                hpa_version=0.42)[0]
 
@@ -336,6 +359,19 @@ def create_fake_variant_annotation(variant, variant_annotation_version: VariantA
     va, _ = VariantAnnotation.objects.get_or_create(variant=variant, version=variant_annotation_version,
                                                     annotation_run=annotation_run, defaults=defaults)
     return va
+
+
+def create_fake_variant_gene_overlaps(variant_annotation_version: VariantAnnotationVersion, gene: Gene, variants,
+                                     annotation_run: Optional[AnnotationRun] = None) -> list[VariantGeneOverlap]:
+    """ Written into the version's partition, the table gene list queries read (an ORM create lands in the
+        base table, which they never see) """
+    if annotation_run is None:
+        annotation_run = AnnotationRun.objects.create()
+    overlaps = [VariantGeneOverlap(version=variant_annotation_version, annotation_run=annotation_run,
+                                   gene=gene, variant=variant) for variant in variants]
+    bulk_create_in_partition(variant_annotation_version, VariantGeneOverlap,
+                             VariantAnnotationVersion.VARIANT_GENE_OVERLAP, overlaps)
+    return overlaps
 
 
 def get_variant_ids_by_gene(genome_build: GenomeBuild, genes: list[str],
@@ -477,9 +513,8 @@ class FakeVariants(FakeData):
                 hgvs_g=fake_variant.hgvs_g, hgvs_c=fake_variant.hgvs_c, hgvs_p=fake_variant.hgvs_p,
                 gnomad_af=_random_population_af(rng))
         # Into the version's partition, which is the table analysis nodes join to
-        representative_table = vav.get_partition_table(VariantAnnotationVersion.REPRESENTATIVE_TRANSCRIPT_ANNOTATION)
-        with temporary_db_table(VariantAnnotation, representative_table):
-            VariantAnnotation.objects.bulk_create(annotations.values())
+        bulk_create_in_partition(vav, VariantAnnotation, VariantAnnotationVersion.REPRESENTATIVE_TRANSCRIPT_ANNOTATION,
+                                 list(annotations.values()))
         context.stdout.write(f"Created {len(annotations)} annotated variants")
 
     def delete(self, context: FakeDataContext, **options):

@@ -2,14 +2,17 @@
 #1707 route 1 - naming the extraction a SequencingSample was made from, and carrying that down to
 every Sample the sequencing link creates
 """
+import os
+
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from library.guardian_utils import assign_permission_to_user_and_groups
+from library.utils import get_single_element
 from patients.enums import MatchStatus, NucleicAcid
 from patients.models import Extraction, Patient, Specimen
 from seqauto.enums import DataGeneration
@@ -17,6 +20,7 @@ from seqauto.models import (
     Aligner,
     AlignmentFile,
     EnrichmentKit,
+    JointCalledVCF,
     SampleFromSequencingSample,
     SampleSheet,
     Sequencer,
@@ -29,9 +33,11 @@ from seqauto.models import (
     VCFFromSequencingRun,
 )
 from seqauto.serializers.sequencing_serializers import SampleSheetSerializer
+from seqauto.upload_links import create_backend_vcf_links, link_samples_and_vcfs_to_sequencing
+from seqauto.views import _get_sequencing_run_vcfs
+from snpdb.enums import ImportSource
 from snpdb.models import VCF, Sample
-from upload.models import BackendVCF, FileUpload, UploadedVCF
-from upload.vcf.vcf_import import link_samples_and_vcfs_to_sequencing
+from upload.models import FileUpload, UploadedVCF
 
 DNA_SAMPLE_NAME = "ExampleSample_DNA_2600000001C"
 DNA_VCF_SUFFIXES = ["hard-filtered", "cnv", "DragenExonCNV"]
@@ -199,19 +205,21 @@ class ExtractionCarriedDownToSamplesTest(TestCase):
 
     def _link_one_vcf(self, suffix, variant_caller=None):
         path = f"/data/tso500/{DNA_SAMPLE_NAME}.{suffix}.vcf"
-        vcf = VCF.objects.create(name=f"{DNA_SAMPLE_NAME}.{suffix}", date=timezone.now(),
+        SingleSampleVCF.objects.create(path=path, sequencing_run=self.sequencing_run,
+                                       sequencing_sample=self.sequencing_sample,
+                                       variant_caller=variant_caller or self.variant_caller)
+        return self._send_vcf(path)
+
+    @override_settings(SEQAUTO_ENABLED=True)
+    def _send_vcf(self, path):
+        """ An import of the file registered at path, linked the way the upload pipeline links it """
+        vcf = VCF.objects.create(name=os.path.basename(path), date=timezone.now(),
                                  user=self.user, genotype_samples=1)
         sample = Sample.objects.create(vcf=vcf, name=DNA_SAMPLE_NAME, vcf_sample_name=DNA_SAMPLE_NAME)
         file_upload = FileUpload.objects.create(path=path, name=vcf.name, user=self.user,
-                                                import_source="S")
+                                                import_source=ImportSource.SEQAUTO)
         uploaded_vcf = UploadedVCF.objects.create(file_upload=file_upload, vcf=vcf)
-        single_sample_vcf = SingleSampleVCF.objects.create(path=path,
-                                                           sequencing_run=self.sequencing_run,
-                                                           sequencing_sample=self.sequencing_sample,
-                                                           variant_caller=variant_caller or self.variant_caller)
-        backend_vcf = BackendVCF.objects.create(uploaded_vcf=uploaded_vcf,
-                                                single_sample_vcf=single_sample_vcf)
-        link_samples_and_vcfs_to_sequencing(backend_vcf)
+        link_samples_and_vcfs_to_sequencing(create_backend_vcf_links(uploaded_vcf))
         sample.refresh_from_db()
         return sample
 
@@ -252,6 +260,42 @@ class ExtractionCarriedDownToSamplesTest(TestCase):
         linked = VCFFromSequencingRun.objects.filter(sequencing_run=self.sequencing_run)
         self.assertEqual([second.vcf], [vfsr.vcf for vfsr in linked])
         self.assertNotEqual(first.vcf, second.vcf)
+
+    def test_a_resent_file_replaces_its_earlier_vcf(self):
+        """ #2923 - the re-send repoints the file's BackendVCF, so the earlier VCF has none left to be found by """
+        first = self._link_one_vcf("hard-filtered")
+        second = self._send_vcf(first.vcf.uploadedvcf.file_upload.path)
+        linked = VCFFromSequencingRun.objects.filter(sequencing_run=self.sequencing_run)
+        self.assertEqual([second.vcf], [vfsr.vcf for vfsr in linked])
+        self.assertNotEqual(first.vcf, second.vcf)
+        # #2929 - the earlier VCF is kept and says what replaced it
+        first.vcf.refresh_from_db()
+        self.assertEqual(first.vcf.replaced_by, second.vcf)
+        self.assertIsNotNone(first.vcf.replaced_date)
+        self.assertIsNone(second.vcf.replaced_by)
+
+        third = self._send_vcf(first.vcf.uploadedvcf.file_upload.path)
+        first.vcf.refresh_from_db()
+        self.assertEqual(first.vcf.latest_replacement, third.vcf)
+
+        # The run page lists every earlier VCF under the latest, newest first
+        run_vcfs = _get_sequencing_run_vcfs(self.sequencing_run, self.sample_sheet, self.user)
+        run_vcf = get_single_element(run_vcfs["single_sample_vcfs"].values())
+        self.assertEqual(run_vcf.vcf, third.vcf)
+        self.assertEqual(run_vcf.replaced_vcfs, [second.vcf, first.vcf])
+
+    def test_the_runs_joint_called_vcf_stays(self):
+        """ A joint-called VCF holding the arm's sample isn't the arm's to replace """
+        path = "/data/tso500/joint_called.vcf"
+        joint_called_vcf = JointCalledVCF.objects.create(path=path, sequencing_run=self.sequencing_run,
+                                                         sample_sheet=self.sample_sheet,
+                                                         variant_caller=self.variant_caller)
+        joint = self._send_vcf(path)
+        self.assertEqual(joint.vcf.uploadedvcf.backendvcf.joint_called_vcf, joint_called_vcf)
+
+        single = self._link_one_vcf("hard-filtered")
+        linked = VCFFromSequencingRun.objects.filter(sequencing_run=self.sequencing_run)
+        self.assertEqual({joint.vcf, single.vcf}, {vfsr.vcf for vfsr in linked})
 
     def test_sample_is_linked_to_its_sequencing_sample(self):
         sample = self._link_one_vcf("hard-filtered")

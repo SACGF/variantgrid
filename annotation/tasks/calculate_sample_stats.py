@@ -8,10 +8,11 @@ import celery
 import numpy as np
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db.models import BooleanField, ExpressionWrapper, F, Q, Value
 
 from annotation.annotation_version_querysets import get_variant_queryset_for_annotation_version
-from annotation.enums import PathogenicityImpact
+from annotation.enums import ClinVarOncogenicity, Pathogenicity, PathogenicityImpact
+from annotation.enums.annotation_enums import VEPSkippedReason
 from annotation.models import (
     AnnotationVersion,
     CohortGenotypeClinVarAnnotationStats,
@@ -20,12 +21,16 @@ from annotation.models import (
 )
 from annotation.models.models_annotation_run import VCFAnnotationStats
 from eventlog.models import create_event
-from library.django_utils import thread_safe_unique_together_get_or_create
 from library.django_utils.database_utils import pg_settings
 from library.enums.log_level import LogLevel
-from library.genomics.vcf_enums import GeneLevelSymbolicAlt, VariantClass, VCFSymbolicAllele
+from library.genomics.vcf_enums import (
+    WHOLE_CHROMOSOME_ALTS,
+    GeneLevelSymbolicAlt,
+    VariantClass,
+    VCFSymbolicAllele,
+)
 from library.log_utils import get_traceback
-from snpdb.enums import ImportStatus, SequenceRole
+from snpdb.enums import ImportStatus, SequenceRole, SomaticClinicalSignificance
 from snpdb.models import (
     VCF,
     Cohort,
@@ -39,20 +44,21 @@ from snpdb.models import (
     Zygosity,
 )
 from snpdb.models.models import CodeVersion
+from snpdb.models.models_genome import CHRX_PSEUDOAUTOSOMAL_REGIONS
 
 # Bump when a change alters what the stats count - readers treat rows from older versions as stale
 # and enqueue a recompute (@see snpdb/views/views_data.py:_sample_stats)
-SAMPLE_STATS_CODE_VERSION = 5
+SAMPLE_STATS_CODE_VERSION = 9
 
 
 @celery.shared_task
-def calculate_vcf_stats(vcf_id, annotation_version_id):
+def calculate_vcf_stats(vcf_id, annotation_version_id, force=False):
     vcf: VCF = VCF.objects.get(pk=vcf_id)
     try:
         annotation_version = AnnotationVersion.objects.get(pk=annotation_version_id)
         msg = f"Build for annotation: {annotation_version.genome_build} and VCF: {vcf.genome_build} match"
         assert annotation_version.genome_build == vcf.genome_build, msg
-        vcf_stats_counts = calculate_cohort_stats(vcf.cohort, annotation_version, with_vcf_stats=True)
+        vcf_stats_counts = calculate_cohort_stats(vcf.cohort, annotation_version, with_vcf_stats=True, force=force)
         _compute_vcf_specific_stats(vcf, annotation_version, vcf_stats_counts)
     except:
         tb = get_traceback()
@@ -69,11 +75,14 @@ def get_sample_stats_code_version() -> SampleStatsCodeVersion:
         3 - Optimisations
         4 - fusions_count, and gene-level variants left out of VCFLengthStats
         5 - Per-sample totals and chrX hom only count the sample's own variant calls (#2087)
+        6 - ClinVar pathogenic counts ClinVar's somatic tier and oncogenicity as well (#2662)
+        7 - chrX hom/het (the sex guess) leaves out structural variants
+        8 - structural_count, gene_copy_number_count and gene_splice_count (#2759)
+        9 - chrX hom/het leaves out the pseudoautosomal regions (#2745)
     """
-    code_version, _ = thread_safe_unique_together_get_or_create(SampleStatsCodeVersion,
-                                                                name="SampleStats",
-                                                                version=SAMPLE_STATS_CODE_VERSION,
-                                                                code_version=CodeVersion.current())
+    code_version, _ = SampleStatsCodeVersion.objects.get_or_create(name="SampleStats",
+                                                                   version=SAMPLE_STATS_CODE_VERSION,
+                                                                   code_version=CodeVersion.current())
     return code_version
 
 
@@ -184,6 +193,10 @@ _COUNTER_FIELDS = (
     "insertions_count",
     "deletions_count",
     "fusions_count",
+    "structural_count",
+    "gene_copy_number_count",
+    "gene_splice_count",
+    "whole_chromosome_count",
     "ref_count",
     "het_count",
     "hom_count",
@@ -219,7 +232,7 @@ def new_counter():
 
 
 def calculate_cohort_stats(cohort: Cohort, annotation_version: AnnotationVersion,
-                           with_vcf_stats: bool = False) -> Optional[VCFStatsCounts]:
+                           with_vcf_stats: bool = False, force: bool = False) -> Optional[VCFStatsCounts]:
     """ Count the cohort's rows once (@see _count_cohort_stats) and populate the four
         CohortGenotype*Stats classes for:
           - per-sample rows (sample IS NOT NULL, filter_key NULL) — every cohort member
@@ -241,7 +254,10 @@ def calculate_cohort_stats(cohort: Cohort, annotation_version: AnnotationVersion
         lock different rows and still run concurrently.
 
         with_vcf_stats also counts the VCF stats on the base cohort's pass and returns them - None when
-        that pass was skipped as fresh. """
+        that pass was skipped as fresh.
+
+        force recounts stats that look fresh, for a change the stats version can't see: what counts as a call
+        depends on the VCF's genotype_field (@see _count_per_sample). """
     code_version = get_sample_stats_code_version()
     vcf_stats_counts = None
     with transaction.atomic():
@@ -254,7 +270,7 @@ def calculate_cohort_stats(cohort: Cohort, annotation_version: AnnotationVersion
             filter_key = stats_cohort.get_stats_filter_key()
             # Per-sample rows only come from the base cohort
             sample_ids = [] if stats_cohort.is_sub_cohort else list(stats_cohort.get_samples().values_list("pk", flat=True))
-            if cohort_stats_are_fresh(cgc, annotation_version, code_version, [filter_key], sample_ids):
+            if not force and cohort_stats_are_fresh(cgc, annotation_version, code_version, [filter_key], sample_ids):
                 logging.info("Cohort stats already fresh for %s on %s; skipping recompute", stats_cohort, cgc)
                 continue
             counts = _compute_and_persist_cohort_stats(stats_cohort, cgc, annotation_version, code_version, filter_key,
@@ -294,6 +310,8 @@ class VariantFlags(NamedTuple):
     clinvar: bool
     clinvar_pathogenic: bool
     is_x: bool
+    is_pseudoautosomal: bool
+    is_structural: bool
     passing_filter: bool
 
 
@@ -306,11 +324,19 @@ _BOOLEAN_FLAGS_SQL = {
     "has_transcript": "coalesce(v.transcript_id, '') <> ''",
     "omim": "coalesce(v.omim_terms, '') <> ''",
     "clinvar": "coalesce(v.clinvar_highest_pathogenicity, 0) <> 0",
-    "clinvar_pathogenic": "coalesce(v.clinvar_highest_pathogenicity, 0) >= %s",
+    # Any of ClinVar's 3 axes, as the ClinVar count badge's node (@see ClinVarNode.COUNT_LABEL_FIELDS)
+    "clinvar_pathogenic": "coalesce(v.clinvar_highest_pathogenicity, 0) >= %s "
+                          "OR coalesce(v.clinvar_somatic_tier IN (%s, %s, %s), false) "
+                          "OR coalesce(v.clinvar_highest_oncogenicity, 0) >= %s",
     "is_x": "v.contig = %s",
+    "is_pseudoautosomal": "v.pseudoautosomal",
+    # Symbolic, or a sequence-resolved allele as long as the ones we'd store symbolically
+    "is_structural": "v.alt_seq LIKE '<%%>' OR abs(length(v.ref_seq) - length(v.alt_seq)) >= %s",
     "passing_filter": "coalesce(v.cohort_filters, '') = ''",
 }
-BOOLEAN_FLAGS_PARAMS = [PathogenicityImpact.HIGH, PathogenicityImpact.MODERATE, 4, "X"]
+BOOLEAN_FLAGS_PARAMS = [PathogenicityImpact.HIGH, PathogenicityImpact.MODERATE,
+                        Pathogenicity.LIKELY_PATHOGENIC, *SomaticClinicalSignificance.TIER_1_AND_2_VALUES,
+                        ClinVarOncogenicity.LIKELY_ONCOGENIC, "X", settings.VARIANT_SYMBOLIC_ALT_SIZE]
 assert tuple(_BOOLEAN_FLAGS_SQL) == VariantFlags._fields[2:]
 
 # Grouping on one integer is much cheaper than on each flag. Bit i is boolean flag i, the bits above
@@ -329,7 +355,9 @@ def decode_flags(symbolic_alt: Optional[str], flag_bits: int) -> VariantFlags:
 
 # Fields a zygosity counts into: total, high/moderate impact, OMIM, ClinVar pathogenic, chrX.
 # chrX hom/het is the sex guess (@see CohortGenotypeStats.chrx_sex_guess). A hom ref call says nothing
-# about hemizygosity, and in a joint-called VCF it's another sample's variant, so it has no chrX field
+# about hemizygosity, and in a joint-called VCF it's another sample's variant, so it has no chrX field.
+# Structural variants are left out of it (SV callers genotype chrX as diploid whatever the sex), as are
+# the pseudoautosomal regions, where males are diploid
 _ZYGOSITY_FIELDS = {
     Zygosity.HOM_ALT: ("hom_count", "hom_high_or_moderate_count", "hom_omim_phenotype_count",
                        "hom_clinvar_pathogenic_count", "x_hom_count"),
@@ -348,7 +376,8 @@ _ZYGOSITY_FIELD_INDEXES = {
 # The aggregate classifies a row by the first of these in its zygosity string, else unknown
 _AGGREGATE_ZYGOSITY_PRIORITY = (Zygosity.HOM_ALT, Zygosity.HET, Zygosity.HOM_REF)
 
-_SYMBOLIC_INSERTIONS = {VCFSymbolicAllele.DUP, VCFSymbolicAllele.INS}
+_SYMBOLIC_INSERTIONS = {VCFSymbolicAllele.DUP, VCFSymbolicAllele.DUP_CHROM, VCFSymbolicAllele.INS}
+_SYMBOLIC_DELETIONS = {VCFSymbolicAllele.DEL, VCFSymbolicAllele.DEL_CHROM}
 _FUSION_KINDS = {GeneLevelSymbolicAlt.FUSION, GeneLevelSymbolicAlt.FUSION_UNORDERED}
 
 
@@ -358,7 +387,7 @@ def _variant_class_field(flags: VariantFlags) -> str:
     if alt := flags.symbolic_alt:
         if alt in _SYMBOLIC_INSERTIONS:
             return "insertions_count"
-        if alt == VCFSymbolicAllele.DEL:
+        if alt in _SYMBOLIC_DELETIONS:
             return "deletions_count"
         if (gene_level := GeneLevelSymbolicAlt.parse(alt)) and gene_level[0] in _FUSION_KINDS:
             return "fusions_count"
@@ -366,6 +395,24 @@ def _variant_class_field(flags: VariantFlags) -> str:
     if flags.ref_alt_length_sign > 0:
         return "deletions_count"
     return "insertions_count"
+
+
+_GENE_LEVEL_KIND_FIELDS = {
+    GeneLevelSymbolicAlt.GAIN: "gene_copy_number_count",
+    GeneLevelSymbolicAlt.LOSS: "gene_copy_number_count",
+    GeneLevelSymbolicAlt.SPLICE: "gene_splice_count",
+}
+
+
+def _symbolic_kind_field(flags: VariantFlags) -> Optional[str]:
+    """ The count a symbolic alt adds to on top of its class count - fusions already have one of their own """
+    if not (alt := flags.symbolic_alt):
+        return None
+    if gene_level := GeneLevelSymbolicAlt.parse(alt):
+        return _GENE_LEVEL_KIND_FIELDS.get(gene_level[0])
+    if alt in WHOLE_CHROMOSOME_ALTS:
+        return "whole_chromosome_count"
+    return "structural_count"
 
 
 def _dbsnp_class_field(flags: VariantFlags) -> Optional[str]:
@@ -382,6 +429,8 @@ def _dbsnp_class_field(flags: VariantFlags) -> Optional[str]:
 def _flag_field_indexes(flags: VariantFlags) -> tuple[list[int], list[int]]:
     """ (fields a row with a call adds to, impact/OMIM/ClinVar slots of _ZYGOSITY_FIELDS it adds to) """
     totals = [_FIELD_INDEX["variant_count"], _FIELD_INDEX[_variant_class_field(flags)]]
+    if symbolic_kind_field := _symbolic_kind_field(flags):
+        totals.append(_FIELD_INDEX[symbolic_kind_field])
     if flags.dbsnp:
         totals.append(_FIELD_INDEX["variant_dbsnp_count"])
         if dbsnp_class_field := _dbsnp_class_field(flags):
@@ -412,7 +461,8 @@ def add_count(counter: list[int], flags: VariantFlags, zygosity: str, n: int,
     zygosity_fields = _ZYGOSITY_FIELD_INDEXES.get(zygosity, _ZYGOSITY_FIELD_INDEXES[Zygosity.UNKNOWN_ZYGOSITY])
     for slot in zygosity_slots:
         counter[zygosity_fields[slot]] += n
-    if count_chrx and flags.is_x and (x_field := zygosity_fields[4]) is not None:
+    is_sex_signal = flags.is_x and not (flags.is_pseudoautosomal or flags.is_structural)
+    if count_chrx and is_sex_signal and (x_field := zygosity_fields[4]) is not None:
         counter[x_field] += n
 
 
@@ -436,8 +486,11 @@ def get_cohort_rows_queryset(cgc: CohortGenotypeCollection, annotation_version: 
         "transcript_id": "variantannotation__transcript_id",
         "omim_terms": "variantannotation__gene__geneannotation__omim_terms",
         "clinvar_highest_pathogenicity": "clinvar__highest_pathogenicity",
+        "clinvar_somatic_tier": "clinvar__somatic_tier",
+        "clinvar_highest_oncogenicity": "clinvar__highest_oncogenicity",
         "cohort_filters": f"{cgc.cohortgenotype_alias}__filters",
     }
+    expressions = {"pseudoautosomal": _pseudoautosomal_expression(cgc.cohort.genome_build)}
     if with_gene:
         columns["gene"] = "variantannotation__gene_id"
     if with_vcf_stats:
@@ -447,7 +500,17 @@ def get_cohort_rows_queryset(cgc: CohortGenotypeCollection, annotation_version: 
             "hgvs_g": "variantannotation__hgvs_g",
             "vep_skipped_reason": "variantannotation__vep_skipped_reason",
         })
-    return qs.values(**{alias: F(path) for alias, path in columns.items()})
+    return qs.values(**{alias: F(path) for alias, path in columns.items()}, **expressions)
+
+
+def _pseudoautosomal_expression(genome_build):
+    regions = CHRX_PSEUDOAUTOSOMAL_REGIONS.get(genome_build.name)
+    if not regions:
+        return Value(False)
+    in_region_q = Q()
+    for start, end in regions:
+        in_region_q |= Q(locus__position__range=(start, end))
+    return ExpressionWrapper(Q(locus__contig__name="X") & in_region_q, output_field=BooleanField())
 
 
 def _count_cohort_stats(cohort: Cohort, cgc: CohortGenotypeCollection, annotation_version: AnnotationVersion,
@@ -591,6 +654,7 @@ def persist_cohort_stats(cgc, annotation_version, code_version, has_filters,
 
     GENOTYPE_FIELDS = (
         "variant_count", "snp_count", "insertions_count", "deletions_count", "fusions_count",
+        "structural_count", "gene_copy_number_count", "gene_splice_count", "whole_chromosome_count",
         "ref_count", "het_count", "hom_count", "unk_count",
         "x_hom_count", "x_het_count", "x_unk_count",
     )
@@ -737,6 +801,10 @@ def _get_variant_class(alt: str, hgvs_g: str) -> Optional[VariantClass]:
             variant_type = VariantClass.DELETION
         elif alt == VCFSymbolicAllele.DUP:
             variant_type = VariantClass.DUPLICATION
+        elif alt == VCFSymbolicAllele.DUP_CHROM:
+            variant_type = VariantClass.COPY_NUMBER_GAIN
+        elif alt == VCFSymbolicAllele.DEL_CHROM:
+            variant_type = VariantClass.COPY_NUMBER_LOSS
     elif hgvs_g:
         if "delins" in hgvs_g:
             variant_type = VariantClass.INDEL
@@ -759,7 +827,9 @@ _HGVS_TOKEN_BITS_SQL = " | ".join(f"CASE WHEN strpos(v.hgvs_g, '{token}') > 0 TH
 _NOT_GENE_LEVEL_SQL = f"v.contig_role <> '{SequenceRole.VG_GENE_LEVEL_FAKE_CONTIG}'"
 _HAS_LENGTH_SQL = f"{_NOT_GENE_LEVEL_SQL} AND NOT ({_BOOLEAN_FLAGS_SQL['is_snp']})"
 # Columns 5-7 of the cohort stats temp table, over the with_vcf_stats columns of get_cohort_rows_queryset
-VCF_STATS_SQL = (f"{_NOT_GENE_LEVEL_SQL} AND coalesce(v.vep_skipped_reason, '') <> '' AS vep_skipped, "
+# A variant VEP is never given (VEPSkippedReason.ALWAYS_TOO_LONG) isn't one it was unable to annotate
+VCF_STATS_SQL = (f"{_NOT_GENE_LEVEL_SQL} AND coalesce(v.vep_skipped_reason, '') "
+                 f"NOT IN ('', '{VEPSkippedReason.ALWAYS_TOO_LONG}') AS vep_skipped, "
                  f"CASE WHEN {_HAS_LENGTH_SQL} THEN ({_HGVS_TOKEN_BITS_SQL}) END AS hgvs_tokens, "
                  f"CASE WHEN {_HAS_LENGTH_SQL} THEN coalesce(nullif(abs(v.svlen_value), 0), "
                  "greatest(length(v.ref_seq), length(v.alt_seq))) END AS length")

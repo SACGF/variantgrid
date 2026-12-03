@@ -15,7 +15,7 @@ DBSNP_PATTERN = re.compile(r"^rs(\d+)$", re.IGNORECASE)
 class DbSNP(TimeStampedModel):
     """ Wrapper around DbSNP API service, @see https://api.ncbi.nlm.nih.gov/variation/v0/ """
     # id = "rs" stripped off, e.g. rs121964969 => 121964969
-    id = models.IntegerField(primary_key=True)
+    id = models.BigIntegerField(primary_key=True)
     api_response = models.JSONField(null=False)  # returned
 
     @staticmethod
@@ -45,17 +45,29 @@ class DbSNP(TimeStampedModel):
         return dbsnp
 
     @staticmethod
+    def get_first_valid(dbsnp_rs_ids: str) -> 'DbSNP':
+        """ VEP packs multiple ids into one field, e.g. "rs1&rs2" """
+        for dbsnp_rs_id in dbsnp_rs_ids.split("&"):
+            try:
+                return DbSNP.get(dbsnp_rs_id)
+            except ValueError:
+                pass
+        raise ValueError(f"No valid dbSNP record in '{dbsnp_rs_ids}'")
+
+    @staticmethod
     def get_for_variant(variant: 'Variant', variant_annotation_version) -> 'DbSNP':
         dbsnp = None
         try:
             variant_annotation = variant.variantannotation_set.get(version=variant_annotation_version)
             if variant_annotation.dbsnp_rs_id:
-                dbsnp = DbSNP.get(variant_annotation.dbsnp_rs_id)
+                dbsnp = DbSNP.get_first_valid(variant_annotation.dbsnp_rs_id)
         except ObjectDoesNotExist:
             pass
         return dbsnp
 
     def get_alleles_for_genome_build(self, genome_build: GenomeBuild) -> list:
+        """ Alleles on the build's chromosome. dbSNP also places a variant on fix-patch contigs (NW_) under the same
+            seq_type and assembly name, in no fixed order """
         placements_with_allele = self.api_response["primary_snapshot_data"]["placements_with_allele"]
         build_with_patch = genome_build.get_build_with_patch()
 
@@ -63,7 +75,7 @@ class DbSNP(TimeStampedModel):
             pa = pwa["placement_annot"]
             if pa["seq_type"] == "refseq_chromosome":
                 for sit in pa["seq_id_traits_by_assembly"]:
-                    if sit.get("assembly_name") == build_with_patch:
+                    if sit.get("assembly_name") == build_with_patch and sit.get("is_chromosome"):
                         return pwa["alleles"]
         return []
 

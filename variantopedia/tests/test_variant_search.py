@@ -1,18 +1,36 @@
-from django.test import TestCase
+from types import SimpleNamespace
+
+from django.contrib.auth.models import User
+from django.test import TestCase, override_settings
 
 from annotation.cosmic import CosmicAPI
+from annotation.fake_data import get_fake_annotation_version
 from genes.hgvs import HGVSMatcher
 from library.preview_request import PreviewData
 from snpdb.models import GenomeBuild, Sample, Sequence, Variant, VariantCoordinate
+from snpdb.models.models_variant import VARIANT_PATTERN
 from snpdb.search import (
     SearchInput,
+    SearchMessageOverall,
     SearchResponse,
     SearchResponsesCombined,
     SearchResult,
     SearchResultMatchStrength,
 )
-from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
-from variantopedia.signals.variant_search import _alt_description, _alt_mismatch_message
+from snpdb.tests.utils.vcf_testing_utils import (
+    create_mock_allele,
+    slowly_create_test_variant,
+    slowly_create_test_variant_from_coordinate,
+)
+from variantopedia.signals.variant_search import (
+    _alt_description,
+    _alt_mismatch_message,
+    search_allele_id,
+    search_variant_id,
+    search_variant_label_abbreviated,
+    search_variant_label_span,
+    yield_search_variant_match,
+)
 
 
 class VariantSearchAltDescriptionTestCase(TestCase):
@@ -101,3 +119,67 @@ class SearchAutoOpenGenomeBuildTestCase(TestCase):
 
     def test_variant_in_other_build_does_not_auto_open(self):
         self.assertIsNone(self._single_preferred_result(Variant))
+
+
+@override_settings(SEARCH_VARIANT_REQUIRE_CLASSIFICATION_FOR_NON_ADMIN=True)
+class SearchIdRequiresClassificationTestCase(TestCase):
+    """ Searching by internal variant/allele id applies the same visibility rule as searching by coordinate """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(username="search_id_non_admin")
+        cls.admin = User.objects.create_superuser(username="search_id_admin")
+        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        get_fake_annotation_version(cls.grch37)
+        cls.variant = slowly_create_test_variant("3", 5000, "A", "T", cls.grch37)
+        cls.allele = create_mock_allele(cls.variant, cls.grch37)
+
+    def _result_count(self, user, receiver, search_string) -> int:
+        search_input = SearchInput(user=user, search_string=search_string, genome_build_preferred=self.grch37)
+        return len(receiver.search(search_input).results)
+
+    def test_unclassified_variant_hidden_from_non_admin(self):
+        self.assertEqual(self._result_count(self.user, search_variant_id, f"v{self.variant.pk}"), 0)
+        self.assertEqual(self._result_count(self.admin, search_variant_id, f"v{self.variant.pk}"), 1)
+
+    def test_unclassified_allele_hidden_from_non_admin(self):
+        self.assertEqual(self._result_count(self.user, search_allele_id, f"a{self.allele.pk}"), 0)
+        self.assertEqual(self._result_count(self.admin, search_allele_id, f"a{self.allele.pk}"), 1)
+
+
+class VariantSearchUnknownContigTestCase(TestCase):
+    """ A coordinate on a contig the build doesn't have (#2529) - T2T has no MT """
+
+    def test_contig_not_in_build_is_reported_not_raised(self):
+        t2t = GenomeBuild.get_name_or_alias("T2T-CHM13v2.0")
+        search_input = SimpleNamespace(genome_builds=[t2t], match=VARIANT_PATTERN.match("MT:16519 T>C"))
+        [response] = list(yield_search_variant_match(search_input, VariantCoordinate.from_variant_match))
+        self.assertIsInstance(response, SearchMessageOverall)
+        self.assertIn("'MT'", response.message)
+
+
+class VariantLabelSearchTestCase(TestCase):
+    """ What the Variant column writes for a variant finds it again (#2696) """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_superuser(username="variant_label_search_admin")
+        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        get_fake_annotation_version(cls.grch37)
+        cls.insertion = slowly_create_test_variant("3", 5000, "A", "A" + "C" * 22, cls.grch37)
+        cls.other_insertion = slowly_create_test_variant("3", 5000, "A", "A" + "C" * 21, cls.grch37)
+        cls.deletion = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="3", position=6000, ref="N", alt="<DEL>", svlen=-1000), cls.grch37)
+        cls.duplication = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="3", position=6000, ref="N", alt="<DUP>", svlen=2000), cls.grch37)
+
+    def _found(self, receiver, search_string) -> set[int]:
+        search_input = SearchInput(user=self.admin, search_string=search_string, genome_build_preferred=self.grch37)
+        return {result.preview.obj.pk for result in receiver.search(search_input).results}
+
+    def test_abbreviated_allele_matches_by_length(self):
+        self.assertEqual(self._found(search_variant_label_abbreviated, "chr3:5000 A>[23bp]"), {self.insertion.pk})
+
+    def test_span_matches_symbolic_variant_ending_there(self):
+        self.assertEqual(self._found(search_variant_label_span, "chr3:6000-7000"), {self.deletion.pk})
+        self.assertEqual(self._found(search_variant_label_span, "GATA2, RPN1 chr3:6000-8000"), {self.duplication.pk})

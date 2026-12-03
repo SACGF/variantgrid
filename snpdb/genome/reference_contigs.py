@@ -33,17 +33,23 @@ ASSEMBLY_REPORTS = {
     "GRCh38": "GCF_000001405.39_GRCh38.p13_assembly_report.txt",
     "T2T-CHM13v2.0": "GCF_009914755.1_T2T-CHM13v2.0_assembly_report.txt",
 }
+# Builds are created from the reports above, then a migration adds the contigs a later patch release introduced, as
+# RefSeq GRCh38 annotation is on p14 and cdot data from 0.2.37 aligns transcripts to its patches (#2937)
+GRCH38_P14 = "GCF_000001405.40_GRCh38.p14_assembly_report.txt"
 
 
-def _get_assembly_report_df(build):
+def _read_assembly_report(assembly_report):
     column_names = [
         "Sequence-Name", "Sequence-Role", "Assigned-Molecule", "Assigned-Molecule-Location/Type",
         "GenBank-Accn", "Relationship", "RefSeq-Accn", "Assembly-Unit", "Sequence-Length", "UCSC-style-name"
     ]
 
-    assembly_report = ASSEMBLY_REPORTS[build]
     assembly_filename = os.path.join(settings.BASE_DIR, "snpdb", "genome", "reference", assembly_report)
     return read_csv_skip_header(assembly_filename, sep='\t', names=column_names)
+
+
+def _get_assembly_report_df(build):
+    return _read_assembly_report(ASSEMBLY_REPORTS[build])
 
 
 def get_assembly_report_df(build):
@@ -104,6 +110,57 @@ def create_gene_level_contig(get_model: callable, genome_build, order: int):
     return contig
 
 
+def _get_or_create_contig(contig_model, row):
+    role_lookup = {k.label: k.value for k in SequenceRole}
+    molecule_type_lookup = {k.label: k.value for k in AssemblyMoleculeType}
+    molecule_type_lookup["na"] = None
+    defaults = {
+        "name": row["Sequence-Name"],
+        "role": role_lookup[row["Sequence-Role"]],
+        "assigned_molecule": row["Assigned-Molecule"],
+        "molecule_type": molecule_type_lookup[row["Assigned-Molecule-Location/Type"]],
+        "genbank_accession": row["GenBank-Accn"],
+        "ucsc_name": row["UCSC-style-name"],
+        "length": row["Sequence-Length"]
+    }
+    contig, _ = contig_model.objects.get_or_create(refseq_accession=row["RefSeq-Accn"], defaults=defaults)
+    return contig
+
+
+def add_patch_release_contigs(get_model: callable, build_name, assembly_report):
+    """ Add the contigs of a later patch release of a build that the build doesn't have yet. Contigs the patch
+        release dropped stay, as variants may be on them. Rows with no RefSeq accession are skipped, as contigs are
+        unique by it. The new contigs go after the existing ones, the gene-level contig staying last.
+        Explicitly pass in the models, so this works from a Django data migration """
+    GenomeBuild = get_model("GenomeBuild")
+    Contig = get_model("Contig")
+    GenomeBuildContig = get_model("GenomeBuildContig")
+
+    genome_build = GenomeBuild.objects.filter(name=build_name).first()
+    if genome_build is None:
+        return
+
+    existing_qs = GenomeBuildContig.objects.filter(genome_build=genome_build)
+    existing_accessions = set(existing_qs.values_list("contig__refseq_accession", flat=True))
+    gene_level_gbc = existing_qs.filter(contig__role=SequenceRole.VG_GENE_LEVEL_FAKE_CONTIG).first()
+    order = 1 + max(existing_qs.exclude(contig__role=SequenceRole.VG_GENE_LEVEL_FAKE_CONTIG)
+                    .values_list("order", flat=True))
+
+    df = _read_assembly_report(assembly_report)
+    has_refseq = df["RefSeq-Accn"] != "na"
+    num_added = 0
+    for _, row in df[has_refseq & ~df["RefSeq-Accn"].isin(existing_accessions)].iterrows():
+        contig = _get_or_create_contig(Contig, row)
+        GenomeBuildContig.objects.create(genome_build=genome_build, contig=contig, order=order)
+        order += 1
+        num_added += 1
+
+    if gene_level_gbc:
+        gene_level_gbc.order = order
+        gene_level_gbc.save()
+    logging.info("%s: added %d contigs from %s", build_name, num_added, assembly_report)
+
+
 def create_build_and_contigs(get_model: callable, build_name, alias=None, igv_genome=None):
     """ Explicitly pass in the models, because we want this to be able to work from a Django data migration """
     GenomeBuild = get_model("GenomeBuild")
@@ -129,25 +186,9 @@ def create_build_and_contigs(get_model: callable, build_name, alias=None, igv_ge
 
     genome_build = GenomeBuild.objects.create(**kwargs)
     logging.info("Created build %s", genome_build)
-    role_lookup = dict((k.label, k.value) for k in SequenceRole)
-    molecule_type_lookup = dict((k.label, k.value) for k in AssemblyMoleculeType)
-    molecule_type_lookup["na"] = None
-
     i = 0
     for _, row in df.iterrows():
-        role = row["Sequence-Role"]
-        molecule_type = row["Assigned-Molecule-Location/Type"]
-        defaults = {
-            "name": row["Sequence-Name"],
-            "role": role_lookup[role],
-            "assigned_molecule": row["Assigned-Molecule"],
-            "molecule_type": molecule_type_lookup[molecule_type],
-            "genbank_accession": row["GenBank-Accn"],
-            "ucsc_name": row["UCSC-style-name"],
-            "length": row["Sequence-Length"]
-        }
-        contig, _ = Contig.objects.get_or_create(refseq_accession=row["RefSeq-Accn"],
-                                                 defaults=defaults)
+        contig = _get_or_create_contig(Contig, row)
         GenomeBuildContig.objects.get_or_create(genome_build=genome_build,
                                                 contig=contig,
                                                 defaults={"order": i})

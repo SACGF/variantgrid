@@ -25,6 +25,8 @@ def annotation_run_complete_p_hgvs_handler(sender, variant_annotation_version: V
                                            **kwargs):  # pylint: disable=unused-argument
     if annotation_run is None or pipeline_type not in vep_pipeline_types():
         return
+    if annotation_run.is_empty_finished:
+        return  # nothing was dumped, so VEP wrote no p.HGVS
     genome_build = variant_annotation_version.genome_build
     # p.HGVS reads hgvs_p from the latest version only - a new version being annotated is picked up by
     # the recalc_resolved_variant_info_p_hgvs command once it becomes the latest

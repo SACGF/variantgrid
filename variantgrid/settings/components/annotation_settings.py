@@ -1,3 +1,11 @@
+"""
+Annotation settings: VEP (version, paths, fork / buffer / batch sizes, memory limit), the annotation dispatcher's
+worker slots and leases, AnnotSV, and `ANNOTATION`, the per-build config of reference fastas, liftover chains,
+`columns_version` and `vep_config` (the data file for each VEP plugin / custom source). The defaults ship the
+latest columns_version; a deployment that hasn't installed that data calls one of the
+`pin_annotation_to_columns_version_*` / `use_pre_vep112_fasta` helpers from its env settings file. A `vep_config`
+key left None drops that source's columns rather than failing (`annotation/vep_columns.py`).
+"""
 import os
 
 from variantgrid.settings.components.secret_settings import get_secret
@@ -27,11 +35,15 @@ ANNOTATION_VEP_PERLBREW_RUNNER_SCRIPT = None  # os.path.join(BASE_DIR, "scripts"
 # comfortably below installed RAM.
 ANNOTATION_VEP_MEMORY_LIMIT_GB = 4
 
-# I've had VEP hang on me when running --fork so by default we run in small batches
-# This causes a small amount of overhead obtaining an AnnotationRangeLock
-# If you get ERROR: Forked process(es) died: read-through of cross-process communication detected
-# You may want to reduce ANNOTATION_VEP_BUFFER_SIZE below
-# @see https://github.com/Ensembl/ensembl-vep/issues/150
+# #2477: CPU-bound VEP processes in flight = annotation_workers --concurrency x ANNOTATION_VEP_FORK, since the
+# dispatcher fills every slot while there is a backlog. Keep that at or under the box's cores (deployment_check
+# warns), and raise the pool's --concurrency (config/celery/celeryd_annotation_workers.env) before forking: VEP forks
+# fresh children for every buffer (Runner::_forked_buffer_to_output), each taking at most buffer_size / (2 x fork)
+# variants and sending its results and transcript cache back through a socket, so with the small buffers below
+# fork is mostly overhead - 32% more CPU per variant measured at --fork 4 --buffer_size 5000, far worse at 100 -
+# and only pays off on cores that would otherwise sit idle. Forking has also hung VEP
+# (https://github.com/Ensembl/ensembl-vep/issues/150); "Forked process(es) died: read-through of cross-process
+# communication detected" means reduce ANNOTATION_VEP_BUFFER_SIZE.
 ANNOTATION_VEP_FORK = 1
 _VARIANT_ANNOTATION_PIPELINE_STANDARD = "S"
 _VARIANT_ANNOTATION_PIPELINE_STRUCTURAL_VARIANT = "C"
@@ -107,6 +119,7 @@ ANNOTATION_VEP_DISTANCE = 5000  # VEP --distance arg (default=5000) - how far up
 ANNOTATION_VEP_ENSEMBL_GENCODE = "primary"
 ANNOTATION_VEP_SV_OVERLAP_SAME_TYPE = True  # Only 'dup' for dups, false is all SVs overlap
 ANNOTATION_VEP_SV_OVERLAP_SINGLE_VALUE_METHOD = "lowest_af"  # "greatest_overlap", "lowest_af", "exact_or_lowest_af"
+# Each SV must cover at least this much of the other (#2589). Pinned on the VariantAnnotationVersion
 ANNOTATION_VEP_SV_OVERLAP_MIN_FRACTION = 0.8
 ANNOTATION_VEP_SV_MAX_SIZE = 10_000_000  # VEP default = 10M
 # A symbolic del/dup/inv shorter than this is annotated by the STANDARD pipeline, dumped to VEP as its
@@ -127,11 +140,6 @@ ANNOTATION_MIN_PATHOGENIC_RANKSCORE = 0.85
 # this True (see env/vgaws.py, env/vgtest2.py). A value that was already set is always shown/applied
 # regardless of this flag.
 ANNOTATION_SHOW_LEGACY_RANKSCORES = False
-
-# Some annotation data is licensed for non-commercial use only (vep_config.NON_COMMERCIAL_VEP_CONFIG_KEYS, eg
-# AlphaGenome merged splicing scores). A commercial deployment sets this False: that data is then never passed to
-# VEP, pinned or shown, even when its file is configured (#2433)
-ANNOTATION_NON_COMMERCIAL_DATA_ALLOWED = True
 
 _ANNOTATION_FASTA_BASE_DIR = os.path.join(ANNOTATION_BASE_DIR, "fasta")
 
@@ -266,7 +274,7 @@ ANNOTATION = {
             # annotation_data/GRCh38/alphagenome_variant_impact_score_snvs.tsv.gz (VEP >= 116), from
             # avi_scores_snvs_tabix.zip
             "avi": None,
-            # Non-commercial (ANNOTATION_NON_COMMERCIAL_DATA_ALLOWED): annotation_data/GRCh38/
+            # Non-commercial, non-diagnostic use only (DEPLOYMENT_DIAGNOSTIC_USE): annotation_data/GRCh38/
             # alphagenome_splicing_snvs.GRCh38.vcf.gz (VEP >= 116), from combined_splicing_snvs_tabix.zip by
             # annotation/annotation_data/generate_annotation/alphagenome_splicing_to_vcf.sh
             "alphagenome_splicing": None,
@@ -294,7 +302,7 @@ ANNOTATION = {
             "dbnsfp": None,
             "dbscsnv": None,
             "denovo_db": None,  # N/A
-            "gnomad4": "annotation_data/T2T-CHM13v2.0/gnomad4.1.t2t_liftover_T2T-CHM13v2.0_combined_af.vcf.bgz",
+            "gnomad4": "annotation_data/T2T-CHM13v2.0/gnomad4.1.t2t_liftover_ref_swaps_T2T-CHM13v2.0_combined_af.vcf.bgz",
             "gnomad_sv": "annotation_data/T2T-CHM13v2.0/gnomad.v4.0.sv.merged_t2t.no_filters.vcf.gz",
             "gnomad_sv_name": "annotation_data/T2T-CHM13v2.0/gnomad.v4.0.sv.merged_t2t.no_filters.vcf.gz",
             "mastermind": None,  # N/A
@@ -431,7 +439,8 @@ ANNOTATION_MIN_FREE_DISK_GIGS = 1
 ANNOTATION_ANNOTSV_ENABLED = False
 ANNOTATION_ANNOTSV_BIN = "/data/annotation/AnnotSV/bin/AnnotSV"
 # Passed as -annotationsDir: the directory *containing* Annotations_Human (and Annotations_Exomiser),
-# ie <install>/share/AnnotSV - not Annotations_Human itself
+# ie <install>/share/AnnotSV - not Annotations_Human itself. Its regulatory element files need sorting after
+# install (#2749): deployment_check prints the commands
 ANNOTATION_ANNOTSV_ANNOTATIONS_DIR = "/data/annotation/AnnotSV/share/AnnotSV"
 # Map our genome build name -> AnnotSV's -genomeBuild value. A build absent from here is one this
 # AnnotSV cannot annotate, so the runs page offers no registration for it and the scheduler skips it.
@@ -448,6 +457,11 @@ ANNOTATION_ANNOTSV_GENOME_BUILD = {
 ANNOTATION_ANNOTSV_BUNDLE_VERSION = "3.5"  # Annotations_Human_3.5.tar.gz
 ANNOTATION_ANNOTSV_EXTRA_ARGS: list[str] = []
 ANNOTATION_ANNOTSV_TIMEOUT_SECONDS = 60 * 60
+# AnnotSV runs on its own celery pool, so its memory (GBs on a range of large CNVs, #2841) is capped by that
+# pool's --concurrency rather than taking every annotation_workers slot at once. The dispatcher sizes the
+# AnnotSV budget from the live pool on this queue; nothing dispatches AnnotSV while no worker consumes it,
+# which deployment_check warns about.
+ANNOTATION_ANNOTSV_WORKER_QUEUE = "heavy_workers"
 # Admin email used in PubMed queries to contact before throttling/banning
 ANNOTATION_ENTREZ_EMAIL = get_secret("ENTREZ.email")  # Automatically set in in annotation.apps.AnnotationConfig
 ANNOTATION_ENTREZ_API_KEY = get_secret("ENTREZ.api_key")

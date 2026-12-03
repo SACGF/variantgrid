@@ -29,7 +29,7 @@ from annotation.models.models_gene_counts import GeneCountType
 from library.utils import remove_duplicates_from_list
 from patients.sample_grouping import get_sample_group
 from pedigree.models import Pedigree
-from snpdb.models import Cohort, Duo, Quad, Trio
+from snpdb.models import Cohort, Duo, Quad, Sample, Trio
 
 register = Library()
 
@@ -88,11 +88,18 @@ def _family_groups_for_samples(family_class, cohorts, samples):
 
 @register.inclusion_tag("analysis/tags/related_analyses_for_samples.html", takes_context=True)
 def related_analyses_for_samples(context, samples, show_sample_info, show_create_analyses=True):
-    cohorts = Cohort.objects.filter(cohortsample__sample__in=samples).distinct()
+    """ samples: a list or queryset. The table names samples, cohorts and pedigrees, so only the samples the
+        user can view are listed, and the cohorts / pedigrees they reach only if the user can view those too """
+    user = context["user"]
+    samples = Sample.visible_to_user(user, samples)
+
+    visible_cohorts = Cohort.filter_for_user(user, success_status_only=False)
+    cohorts = Cohort.objects.filter(cohortsample__sample__in=samples, pk__in=visible_cohorts.values("pk")).distinct()
     trios = _family_groups_for_samples(Trio, cohorts, samples)
     quads = _family_groups_for_samples(Quad, cohorts, samples)
     duos = _family_groups_for_samples(Duo, cohorts, samples)
     pedigrees = Pedigree.objects.filter(cohort__in=cohorts).filter(cohortsamplepedfilerecord__cohort_sample__sample__in=samples).distinct()
+    pedigrees = Pedigree.filter_for_user(user, queryset=pedigrees)
     sample_mutational_signatures = MutationalSignature.objects.filter(sample__in=samples).distinct().select_related("sample")
 
     update_context_with_related_analysis(context, samples, cohorts=cohorts, trios=trios, quads=quads, duos=duos,

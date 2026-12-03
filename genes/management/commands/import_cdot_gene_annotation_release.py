@@ -18,8 +18,12 @@ from genes.management.commands.import_cdot_latest import (
     import_latest_combo_file,
 )
 from genes.management.commands.import_gene_annotation import Command as GeneAnnotationCommand
-from genes.management.commands.import_gene_annotation import GeneAnnotationImportManager
+from genes.management.commands.import_gene_annotation import (
+    GeneAnnotationImportManager,
+    is_on_known_contig,
+)
 from genes.models import (
+    CdotDataVersion,
     GeneAnnotationRelease,
     GeneVersion,
     ReleaseGeneVersion,
@@ -64,6 +68,8 @@ def create_gene_annotation_release(genome_build: GenomeBuild, annotation_consort
         transcript_id, version = get_cdot_transcript_id_and_version(transcript_accession)
         if version is None:
             continue  # import_cdot_data skips these too
+        if not is_on_known_contig(genome_build, tv_data["genome_builds"][genome_build.name]):
+            continue  # Nor imports these
         transcript_version_id = transcript_version_ids_by_accession[f"{transcript_id}.{version}"]
         rtv = ReleaseTranscriptVersion(release=release, transcript_version_id=transcript_version_id)
         release_transcript_version_list.append(rtv)
@@ -86,6 +92,8 @@ def create_gene_annotation_release(genome_build: GenomeBuild, annotation_consort
                                                        gene__annotation_consortium=annotation_consortium,
                                                        pk__gt=max_gene_version)
         gene_version_ids_by_accession.update({gv.accession: gv.pk for gv in new_gene_versions})
+        CdotDataVersion.objects.filter(genome_build=genome_build,
+                                       annotation_consortium=annotation_consortium).update(transcript_stats=None)
 
     release_gene_version_list = []
     for gene_accession in cdot_data["genes"]:
@@ -310,11 +318,18 @@ class Command(BaseCommand):
     def _ensure_gene_annotation(self, genome_build: GenomeBuild, releases: list[GeneAnnotationRelease]):
         """ A release is only usable once it has a GeneAnnotationVersion and the AnnotationVersion points
             at it - otherwise AnnotationVersion.validate() raises and variant pages break """
+        # gene_annotation won't pick an ontology for a named release once there's more than one, and the
+        # new GeneAnnotationVersion has to share the AnnotationVersion's for validate() to pass (#2598)
+        gene_annotation_kwargs = {}
+        if av := AnnotationVersion.objects.filter(genome_build=genome_build).order_by("annotation_date").last():
+            if av.ontology_version_id:
+                gene_annotation_kwargs["ontology_version"] = av.ontology_version_id
+
         for release in releases:
             if GeneAnnotationVersion.objects.filter(gene_annotation_release=release).exists():
                 continue
             print(f"Creating GeneAnnotationVersion for {release}")
-            call_command("gene_annotation", gene_annotation_release=release.pk)
+            call_command("gene_annotation", gene_annotation_release=release.pk, **gene_annotation_kwargs)
 
         print(f"Bringing {genome_build} AnnotationVersion into line")
         AnnotationVersion.new_sub_version(genome_build)

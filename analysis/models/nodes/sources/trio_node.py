@@ -19,6 +19,7 @@ from analysis.models.nodes.family_inheritance import (
     FamilyMember,
     FamilyShape,
     MosaicEitherParentInheritance,
+    SharedByAllAffectedInheritance,
     SimpleFamilyInheritance,
     XLinkedRecessiveInheritance,
     _dominant_requires_affected_parent_error,
@@ -28,7 +29,7 @@ from analysis.models.nodes.family_inheritance import (
 from analysis.models.nodes.node_display import NodeIcon
 from analysis.models.nodes.sources.cohort_node import AbstractCohortBasedNode
 from annotation.tasks.calculate_trio_stats import enqueue_trio_stats_recompute
-from patients.enums import Zygosity
+from patients.enums import Zygosity, ZygosityRequirement
 from snpdb.models import Trio
 
 
@@ -78,10 +79,16 @@ class TrioAnyAffected(AnyAffectedInheritance):
     pass
 
 
+class TrioSharedByAllAffected(SharedByAllAffectedInheritance):
+    pass
+
+
 class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
     FAMILY_SHAPE = FamilyShape(source_field="trio", members=(
-        FamilyMember(MOTHER, "Mother", affected_field="mother_affected", require_zygosity_field="require_zygosity"),
-        FamilyMember(FATHER, "Father", affected_field="father_affected", require_zygosity_field="require_zygosity"),
+        FamilyMember(MOTHER, "Mother", affected_field="mother_affected",
+                     zygosity_requirement_field="parent_zygosity_requirement"),
+        FamilyMember(FATHER, "Father", affected_field="father_affected",
+                     zygosity_requirement_field="parent_zygosity_requirement"),
         FamilyMember(PROBAND, "Proband"),
     ))
     INHERITANCE = TrioInheritance
@@ -94,6 +101,7 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
         TrioInheritance.DENOVO: Denovo,
         TrioInheritance.XLINKED_RECESSIVE: XLinkedRecessive,
         TrioInheritance.ANY_AFFECTED: TrioAnyAffected,
+        TrioInheritance.SHARED_BY_ALL_AFFECTED: TrioSharedByAllAffected,
     }
     # Modes calculate_trio_stats precomputes counts for, as named in Trio.STATS_INHERITANCE_MODES
     STATS_INHERITANCE_MODES = {
@@ -106,7 +114,8 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
 
     trio = models.ForeignKey(Trio, null=True, on_delete=SET_NULL)
     inheritance = models.CharField(max_length=1, choices=TrioInheritance.choices, default=TrioInheritance.RECESSIVE)
-    require_zygosity = models.BooleanField(default=True)
+    parent_zygosity_requirement = models.CharField(max_length=1, choices=ZygosityRequirement.choices,
+                                                   default=ZygosityRequirement.CALL_REQUIRED)
     # Mosaic parent mode only - the low VAF band a mosaic parent's alt reads have to fall in (#1830)
     mosaic_max_af = models.FloatField(default=0.35)
     mosaic_min_alt_reads = models.IntegerField(default=2)
@@ -134,9 +143,9 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
 
     def _stats_inheritance_mode(self) -> Optional[str]:
         """ The precomputed inheritance bucket this node's counts are in, None if there isn't one.
-            The buckets require both parents to have a zygosity call - require_zygosity=False also
-            matches parent no-calls, which no bucket represents """
-        if not self.require_zygosity:
+            The buckets require both parents to have a zygosity call - the other requirements also
+            match a parent no-call, or only a called REF, which no bucket represents """
+        if self.parent_zygosity_requirement != ZygosityRequirement.CALL_REQUIRED:
             return None
         return self.STATS_INHERITANCE_MODES.get(TrioInheritance(self.inheritance))
 
@@ -163,6 +172,8 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
             "Mother/Father/Proband - filter for recessive/dominant/denovo inheritance. "
             "'Any Affected' returns variants present in at least one affected family "
             "member (collapsing to proband alone if no parent is affected). "
+            "'Shared by all affected' returns the variants every affected member carries, whatever "
+            "the unaffected members have. "
             "'Dominant (mosaic parent)' looks for parental alt reads at a low allele frequency, "
             "so it catches a mosaic parent the germline caller wrote off as 0/0."
         )

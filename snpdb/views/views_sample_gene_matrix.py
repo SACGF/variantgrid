@@ -43,8 +43,7 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
         genes = gene_list.get_genes(variant_annotation_version.gene_annotation_release)
         gene_symbols = set(gene_list.get_gene_names())
     else:
-        # This was originally designed around a gene list, but now we need to support no gene list (only when uses
-        # variant classifications)
+        # No gene list (used with variant classifications): take the genes of the counted variants
         genes = []
         gene_symbols = []
         qs = gene_count_variant_queryset(gene_count_type, variant_annotation_version)
@@ -135,14 +134,14 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
 
             if sample.patient:
                 try:
+                    # Check you have Patient permissions
+                    patient = Patient.get_for_user(request.user, sample.patient.pk)
                     try:
                         age = sample.specimen.age_at_collection_date
                     except:
                         age = None
                     text_df.loc["Age", sample_name] = age or ''
 
-                    # Check you have Patient permissions
-                    patient = Patient.get_for_user(request.user, sample.patient.pk)
                     terms_dict = OntologyTerm.split_hpo_omim_mondo_as_dict(patient.get_ontology_term_ids())
 
                     def format_ontology(ontology_term):
@@ -225,7 +224,7 @@ def global_sample_gene_matrix(request):
             genome_build = GenomeBuild.builds_with_annotation().get()
         except GenomeBuild.MultipleObjectsReturned:
             msg = "settings.PUBLIC_SAMPLE_GENE_MATRIX_GENOME_BUILD must be set when there are multiple genome builds"
-            raise ImproperlyConfigured(msg)
+            raise ImproperlyConfigured(msg)  # noqa: B904
     else:
         genome_build = GenomeBuild.get_name_or_alias(genome_build_name)
 

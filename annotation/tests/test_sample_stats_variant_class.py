@@ -5,13 +5,21 @@ insertion nor a deletion, and it is a class of its own rather than the SNP fallb
 A sample's totals count only its own variant calls - in a multi-sample VCF a row it is hom ref, no-call
 or missing for is another sample's variant, which still shows in its per-zygosity tallies (#2087).
 """
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import TestCase
 
 from annotation.fake_data import get_fake_annotation_version
 from annotation.tasks.calculate_sample_stats import calculate_cohort_stats
+from genes.enums import GeneCopyNumberEventKind
 from genes.tests.gene_fusion_test_utils import create_gene_fusion
+from genes.tests.gene_level_test_utils import (
+    create_gene_copy_number_event,
+    create_splice_event_variant,
+)
+from library.genomics.vcf_enums import VCFSymbolicAllele
 from patients.enums import Zygosity
+from snpdb.enums import VariantContent
 from snpdb.fake_data import create_fake_cohort
 from snpdb.models import (
     VCF,
@@ -20,7 +28,12 @@ from snpdb.models import (
     CohortGenotypeStats,
     GenomeBuild,
 )
-from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
+from snpdb.models.models_genome import CHRX_PSEUDOAUTOSOMAL_REGIONS
+from snpdb.models.models_variant import VariantCoordinate
+from snpdb.tests.utils.vcf_testing_utils import (
+    slowly_create_test_variant,
+    slowly_create_test_variant_from_coordinate,
+)
 
 
 class SampleStatsVariantClassTest(TestCase):
@@ -60,6 +73,27 @@ class SampleStatsVariantClassTest(TestCase):
         self.assertEqual(1, stats.snp_count)
         self.assertEqual(1, stats.fusions_count)
 
+    def test_symbolic_and_gene_level_kinds_counted_apart_from_their_class(self):
+        """ #2759 - a sample node says which kinds of call its VCF holds, which the class counts can't tell """
+        proband_het = Zygosity.HET + Zygosity.MISSING + Zygosity.MISSING
+        symbolic_del = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="3", position=5000, ref="N", alt="<DEL>", svlen=-2000), self.genome_build)
+        chr21_gain = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="21", position=1, ref="N", alt=VCFSymbolicAllele.DUP_CHROM, svlen=48129894),
+            self.genome_build)
+        for variant in [slowly_create_test_variant("1", 1000, "A", "T", self.genome_build), symbolic_del, chr21_gain,
+                        create_gene_copy_number_event("EGFR", GeneCopyNumberEventKind.GAIN).variant,
+                        create_splice_event_variant("AR", "V7").variant]:
+            self._add_genotype(variant, proband_het)
+
+        stats = self._stats_by_sample_name()["proband"]
+        self.assertEqual((5, 1, 1, 1, 1), (stats.variant_count, stats.structural_count, stats.whole_chromosome_count,
+                                           stats.gene_copy_number_count, stats.gene_splice_count))
+        self.assertEqual({VariantContent.SMALL: 1, VariantContent.CNV: 1, VariantContent.WHOLE_CHROMOSOME: 1,
+                          VariantContent.GENE_COPY_NUMBER: 1, VariantContent.SPLICE: 1},
+                         stats.get_variant_contents(has_copy_number=True))
+        self.assertIn(VariantContent.SV, stats.get_variant_contents(has_copy_number=False))
+
     def test_totals_only_count_the_samples_own_calls(self):
         x_snp = slowly_create_test_variant("X", 1000, "A", "T", self.genome_build)
         insertion = slowly_create_test_variant("1", 2000, "A", "AT", self.genome_build)
@@ -86,3 +120,29 @@ class SampleStatsVariantClassTest(TestCase):
         stats = self._stats_by_sample_name()["proband"]
         self.assertEqual(1, stats.variant_count)
         self.assertEqual(1, stats.snp_count)
+
+    def test_structural_variants_stay_out_of_the_chrx_sex_guess(self):
+        """ SV callers genotype chrX as diploid whatever the sex, so their hom/het ratio isn't a sex signal """
+        proband_het = Zygosity.HET + Zygosity.MISSING + Zygosity.MISSING
+        symbolic_del = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="X", position=5000, ref="N", alt="<DEL>", svlen=-2000), self.genome_build)
+        long_insertion = slowly_create_test_variant("X", 9000, "A", "A" + "T" * settings.VARIANT_SYMBOLIC_ALT_SIZE,
+                                                    self.genome_build)
+        self._add_genotype(symbolic_del, proband_het)
+        self._add_genotype(long_insertion, proband_het)
+        self._add_genotype(slowly_create_test_variant("X", 1000, "A", "AT", self.genome_build), proband_het)
+
+        proband = self._stats_by_sample_name()["proband"]
+        self.assertEqual(3, proband.het_count)
+        self.assertEqual(1, proband.x_het_count)
+
+    def test_pseudoautosomal_regions_stay_out_of_the_chrx_sex_guess(self):
+        """ Males are diploid in the PARs, so a het there isn't evidence of a second X """
+        proband_het = Zygosity.HET + Zygosity.MISSING + Zygosity.MISSING
+        par1_start, par1_end = CHRX_PSEUDOAUTOSOMAL_REGIONS[self.genome_build.name][0]
+        self._add_genotype(slowly_create_test_variant("X", par1_start, "A", "G", self.genome_build), proband_het)
+        self._add_genotype(slowly_create_test_variant("X", par1_end + 1, "A", "G", self.genome_build), proband_het)
+
+        proband = self._stats_by_sample_name()["proband"]
+        self.assertEqual(2, proband.het_count)
+        self.assertEqual(1, proband.x_het_count)

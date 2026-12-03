@@ -69,6 +69,9 @@
                 {% if user.is_superuser %}
                     {% labelled id="is_admin" label="Admin" %}True{% endlabelled %}
                 {% endif %}
+                {% if url_name_visible.api_tokens %}
+                    {% labelled id="api_tokens" label="API Tokens" %}<a class="hover-link" href="{% url 'api_tokens' %}">Manage tokens for scripts and API clients</a>{% endlabelled %}
+                {% endif %}
             </div>
             {% settings_value 'USER_AWARDS_ENABLED' as user_awards_enabled %}
             {% if user_awards_enabled %}
@@ -135,6 +138,9 @@
                     {% endif %}
                 {% endfor %}
                 </ul>
+            {% endif %}
+            {% if private_lab %}
+                <p class="mt-2" id="request-lab">Your lab is private to you. <a class="hover-link" href="{% url 'lab_request' %}">Request your institution's lab</a> to share with colleagues.</p>
             {% endif %}
             <div id="user-settings">
                 {% settings_override form=user_settings_form override_level="User" override_source=override_source override_values=override_values %}

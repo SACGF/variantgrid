@@ -40,10 +40,9 @@ from classification.models import (
     OverlapContributionNextStep,
     classification_flag_types,
 )
-from classification.services.overlap_calculator import overlap_calculator_for_value_type
 from classification.services.overlaps_services import OverlapPageDetails, OverlapServices
 from flags.enums import FlagStatus
-from flags.models import Flag
+from flags.models import Flag, FlagType
 from library.django_utils import chunked_queryset
 from snpdb.enums import AlleleOriginBucket
 from snpdb.models import Allele
@@ -136,19 +135,21 @@ class Command(BaseCommand):
         Overlap.objects.filter(overlap_max_ever_status__lt=F('overlap_status')).update(overlap_max_ever_status=F('overlap_status'))
 
     def check_pending_change_flags(self):
-        for flag in Flag.objects.filter(flag_type=classification_flag_types.classification_pending_changes):
-            if flag.resolution.status == FlagStatus.OPEN:
-                if pending_value := (flag.data or {}).get(ClassificationFlagTypes.CLASSIFICATION_PENDING_CHANGES_CLIN_SIG_KEY):
-                    if classification := Classification.objects.filter(flag_collection=flag.collection).first():
-                        if grouping := ClassificationGroupingEntry.grouping_for(classification):
-                            # TODO see if we can use audit log to time this as part of the original
-                            triage: OverlapContribution = grouping.contribution_for(ClassificationResultValue.ONC_PATH)
-                            new_triage_state = TriageDecision(TriageStatus.REVIEWED_WILL_FIX, pending_value)
-                            if triage.triage_state_obj != new_triage_state:
-                                print("Updating triage with pending value")
-                                with disable_auditlog():
-                                    triage.triage_state_obj = new_triage_state
-                                    triage.save()
+        # NOTE this code is no longer does anything after the pending_changes flag is removed
+        if pending_change_flag := FlagType.objects.filter(id="classification_pending_changes").first():
+            for flag in Flag.objects.filter(flag_type=pending_change_flag):
+                if flag.resolution.status == FlagStatus.OPEN:
+                    if pending_value := (flag.data or {}).get(ClassificationFlagTypes.CLASSIFICATION_PENDING_CHANGES_CLIN_SIG_KEY):
+                        if classification := Classification.objects.filter(flag_collection=flag.collection).first():
+                            if grouping := ClassificationGroupingEntry.grouping_for(classification):
+                                # TODO see if we can use audit log to time this as part of the original
+                                triage: OverlapContribution = grouping.contribution_for(ClassificationResultValue.ONC_PATH)
+                                new_triage_state = TriageDecision(TriageStatus.REVIEWED_WILL_FIX, pending_value)
+                                if triage.triage_state_obj != new_triage_state:
+                                    print("Updating triage with pending value")
+                                    with disable_auditlog():
+                                        triage.triage_state_obj = new_triage_state
+                                        triage.save()
 
 
     def migrate_discordance_reports(self, *args, **options):
@@ -213,7 +214,7 @@ class Command(BaseCommand):
                             has_change = True
 
                     if is_continued_discordance:
-                        print(f"Migrating continued discordance")
+                        print("Migrating continued discordance")
                         overlap_contribution.review_agreed_value = overlap_contribution.effective_value
                         has_change = True
 
@@ -228,7 +229,7 @@ class Command(BaseCommand):
                         }):
                             overlap_contribution.save()
                     else:
-                        print(f"Triage already up to date - possibly multiple discordances for same record")
+                        print("Triage already up to date - possibly multiple discordances for same record")
                 if is_continued_discordance:
                     OverlapServices.recalc_overlap(overlap)
 
@@ -272,7 +273,6 @@ class Command(BaseCommand):
         if grouping.allele_origin_bucket == AlleleOriginBucket.SOMATIC:
             value_types = [ClassificationResultValue.ONC_PATH, ClassificationResultValue.SOMATIC_CLINICAL_SIGNIFICANCE]
         for value_type in value_types:
-            calc = overlap_calculator_for_value_type(value_type)
             all_classifications = grouping.classificationgroupingentry_set.values_list("classification", flat=True)
             all_modifications = ClassificationModification.objects.filter(classification_id__in=all_classifications, published=True, share_level__in=ShareLevel.DISCORDANT_LEVEL_KEYS).order_by('created')
 
@@ -297,7 +297,7 @@ class Command(BaseCommand):
                 this_modification_date = modification.created
 
                 if this_value != last_value or this_curation_date != last_curation_date:
-                    contribution_status = OverlapContributionStatus.CONTRIBUTING if calc.is_comparable_value(this_value) else OverlapContributionStatus.NON_COMPARABLE_VALUE
+                    contribution_status = OverlapContributionStatus.CONTRIBUTING
                     audit_context = {"migration": True, "timestamp": this_modification_date}
                     with set_extra_data(audit_context):
                         if not overlap_contribution:

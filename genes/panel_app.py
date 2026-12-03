@@ -3,11 +3,14 @@ import urllib.parse
 from typing import NamedTuple, Optional, Union
 
 import requests
+from django.db import IntegrityError, transaction
 from rest_framework.exceptions import NotFound
 
+from genes.enums import PanelAppConfidence
 from genes.gene_matching import GeneSymbolMatcher
 from genes.models import (
     HGNC,
+    GeneList,
     GeneSymbol,
     PanelAppPanel,
     PanelAppPanelLocalCache,
@@ -192,7 +195,6 @@ def _get_or_update_panel_app_panel(server, json_data):
 def store_panel_app_panels_from_web(server: PanelAppServer, cached_web_resource: CachedWebResource):
     """ Used to build autocomplete list """
 
-    # Now uses paging
     num_panels = 0
     seen_panel_ids: set[int] = set()
     url = server.url + PANEL_APP_LIST_PANELS_PATH
@@ -251,17 +253,39 @@ def get_panel_app_local_cache(panel_app_panel: PanelAppPanel) -> PanelAppPanelLo
     if existing and existing.version == version:
         return existing  # cache still valid
 
-    pap_lc = PanelAppPanelLocalCache.objects.create(panel_app_panel=panel_app_panel,
-                                                    version=version)
-    pap_lc_genes = []
-    for resolved_gene in resolve_panel_app_genes(genes, context=f"panel {panel_app_panel.panel_id}"):
-        gene_data = resolved_gene.api_record.get("gene_data") or {}
-        record = PanelAppPanelLocalCacheGeneSymbol(panel_app_local_cache=pap_lc,
-                                                   hgnc_id=resolved_gene.hgnc_pk,
-                                                   gene_symbol_reported=gene_data.get("gene_symbol") or "",
-                                                   data=resolved_gene.api_record)
-        pap_lc_genes.append(record)
+    resolved_genes = list(resolve_panel_app_genes(genes, context=f"panel {panel_app_panel.panel_id}"))
+    # The cache is trusted from then on, so its genes go in with it - and a concurrent request for the
+    # same panel version can win the insert
+    try:
+        with transaction.atomic():
+            pap_lc = PanelAppPanelLocalCache.objects.create(panel_app_panel=panel_app_panel,
+                                                            version=version)
+            pap_lc_genes = []
+            for resolved_gene in resolved_genes:
+                gene_data = resolved_gene.api_record.get("gene_data") or {}
+                record = PanelAppPanelLocalCacheGeneSymbol(panel_app_local_cache=pap_lc,
+                                                           hgnc_id=resolved_gene.hgnc_pk,
+                                                           gene_symbol_reported=gene_data.get("gene_symbol") or "",
+                                                           data=resolved_gene.api_record)
+                pap_lc_genes.append(record)
 
-    if pap_lc_genes:
-        PanelAppPanelLocalCacheGeneSymbol.objects.bulk_create(pap_lc_genes, batch_size=2000)
+            if pap_lc_genes:
+                PanelAppPanelLocalCacheGeneSymbol.objects.bulk_create(pap_lc_genes, batch_size=2000)
+    except IntegrityError:
+        pap_lc = PanelAppPanelLocalCache.objects.get(panel_app_panel=panel_app_panel, version=version)
     return pap_lc
+
+
+def create_gene_list_from_panel_app(panel_app_panel: PanelAppPanel, panel_app_confidence: PanelAppConfidence,
+                                    user) -> GeneList:
+    """ A user-owned, editable copy of the panel's latest version - the cache's own list is public and shared
+        by every Gene List node, so is never handed out to edit. The cache list is the copy's source_gene_list,
+        so it stays pinned to that panel version (@see GeneList.get_source) """
+    local_cache = get_panel_app_local_cache(panel_app_panel)
+    panel_gene_list = local_cache.get_gene_list(panel_app_confidence)
+    confidence = PanelAppConfidence(panel_app_confidence)
+    name = f"{panel_app_panel.name} v{local_cache.version} ({confidence.label} confidence)"
+    gene_list = panel_gene_list.copy_for_user(user, name=name)
+    gene_list.url = panel_app_panel.web_url
+    gene_list.save()
+    return gene_list

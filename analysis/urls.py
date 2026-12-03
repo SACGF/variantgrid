@@ -81,6 +81,7 @@ urlpatterns = [
 
     # Node JSON
     path('<int:analysis_id>/node/<int:node_id>/data/', views_json.node_data, name='node_data'),
+    path('node_presets/<str:node_type>/<int:annotation_version_id>/', views_node.node_presets, name='node_presets'),
     path('<int:analysis_id>/node/create/<node_type>/', views_json.node_create, name='node_create'),
     path('<int:analysis_id>/nodes/copy/', views_json.nodes_copy, name='nodes_copy'),
     path('<int:analysis_id>/nodes/delete/', views_json.nodes_delete, name='nodes_delete'),
@@ -205,6 +206,7 @@ urlpatterns = [
     # karyomapping
     path('trio/karyomapping/<int:trio_id>/', views_karyomapping.trio_karyomapping, name='trio_karyomapping'),
     path('trio/karyomapping/<int:trio_id>/csv/', views_karyomapping.trio_karyomapping_gene_csv, name='trio_karyomapping_gene_csv'),
+    path('trio/karyomapping/<int:trio_id>/qc/', views_karyomapping.trio_karyomapping_qc_tab, name='trio_karyomapping_qc_tab'),
 
     # Candidates / Reanalysis
     path('candidate_search/<int:pk>', views_candidate_search.view_candidate_search_run, name='view_candidate_search_run'),

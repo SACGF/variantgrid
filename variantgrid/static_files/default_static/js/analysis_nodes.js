@@ -4,7 +4,8 @@ const DELETING_CLASS = "node-deleting";  // fade out transition, see analysis_no
 const FLASH_CLASS = "node-flash";  // new node arrival animation, see analysis_nodes.css
 const ACTIVE_NODE_COUNT_CLASS = "node-counts-selected"; // Needs to be different so not grabbed with multi-draggable
 const NODE_COUNT_TOTAL = "T";  // snpdb.enums.BuiltInFilters.TOTAL
-const SHOW_NODE_IDS_IN_TOOLTIPS = true;
+const SHOW_NODE_IDS_IN_HOVER_CARD = true;
+const NODE_HOVER_CARD_DELAY_MS = 300;  // so sweeping the mouse across the graph doesn't flash up a card per node
 
 // Connector/endpoint look - shared between the instance defaults and the per-node endpoints below
 const CONNECTOR_STYLE = {stroke: endpointColor, strokeWidth: 3};
@@ -44,6 +45,25 @@ function getNodeOrientation() {
 // @jsplumb/browser-ui instance, created in variantgridPipeline.init once #analysis is in the DOM
 let jsPlumbInstance = null;
 
+// Node graph zoom (#2784) - #analysis is scaled as a whole so saved node positions keep their spacing,
+// and jsPlumb is told so drags and connectors map back to unscaled coordinates.
+// The user's 100% is drawn at NODE_ZOOM_BASE_SCALE, so the default nodes and text are larger than the raw CSS
+const NODE_ZOOM_BASE_SCALE = 1.1;
+
+function getNodeZoom() {
+	return NODE_ZOOM_BASE_SCALE * ANALYSIS_NODE_ZOOM_PERCENT / 100;
+}
+
+function setNodeZoomPercent(percent) {
+	ANALYSIS_NODE_ZOOM_PERCENT = percent;
+	const zoom = getNodeZoom();
+	$("#analysis").css({transform: `scale(${zoom})`, "transform-origin": "0 0"});
+	if (jsPlumbInstance) {
+		jsPlumbInstance.setZoom(zoom, true);
+	}
+}
+
+
 function getNode(nodeId) {
 	return $("#analysis-node-" + nodeId);
 }
@@ -62,9 +82,6 @@ function renderChip(chip) {
 	if (chip.css_class) {
 		span.addClass(chip.css_class);
 	}
-	if (chip.title) {
-		span.attr("title", chip.title);
-	}
 	const label = group ? $("<span/>", {class: "node-chip-group-label"}).appendTo(span) : span;
 	if (chip.icon) {
 		$("<i/>", {class: chip.icon}).appendTo(label);
@@ -72,6 +89,19 @@ function renderChip(chip) {
 	$("<span/>", {class: "node-chip-text", text: chip.text}).appendTo(label);
 	if (chip.count) {
 		$("<span/>", {class: "node-chip-count", text: "\u00d7" + chip.count}).appendTo(label);
+	}
+	if (chip.zygosities && chip.zygosities.length) {
+		const glyphs = $("<span/>", {class: "node-chip-zygosities"}).appendTo(label);
+		for (const zygosity of chip.zygosities) {
+			glyphs.append(zygosityGlyph(zygosity));
+		}
+	}
+	// Only colour fits on the card - the hover card spells each one out (renderHoverCardChip)
+	if (chip.dots && chip.dots.length) {
+		const dots = $("<span/>", {class: "node-chip-dots"}).appendTo(label);
+		for (const dot of chip.dots) {
+			$("<span/>", {class: "node-chip-dot " + dot.css_class}).appendTo(dots);
+		}
 	}
 	if (group) {
 		$.each(chip.children, function() { span.append(renderChip(this)); });
@@ -136,21 +166,109 @@ function createNodeFromData(nodeData) {
 	}
 	const node = factory();
 	updateNodeFromData(node, nodeData);
+	setupNodeHoverCard(node);
 
 	return node;
 }
 
-// The name is clamped to 3 lines on the card, so hovering has to give the whole thing
-function updateNodeTitle(node) {
-	const parts = [$(".node-name", node).text()];
-	let nodeHelp = NODE_HELP[node.attr("node_class")];
-	if (nodeHelp) {
-		if (SHOW_NODE_IDS_IN_TOOLTIPS) {
-			nodeHelp += " (node #" + node.attr("node_id") + ")";
-		}
-		parts.push(nodeHelp);
+// Line 1 is what the node reads and line 2 its mode (node_display.py). Each line is clamped on its own, so a long
+// sample name can't push the mode off the card
+function renderNodeName(node, name) {
+	node.data("nodeName", name || "");
+	const nodeName = $(".node-name", node).empty();
+	for (const line of (name || "").split("\n").filter(Boolean)) {
+		$("<span/>", {class: "node-name-line", lang: "en", text: line}).appendTo(nodeName);
 	}
-	node.attr("title", parts.filter(Boolean).join("\n\n"));
+}
+
+// The card clamps its name and chips, so hovering gives the whole thing on a Bootstrap popover - the same card as the
+// [data-content] popovers global.js sets up (eg PanelApp evidence on the gene grid). Its title and content are built
+// from the node's current data each time it shows, so an appearance update needs nothing more
+function setupNodeHoverCard(node) {
+	node.popover({
+		trigger: "manual",  // shown after a delay, and hidden on mousedown so it doesn't hang over a click or drag
+		html: true,
+		container: "body",
+		placement: "right",
+		boundary: "window",  // free to sit over the editor beside the graph, rather than flip back over the nodes
+		template: '<div class="popover node-hover-card" role="tooltip"><div class="arrow"></div><h3 class="popover-header"></h3><div class="popover-body"></div></div>',
+		title: function() { return nodeHoverCardTitle($(this)); },
+		content: function() { return nodeHoverCardContent($(this)); },
+	});
+	// Bootstrap leaves an empty title, which global.js would give a (blank) tooltip of its own
+	node.removeAttr("title");
+	node.on("mouseenter", function() {
+		clearTimeout(node.data("hoverCardTimer"));
+		node.data("hoverCardTimer", setTimeout(function() {
+			if (node.data("bs.popover")) {
+				node.popover("show");
+			}
+		}, NODE_HOVER_CARD_DELAY_MS));
+	});
+	node.on("mouseleave mousedown", function() {
+		clearTimeout(node.data("hoverCardTimer"));
+		node.popover("hide");
+	});
+}
+
+function disposeNodeHoverCard(node) {
+	clearTimeout(node.data("hoverCardTimer"));
+	node.popover("dispose");
+}
+
+function nodeHoverCardTitle(node) {
+	const title = $("<span/>", {text: node.attr("node_class")});
+	if (SHOW_NODE_IDS_IN_HOVER_CARD) {
+		title.append(" ", $("<small/>", {class: "text-muted", text: "#" + node.attr("node_id")}));
+	}
+	return title;
+}
+
+// A chip's title is its full text (an untruncated name, the long form of an abbreviation), so it goes under the pill
+function renderHoverCardChip(chip) {
+	const li = $("<li/>").append(renderChip(Object.assign({}, chip, {children: [], dots: []})));
+	// A chip's dots as the chips themselves, in the same colours, so the dots on the card can be read
+	if (chip.dots && chip.dots.length) {
+		const dots = $("<div/>", {class: "node-hover-card-chip-dots"}).appendTo(li);
+		for (const dot of chip.dots) {
+			$("<span/>", {class: "node-hover-card-dot"}).append(
+				renderChip(dot), $("<span/>", {class: "node-hover-card-dot-detail", text: dot.title})).appendTo(dots);
+		}
+	}
+	if (chip.title && chip.title !== chip.text) {
+		const detail = $("<div/>", {class: "node-hover-card-chip-detail"}).appendTo(li);
+		for (const line of chip.title.split("\n").filter(Boolean)) {
+			$("<div/>", {text: line}).appendTo(detail);
+		}
+	}
+	if (chip.children && chip.children.length) {
+		$("<ul/>").append(chip.children.map(renderHoverCardChip)).appendTo(li);
+	}
+	return li;
+}
+
+function nodeHoverCardContent(node) {
+	const nodeData = node.data("nodeData");
+	const card = $("<div/>");
+	const nameLines = (nodeData.name || "").split("\n").filter(Boolean);
+	if (nameLines.length) {
+		const name = $("<div/>", {class: "node-hover-card-name"}).appendTo(card);
+		for (const line of nameLines) {
+			$("<div/>", {text: line}).appendTo(name);
+		}
+	}
+	if (nodeData.description) {
+		$("<div/>", {class: "node-hover-card-description", text: nodeData.description}).appendTo(card);
+	}
+	const chips = nodeData.chips || [];
+	if (chips.length) {
+		$("<ul/>", {class: "node-hover-card-chips"}).append(chips.map(renderHoverCardChip)).appendTo(card);
+	}
+	const nodeHelp = NODE_HELP[node.attr("node_class")];
+	if (nodeHelp) {
+		$("<div/>", {class: "node-hover-card-help", text: nodeHelp}).appendTo(card);
+	}
+	return card;
 }
 
 function isManagedByJsPlumb(el) {
@@ -167,11 +285,12 @@ function repaintNode(node) {
 }
 
 function updateNodeFromData(node, nodeData) {
+	node.data("nodeData", nodeData);
 	node.addClass(nodeData.node_class);
 	node.attr(nodeData.attributes);
 	const nodeOverlay = $(".node-overlay", node);
 	nodeOverlay.attr("class", nodeData.overlay_css_classes);
-	$(".node-name", node).text(nodeData.name);
+	renderNodeName(node, nodeData.name);
 	$(".node-klass", node).text(nodeData.class_label_short);
 	$(".node-badge", node).empty().append(renderNodeIcon(nodeData.icon));
 
@@ -183,7 +302,6 @@ function updateNodeFromData(node, nodeData) {
 		chipsHolder.append(renderChip(this));
 	});
 
-	updateNodeTitle(node);
 	node.each(function() { this.updateState(nodeData['args']); });
 	repaintNode(node);
 }
@@ -429,13 +547,19 @@ function copyNode() {
 
 	const addNewNodesToPage = function (data) {
 		const nodes_data = data['nodes'];
+		const newNodes = [];
 		for (let i = 0; i < nodes_data.length; ++i) {
-			const node_data = nodes_data[i];
-			const node = addNewNodeToPage(node_data);
-			node.addClass(ACTIVE_CLASS);
+			const node = addNewNodeToPage(nodes_data[i]);
+			setActiveNode(node);
+			newNodes.push(node);
 		}
 		const edges = data['edges'];
 		attatchAnalysisNodeConnections(edges);
+
+		// The editor must follow the ring, or its Save goes to the original (#2615). Several copies
+		// have no single node to edit, so clear it rather than leave an unselected node loaded
+		const loadNodeId = newNodes.length === 1 ? newNodes[0].attr('node_id') : null;
+		loadNodeData(loadNodeId, null, true);
 	};
 
 	const data = 'nodes=' + encodeURIComponent(JSON.stringify(nodes));
@@ -492,7 +616,7 @@ function fadeOutAndRemoveNode(node) {
 }
 
 
-function deleteNodesFromDOM(nodes, data) {
+function removeNodesFromDOM(nodes) {
     let clearGridAndEditor = false;
 
     // Start every fade before anything else, so the transition isn't held up by the tear down below
@@ -506,8 +630,9 @@ function deleteNodesFromDOM(nodes, data) {
             clearGridAndEditor = true;
         }
 
-        // A tooltip open on the node (eg deleting with the mouse over it) would outlive it
+        // A tooltip or hover card open on the node (eg deleting with the mouse over it) would outlive it
         clearNodeStatusTooltip($(".node-counts-strip, .node-warning-badge", node));
+        disposeNodeHoverCard(node);
         fadeOutAndRemoveNode(node);
         messagePoller.delete_node(nodeId);
 
@@ -523,21 +648,30 @@ function deleteNodesFromDOM(nodes, data) {
         if (clearGridAndEditor) {
             loadNodeData(); // empty
         }
-        update_dirty_nodes(data);
     }, 0);
 }
 
 
+function deleteNodesFromDOM(nodes) {
+	// For nodes the server has already deleted: detaching them bumped their children's versions
+	removeNodesFromDOM(nodes);
+	checkAndMarkDirtyNodes();
+}
+
+
 function deleteNodes(nodes) {
-	// Remove from the page straight away - the server call only tells us which other nodes became dirty
-	deleteNodesFromDOM(nodes, []);
+	// Remove from the page straight away. The children's versions are bumped by the delete, so only check them
+	// once it has committed
+	removeNodesFromDOM(nodes);
 
 	const data = 'nodes=' + encodeURIComponent(JSON.stringify(nodes));
 	$.ajax({
 	    type: "POST",
 	    data: data,
 	    url: Urls.nodes_delete(ANALYSIS_ID),
-	    success: update_dirty_nodes,
+	    success: function() {
+	        checkAndMarkDirtyNodes();
+	    },
 	});
 }
 
@@ -592,21 +726,26 @@ function setNodeCounts(node, data) {
 	const counts = data.counts;
 	const deterministic = data.deterministic !== false;
 	for (const c in counts) {
-		const vc = $(".node-count-" + c, node_counts);
+		const vc = getNodeCountDiv(node_counts, c);
 		const count = counts[c];
 		if (count === null || count === undefined) {
 			setVariantCount(vc, '?');  // Node hasn't finished counting - @see updateDirtyNode
-		} else if (count > 0 || vc.hasClass("show-zero")) {
-			setVariantCount(vc, formatNodeCount(count, deterministic));
-		} else {
+			vc.removeClass("zero-count");
+		} else if (count === 0 && vc.hasClass("hide-zero")) {
 			vc.hide();
+		} else {
+			// A zero keeps its slot (blank) so the card is the same height whatever the counts are (#2770)
+			setVariantCount(vc, formatNodeCount(count, deterministic));
+			vc.toggleClass("zero-count", count === 0 && !vc.hasClass("show-zero"));
 		}
 	}
 	markLiveDataCount(node_counts, deterministic, data.live_data_sources);
+	setTagCountsRowEmpty($(".node-tag-counts", node));
+}
 
-	// Most nodes have no tagged variants - don't leave them showing a bare tag icon
-	const tag_counts = $(".node-tag-counts", node).show();  // Un-hide so :visible reflects this update's counts
-	tag_counts.toggle(tag_counts.find(".node-count:visible").length > 0);
+// Most nodes have no tagged variants - the row keeps its height but doesn't show a bare tag icon
+function setTagCountsRowEmpty(tag_counts) {
+	tag_counts.toggleClass("no-tag-counts", tag_counts.find(".node-count:visible").length === 0);
 }
 
 // Warnings / errors as a coloured list on hover, so you can see what's wrong without opening the editor (#347)
@@ -724,9 +863,9 @@ function updateTagNodeCounts(nodeCountTypes) {
 function createNodeCountDiv(nodeCountType) {
 	const name = nodeCountType[0];
 	const data = nodeCountType[1];
-	const label = data["label"];
-	const nodeCountContent = "<div class='user-tag-colored count-value'>?</div>";
-	const nodeCountDiv = $("<div count_type=" + name + " title='" + label + "' class='node-count node-count-" + name + "'>" + nodeCountContent + "</div>");
+	// A tag count's name and label carry the tag id, so they go in as attributes and text, never as markup
+	const nodeCountDiv = $("<div>", {count_type: name, title: data["label"], class: "node-count node-count-" + name});
+	$("<div>", {class: "user-tag-colored count-value", text: "?"}).appendTo(nodeCountDiv);
 	if (data["link"]) {
 		nodeCountDiv.addClass("clickable-count");
 		nodeCountDiv.click(clickCounter);
@@ -734,11 +873,21 @@ function createNodeCountDiv(nodeCountType) {
 	if (data["show_zero"]) {
 		nodeCountDiv.addClass("show-zero");
 	}
+	if (isTagNodeCount(nodeCountType)) {
+		nodeCountDiv.addClass("hide-zero");  // The tag row packs its counts, so a zero tag takes no space
+	}
 	return nodeCountDiv;
 }
 
 
 const TAG_NODE_COUNT_PREFIX = "tag_";  // @see TagFilter.PREFIX
+
+// By attribute rather than a ".node-count-<name>" selector, which a tag id can break
+function getNodeCountDiv(nodeCounts, countType) {
+	return $(".node-count", nodeCounts).filter(function() {
+		return $(this).attr("count_type") === countType;
+	});
+}
 
 function isTagNodeCount(nodeCountType) {
 	return Boolean(nodeCountType[1].tag);
@@ -767,6 +916,7 @@ function attachVariantCounters(nodes_selector, nodeCountTypes) {
 			for (let i=0 ; i<tagCountTypes.length ; ++i) {
 				createNodeCountDiv(tagCountTypes[i]).appendTo(tag_counts);
 			}
+			setTagCountsRowEmpty(tag_counts);
 		}
 		updateDirtyNode($(this));
 	});
@@ -919,11 +1069,12 @@ function setupNodeModifications() {
 	function drawMarquee(event) {
 		const rect = draggedRect(event);
 		const canvasOffset = canvas.offset();
+		const zoom = getNodeZoom();  // the marquee lives inside the scaled canvas
 		marquee.css({
-			left: rect.left - canvasOffset.left,
-			top: rect.top - canvasOffset.top,
-			width: rect.right - rect.left,
-			height: rect.bottom - rect.top,
+			left: (rect.left - canvasOffset.left) / zoom,
+			top: (rect.top - canvasOffset.top) / zoom,
+			width: (rect.right - rect.left) / zoom,
+			height: (rect.bottom - rect.top) / zoom,
 		});
 	}
 
@@ -931,8 +1082,9 @@ function setupNodeModifications() {
 		$("div.window", canvas).each(function() {
 			const node = $(this);
 			const offset = node.offset();
-			const intersects = offset.left < rect.right && offset.left + node.outerWidth() > rect.left &&
-							   offset.top < rect.bottom && offset.top + node.outerHeight() > rect.top;
+			const box = this.getBoundingClientRect();  // scaled size, unlike outerWidth()
+			const intersects = offset.left < rect.right && offset.left + box.width > rect.left &&
+							   offset.top < rect.bottom && offset.top + box.height > rect.top;
 			if (intersects) {
 				node.addClass(ACTIVE_CLASS);
 			}
@@ -1055,6 +1207,7 @@ window.variantgridPipeline = {init : function(readOnly) {
 		});
 	});
 	jsPlumbInstance.bind("drag:stop", saveDraggedNodePositions);
+	setNodeZoomPercent(ANALYSIS_NODE_ZOOM_PERCENT);
 
 	setupHideInvalidConnectionsOnDrag();
 
@@ -1073,7 +1226,10 @@ function drawCountLegend(nodeCountTypes) {
 			const node_count_type = nodeCountTypes[i];
 			const name = node_count_type[0];
 			const data = node_count_type[1];
-			const row = $("<div class='legend-row node-count-legend-" + name + "'><div class='user-tag-colored legend-color-box'></div><div class='legend-label'>" + data.label + "</div><div class='clear'></div></div>");
+			const row = $("<div>", {class: "legend-row node-count-legend-" + name});
+			row.append($("<div>", {class: "user-tag-colored legend-color-box"}),
+					   $("<div>", {class: "legend-label", text: data.label}),
+					   $("<div>", {class: "clear"}));
 			legend.append(row);
         }
     }

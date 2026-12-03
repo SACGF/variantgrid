@@ -53,8 +53,10 @@ CLASSIFICATION_GRID_EXTERNAL_LAB_FILTER = False  # Nothing is curated on Sharian
 CLASSIFICATION_GRID_FADE_NON_SHARED = True
 CLASSIFICATION_GRID_SUMMARY_COUNTS = False  # Shariant turns this on once it chooses to show the counts
 CLASSIFICATION_GENE_CONSENSUS = False  # Records are curated in each lab's own system, not on Shariant
+CLASSIFICATION_DIFF_COPIED_ONLY = False  # Likewise, so nothing on Shariant is copied from a previous classification
 CLASSIFICATION_ALLOW_DELETE = False
 CLASSIFICATION_ALLOW_UNKNOWN_KEYS = False
+CLASSIFICATION_MENU_LINK_TO_EVIDENCE_KEYS = False
 CLASSIFICATION_NON_ACMG_ASSERTION_METHOD = [
     re.compile(r'.*VCGS.*', flags=re.IGNORECASE),
     re.compile(r'.*Sherloc.*', flags=re.IGNORECASE)
@@ -93,6 +95,7 @@ REST_FRAMEWORK = {
 
 # OIDC SETTINGS
 USE_OIDC = True
+API_TOKEN_SELF_SERVICE_ENABLED = False  # REST_FRAMEWORK below authenticates through Keycloak only, so tokens would not work
 OIDC_STORE_ID_TOKEN = True  # needed so we can pass the token back to keycloak for an automatic logout
 LOGIN_URL = '/oidc_login/'
 OIDC_USE_PKCE = True
@@ -111,7 +114,7 @@ OIDC_OP_LOGOUT_URL_METHOD = 'oidc_auth.backend.provider_logout'
 
 HELP_URL = "https://shariant.readthedocs.io/en/latest/"
 # Read by mozilla_django_oidc's callback view on a failed login (generally an inactive user)
-LOGIN_REDIRECT_URL_FAILURE = '/accounts/logout/'
+LOGIN_REDIRECT_URL_FAILURE = '/'
 
 EMAIL_BACKEND = 'django_amazon_ses.EmailBackend'
 # Overwrite settings for your system below
@@ -179,7 +182,6 @@ VARIANT_SHOW_CANONICAL_HGVS = False
 # Lock down Shariant menu - hide a lot of VariantGrid urls
 # Completely hide URLS from these apps
 URLS_APP_REGISTER.update({"analysis": False,
-                          "expression": False,
                           "pathtests": False,
                           "pedigree": False,
                           "seqauto": False})
@@ -216,6 +218,7 @@ URLS_NAME_REGISTER.update({  # Disable selected snpdb urls
     "genes": False,
     "gene_grid": False,
     "gene_wiki": False,
+    "gene_symbol_matching": False,
 
     # Variants
     "variants": False,

@@ -2,6 +2,7 @@
 import logging
 from collections import defaultdict
 from datetime import timedelta
+from functools import cache
 from random import random
 from time import perf_counter, time
 from typing import Optional
@@ -12,10 +13,10 @@ from auditlog.registry import auditlog
 from celery.canvas import Signature
 from django.conf import settings
 from django.db import connection, models, transaction
-from django.db.models import QuerySet, Subquery
+from django.db.models import Q, QuerySet, Subquery
 from django.db.models.deletion import CASCADE, SET_NULL
 from django.utils import timezone
-from model_utils.managers import InheritanceManager
+from model_utils.managers import InheritanceIterable, InheritanceManager, InheritanceQuerySet
 from model_utils.models import TimeStampedModel
 
 from analysis.enums import NodeErrorSource, NodeStatus
@@ -38,6 +39,7 @@ from analysis.models.nodes.node_version import NodeCache, NodeTask, NodeVersion
 from library.constants import MINUTE_SECS
 from library.django_utils.django_postgres import get_backend_pid
 from library.django_utils.model_utils import get_model_content_type_dict
+from library.utils.class_utils import get_subclasses
 from snpdb.enums import BuiltInFilters
 from snpdb.models import AlleleSource, Variant, Wiki
 from snpdb.views.datatable_view import RichColumn
@@ -56,15 +58,92 @@ def _default_position():
     return 10 + random() * 50
 
 
+@cache
+def _count_label_node_classes() -> dict[str, tuple[type['AnalysisNode'], dict]]:
+    """ Count label -> (node class, fields) from each class's own COUNT_LABEL_FIELDS. Found at call time as the
+        concrete nodes import this module """
+    node_classes = {}
+    for node_class in get_subclasses(AnalysisNode):
+        for label, fields in node_class.__dict__.get("COUNT_LABEL_FIELDS", {}).items():
+            node_classes[label] = (node_class, fields)
+    return node_classes
+
+
+@cache
+def _node_subclass_paths(base_model: type[models.Model]) -> dict[str, str]:
+    """ node_type (class name) -> the select_subclasses() path from base_model down to that subclass """
+    paths = {}
+    for path in InheritanceQuerySet(base_model)._get_subclasses_recurse(base_model):
+        model = base_model
+        for part in path.split("__"):
+            model = model._meta.get_field(part).related_model
+        paths[model.__name__] = path
+    return paths
+
+
+class NodeInheritanceIterable(InheritanceIterable):
+    def __iter__(self):
+        queryset = self.queryset
+        if queryset.select_present_node_types:
+            if not (node_types := queryset.present_node_types()):
+                return iter(())
+            queryset = queryset.select_node_types(*node_types)
+        return iter(InheritanceIterable(queryset, self.chunked_fetch, self.chunk_size))
+
+
+class NodeInheritanceQuerySet(InheritanceQuerySet):
+    """ select_subclasses() with no arguments joins only the subclass tables of the node_types the queryset
+        returns, read with a cheap query when it is evaluated. Joining all ~24 costs far more to plan than to
+        run (#2586) """
+    select_present_node_types = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._iterable_class = NodeInheritanceIterable
+
+    def _clone(self):
+        queryset = super()._clone()
+        queryset.select_present_node_types = self.select_present_node_types
+        return queryset
+
+    def select_subclasses(self, *subclasses):
+        if subclasses:
+            return super().select_subclasses(*subclasses)
+        queryset = self._chain()
+        queryset.select_present_node_types = True
+        return queryset
+
+    def select_node_types(self, *node_types: str) -> 'NodeInheritanceQuerySet':
+        """ Subclasses by class name - the queryset's own model (or a bare AnalysisNode row) loads as itself """
+        queryset = self._chain()
+        queryset.select_present_node_types = False
+        paths = _node_subclass_paths(self.model)
+        if subclass_paths := [paths[node_type] for node_type in node_types if node_type in paths]:
+            return queryset.select_subclasses(*subclass_paths)
+        return queryset
+
+    def present_node_types(self) -> set[str]:
+        node_types_qs = self.values_list("node_type", flat=True)
+        node_types_qs.query.select_for_update = False  # FOR UPDATE can't go with DISTINCT
+        if not node_types_qs.query.is_sliced:  # a slice (get(), first()) can't be reordered
+            node_types_qs = node_types_qs.order_by().distinct()
+        return set(node_types_qs)
+
+
 class NodeInheritanceManager(InheritanceManager):
+    _queryset_class = NodeInheritanceQuerySet
+
     def get_queryset(self):
-        queryset = super()._queryset_class(self.model)
+        queryset = self._queryset_class(self.model)
         return queryset.select_related("analysis",
                                        "analysis__user",
                                        "analysis__genome_build",
                                        "analysis__annotation_version",
                                        "analysis__annotation_version__variant_annotation_version",
                                        "analysis__annotation_version__variant_annotation_version__gene_annotation_release")
+
+    def select_node_types(self, *node_types: str) -> NodeInheritanceQuerySet:
+        return self.get_queryset().select_node_types(*node_types)
 
 
 class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeErrorsMixin, NodeAuditLogMixin,  # pylint: disable=abstract-method
@@ -94,12 +173,17 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
     # This is set to node/version you cloned - cleared upon modification
     cloned_from = models.ForeignKey('NodeVersion', null=True, on_delete=SET_NULL)
     status = models.CharField(max_length=1, choices=NodeStatus.choices, default=NodeStatus.DIRTY)
+    # Concrete class name, set on first save - lets select_subclasses() join only the tables it needs
+    node_type = models.TextField(editable=False)
 
     PARENT_CAP_NOT_SET = -1
     min_inputs = 1
     max_inputs = 1
     uses_parent_queryset = True
     disabled = False
+    # Count label -> the field values (the rest at their model defaults) that make this node class that
+    # count badge's filter. Each label is declared on one class @see count_label_node
+    COUNT_LABEL_FIELDS: dict[str, dict] = {}
 
     UPDATE_TASK = "analysis.tasks.node_update_tasks.update_node_task"
     NODE_CACHE_TASK = "analysis.tasks.node_update_tasks.node_cache_task"
@@ -121,7 +205,7 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
 
     def get_subclass(self):
         """ Returns the node loaded as a subclass """
-        return AnalysisNode.objects.get_subclass(pk=self.pk)
+        return AnalysisNode.objects.select_node_types(self.node_type).get(pk=self.pk)
 
     def log_entry_qs(self) -> QuerySet[LogEntry]:
         # This is put on there via AnalysisNode.get_additional_data
@@ -293,6 +377,21 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
                 extra_columns.append(col)
         return extra_columns
 
+    def _get_node_extra_grid_columns(self) -> list[str]:
+        """ Subclasses override to add catalogue columns (VariantGridColumn names) to the node grid. The grid builds
+            them, as snpdb.grid_columns imports these models """
+        return []
+
+    def get_extra_grid_columns(self) -> list[str]:
+        """ This node's extra catalogue columns, after the ones it inherits - like get_extra_columns """
+        grid_columns = []
+        if self.inherits_parent_columns() and self.is_valid:
+            grid_columns.extend(self.get_single_parent().get_extra_grid_columns())
+        for grid_column in self._get_node_extra_grid_columns():
+            if grid_column not in grid_columns:
+                grid_columns.append(grid_column)
+        return grid_columns
+
     def get_node_classification(self):
         if self.is_source:
             classification = "source"
@@ -344,6 +443,30 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
                 pass
         return None
 
+    @staticmethod
+    def count_label_node(analysis, label: str) -> 'AnalysisNode':
+        """ The unsaved node, configured as declared in its class's COUNT_LABEL_FIELDS, that a count badge
+            (a BuiltInFilters label other than TOTAL) counts and that clicking the badge drops """
+        try:
+            node_class, fields = _count_label_node_classes()[label]
+        except KeyError as ke:
+            raise ValueError(f"No node class declares count label '{label}'") from ke
+        return node_class(analysis=analysis, **fields)
+
+    @staticmethod
+    def count_label_q(analysis, label: str) -> Optional[Q]:
+        return AnalysisNode.count_label_node(analysis, label)._get_node_q()
+
+    def matches_count_label(self) -> Optional[str]:
+        """ The count label whose node this one is configured as - every field of the subclass equal """
+        node_class = type(self)
+        own_fields = [f for f in node_class._meta.local_concrete_fields if not f.primary_key]
+        for label in node_class.COUNT_LABEL_FIELDS:
+            label_node = self.count_label_node(self.analysis, label)
+            if all(getattr(self, f.attname) == getattr(label_node, f.attname) for f in own_fields):
+                return label
+        return None
+
     def _get_cached_label_count(self, label) -> Optional[int]:
         """ Override for optimisation.
             Returning None means we need to run the SQL to get the count """
@@ -374,6 +497,11 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
                     if len(parent_non_zero_label_counts) == 1:
                         # logging.info("Single parent, no modification, using that")
                         return parent_non_zero_label_counts[0]
+
+                # Configured as a count badge's node - the parent has already counted it
+                matched_label = self.matches_count_label()
+                if matched_label is not None and label in (matched_label, BuiltInFilters.TOTAL):
+                    return self.get_single_parent().node_version.counts.get(matched_label)
         except Exception as e:
             logging.warning("Trouble getting cached %s count: %s", label, e)
 
@@ -548,6 +676,8 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
     def save(self, *args, **kwargs):
         """ To avoid race conditions, don't use save() in a celery task (unless running in scheduling_single_worker)
             instead use update() method above """
+        if not self.node_type:
+            self.node_type = type(self).__name__
         with transaction.atomic():
             if not self._saved_by_parent:
                 # Lock the analysis row first so concurrent node-tree saves serialize in a consistent order.
@@ -605,8 +735,9 @@ class AnalysisNode(NodeSamplesMixin, NodeQueryMixin, NodeDisplayMixin, NodeError
 
         # We also need to bump if node has it's own sample - as in templates, we set fields in toposort order
         # So we could go from having multiple proband samples to only one later (thus can set descendants)
-        ancestor_input_samples_changed = self.is_source or self.ancestor_input_samples_changed or \
-            bool(self.get_samples_from_node_only_not_ancestors())
+        # A reconnected node changes its descendants' ancestor samples even with none of its own (#2694)
+        ancestor_input_samples_changed = self.is_source or self.parents_changed or \
+            self.ancestor_input_samples_changed or bool(self.get_samples_from_node_only_not_ancestors())
         analysis_errors = self._get_analysis_errors()
         parent_ids_by_kid_id = defaultdict(set)
         for kid_id, parent_id in AnalysisEdge.objects.filter(child__in=kids).values_list("child_id", "parent_id"):

@@ -13,7 +13,8 @@ from classification.views.exports_grouping.classification_grouping_export_filter
     ClassificationGroupingExportFileSettings,
     ClassificationGroupingExportFormat,
 )
-from library.log_utils import NotificationBuilder, report_exc_info
+from eventlog.notifications import NotificationBuilder
+from library.log_utils import report_exc_info
 from library.utils import http_header_date_now
 
 
@@ -78,6 +79,7 @@ class ClassificationGroupingExportProcess:
         """
         Start generating the data and return it in an HTTP Response
         """
+        self.classification_export_format.prepare()
         if self.export_settings.rows_per_file:
             return self._non_streaming_zip()
         else:
@@ -89,6 +91,7 @@ class ClassificationGroupingExportProcess:
             return response
 
     def serve_in_memory(self) -> Iterator[str]:
+        self.classification_export_format.prepare()
         data_peek = self._peekable_data()
 
         while data_peek.peek(default=False):

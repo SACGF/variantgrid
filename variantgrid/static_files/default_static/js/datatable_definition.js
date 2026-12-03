@@ -18,49 +18,6 @@ function resolveFunctionName(name) {
     return value;
 }
 
-const oldExportAction = function (self, e, dt, button, config) {
-    if (button[0].className.indexOf('buttons-csv') >= 0) {
-        if ($.fn.dataTable.ext.buttons.csvHtml5.available(dt, config)) {
-            $.fn.dataTable.ext.buttons.csvHtml5.action.call(self, e, dt, button, config);
-        }
-    }
-};
-
-const newExportAction = function (e, dt, button, config) {
-    /* Pull all data from Ajax - but don't do the draw
-       Code taken from https://stackoverflow.com/a/44635032/295724 */
-    const self = this;
-    const oldStart = dt.settings()[0]._iDisplayStart;
-
-    dt.one('preXhr', function (e, s, data) {
-        // Just this once, load all data from the server...
-        data.start = 0;
-        data.length = 2147483647;
-
-        dt.one('preDraw', function (e, settings) {
-            // Call the original action function
-            oldExportAction(self, e, dt, button, config);
-
-            dt.one('preXhr', function (e, s, data) {
-                // DataTables thinks the first item displayed is index 0, but we're not drawing that.
-                // Set the property to what it was before exporting.
-                settings._iDisplayStart = oldStart;
-                data.start = oldStart;
-            });
-
-            // Reload the grid with the original page. Otherwise, API functions like table.cell(this) don't work properly.
-            setTimeout(dt.ajax.reload, 0);
-
-            // Prevent rendering of the full data to the DOM
-            return false;
-        });
-    });
-
-    // Requery the server with the new one-time export settings
-    dt.ajax.reload();
-};
-
-
 const DataTableDefinition = (function() {
     "use strict";
 
@@ -194,6 +151,18 @@ const DataTableDefinition = (function() {
             };
         },
 
+        /* The server answers 429 rather than holding a worker while the same query (or too many of
+           the user's) is already running (@see NodeGridHandler). The processing indicator stays up
+           and the same page is asked for again, unless the table has gone from the page meanwhile */
+        retryLater: function(jqXHR) {
+            const retryAfterSecs = parseInt(jqXHR.getResponseHeader('Retry-After')) || 2;
+            setTimeout(() => {
+                if (this.dataTable && $.contains(document.documentElement, this.dom[0])) {
+                    this.dataTable.ajax.reload(null, false);
+                }
+            }, retryAfterSecs * 1000);
+        },
+
         convertDefinition: function() {
             const self = this;
             const defn = this.serverParams;
@@ -209,7 +178,7 @@ const DataTableDefinition = (function() {
             }
 
             // 'r' (processing) sits inside dt-table-container so it's positioned against the table, not the wrapper
-            const domString = `<"top"><"toolbar"<"custom">${ defn.searchBoxEnabled ? 'f' : ''}><"dt-table-container"rt>${ defn.downloadCsvButtonEnabled ? 'B' : ''}<"bottom"<"showing"il><"bottom-toolbar">p><"clear">`;
+            const domString = `<"top"><"toolbar"<"custom">${ defn.searchBoxEnabled ? 'f' : ''}><"dt-table-container"rt><"bottom"<"showing"il><"bottom-toolbar">p><"clear">`;
 
             const dtParams = {
                 processing: true,
@@ -229,7 +198,13 @@ const DataTableDefinition = (function() {
                     // DataTables defaults to cache: false, which appends _=timestamp to a GET and
                     // gives a @cache_page endpoint a fresh key every request
                     cache: Boolean(defn.cacheStableParams),
+                    // Read by the global ajaxError handlers, which leave a 429 to the retry below
+                    retriesTooManyRequests: true,
                     error: function(jqXHR, textStatus, errorThrown) {
+                        if (jqXHR.status === 429) {
+                            self.retryLater(jqXHR);
+                            return;
+                        }
                         if (self.onLoadError) {
                             self.onLoadError(jqXHR, textStatus, errorThrown);
                         }
@@ -288,19 +263,6 @@ const DataTableDefinition = (function() {
                     }
                     return pre;
                 };
-            }
-
-            if (defn.downloadCsvButtonEnabled) {
-                const csvName = defn.csvName || 'export';
-                const dateStr = new Date().toISOString().slice(0, 10);
-                dtParams.buttons = [
-                    {
-                        extend: 'csvHtml5',
-                        action: newExportAction,
-                        text: "Download as CSV",
-                        filename: csvName + '_' + dateStr,
-                    }
-                ];
             }
 
             if (this.filterCount === 'hide') {
@@ -440,7 +402,7 @@ const DataTableDefinition = (function() {
                         type: 'POST',
                         url: Urls.set_user_row_config(),
                         data: {grid_name: gridName, grid_rows: gridRows},
-                        headers: {'X-CSRFToken': Cookies.get('csrftoken')}
+                        headers: {'X-CSRFToken': getCsrfToken()}
                     });
                 }
             });
@@ -458,8 +420,7 @@ const DataTableDefinition = (function() {
 
             const downloadUrl = this.serverParams.downloadUrl;
             if (downloadUrl) {
-                // Server side streaming CSV - raw values and every row, unlike the client side button
-                // which pulls rows back through the ajax endpoint
+                // Every row the grid's filters, search and sort select, streamed from the server
                 const link = $('<a>', {class: 'btn btn-outline-secondary',
                                        html: '<i class="fas fa-download"></i> CSV'}).appendTo(toolbar);
                 const joiner = downloadUrl.indexOf('?') === -1 ? '?' : '&';
@@ -877,6 +838,17 @@ TableFormat.importStatus = (data, type, row) => {
     return $('<i>', {class: data.icon_css, title: data.label}).prop('outerHTML');
 };
 
+// What kinds of call a VCF or sample holds, a chip each - the grids' side of the variant_contents template tag.
+// data is variant_contents_chips() (snpdb/variant_contents.py); styled by .variant-content-* in global.css
+TableFormat.variantContents = (data, type, row) => {
+    const dom = $('<span>', {class: 'variant-contents'});
+    for (const chip of data || []) {
+        $('<span>', {class: `variant-content-chip variant-content-${chip.content}`, title: chip.title,
+                     text: chip.label}).appendTo(dom);
+    }
+    return dom.children().length ? dom.prop('outerHTML') : '';
+};
+
 TableFormat.flags = (data, type, row) => {
     if (data) {
         return $('<div>', {'data-flags': data, class:'flags', text:'...'}).prop('outerHTML');
@@ -926,9 +898,14 @@ TableFormat.linkUrl = (data, type, row) => {
         textDom = $('<span>', {text: text});
     }
     const aDom = $('<a>', {href:data.url, html: textDom, class: 'hover-link'});
-
+    if (data.read_only) {
+        return $('<span>').append(aDom, TableFormat.readOnlyIcon()).prop('outerHTML');
+    }
     return aDom.prop('outerHTML');
 };
+
+// A link cell the server flagged read_only - the user can view the row but not write it
+TableFormat.readOnlyIcon = () => $('<i>', {class: 'fa-regular fa-eye text-muted ml-1', title: 'Read only'});
 
 // kwargs: {columns: the members of data (or of row) to show}
 TableFormat.preview = (data, type, row, ctx) => {
@@ -1040,28 +1017,78 @@ TableFormat.deleteRow = function(data, type, row) {
     if (!data) {
         return '';
     }
-    return $('<button>', {
-        type: 'button',
-        class: 'btn btn-sm btn-danger dt-delete-row',
-        'data-url': data,
-        html: $('<i>', {class: 'fas fa-trash'})
+    return $('<span>', {
+        class: 'position-relative d-inline-block',
+        html: $('<button>', {
+            type: 'button',
+            class: 'btn btn-sm btn-danger dt-delete-row',
+            'data-url': data,
+            html: $('<i>', {class: 'fas fa-trash'})
+        })
     }).prop('outerHTML');
 };
 
-$(document).on('click', '.dt-delete-row', function() {
-    if (!confirm('Are you sure you want to delete this?')) {
-        return;
+const DT_DELETE_CONFIRM_MS = 200;
+
+const DT_DELETE_CONFIRM_BESIDE_BUTTON = 'dt-delete-confirm position-absolute bg-white border rounded shadow-sm p-1 mr-1 text-nowrap';
+
+/* Delete asks Yes / No rather than in a browser confirm() popup, sliding open like the delete box on a
+   settings page's permissions tab. In a row-actions menu it opens below the item; beside a button it
+   floats over the cells to its left, as delete is a grid's last column and anything opening to the right
+   lands outside the visible part of a wide grid.
+   It stays until one is clicked. Clicks are kept from bubbling so a row-actions menu stays open */
+function openDeleteRowConfirm(trigger) {
+    const inMenu = trigger.closest('.dropdown-menu').length > 0;
+    const confirmBox = $(inMenu ? '<div>' : '<span>', {
+        class: inMenu ? 'dt-delete-confirm px-4 py-1 text-nowrap' : DT_DELETE_CONFIRM_BESIDE_BUTTON,
+        css: inMenu ? {} : {right: '100%', top: '50%', transform: 'translateY(-50%)', 'z-index': 10},
+        html: [
+            $('<span>', {class: 'mr-1', text: 'Delete?'}),
+            $('<button>', {type: 'button', class: 'btn btn-sm btn-danger dt-delete-confirm-yes', text: 'Yes'}),
+            $('<button>', {type: 'button', class: 'btn btn-sm btn-outline-secondary ml-1 dt-delete-confirm-no', text: 'No'}),
+        ]
+    }).data('trigger', trigger).hide().insertAfter(trigger);
+    if (inMenu) {
+        confirmBox.slideDown(DT_DELETE_CONFIRM_MS);
+    } else {
+        confirmBox.animate({width: 'show', opacity: 'show'}, DT_DELETE_CONFIRM_MS);
     }
-    const btn = $(this);
-    const url = btn.data('url');
+}
+
+function closeDeleteRowConfirm(confirmBox) {
+    if (confirmBox.is('div')) {
+        confirmBox.slideUp(DT_DELETE_CONFIRM_MS, () => confirmBox.remove());
+    } else {
+        confirmBox.animate({width: 'hide', opacity: 'hide'}, DT_DELETE_CONFIRM_MS, () => confirmBox.remove());
+    }
+}
+
+$(document).on('click', '.dt-delete-row', function(event) {
+    event.stopPropagation();
+    const trigger = $(this);
+    if (!trigger.next('.dt-delete-confirm').length) {
+        openDeleteRowConfirm(trigger);
+    }
+});
+
+$(document).on('click', '.dt-delete-confirm-no', function(event) {
+    event.stopPropagation();
+    closeDeleteRowConfirm($(this).closest('.dt-delete-confirm'));
+});
+
+$(document).on('click', '.dt-delete-confirm-yes', function(event) {
+    event.stopPropagation();
+    const confirmBox = $(this).closest('.dt-delete-confirm');
+    confirmBox.find('button').prop('disabled', true);
     $.ajax({
         type: 'POST',
-        url: url,
-        headers: {'X-CSRFToken': Cookies.get('csrftoken')},
+        url: confirmBox.data('trigger').data('url'),
+        headers: {'X-CSRFToken': getCsrfToken()},
         success: function() {
-            btn.closest('table').DataTable().ajax.reload(null, false);
+            confirmBox.closest('table').DataTable().ajax.reload(null, false);
         },
         error: function(xhr) {
+            closeDeleteRowConfirm(confirmBox);
             alert('Error: ' + (xhr.responseText || 'Failed to delete'));
         }
     });

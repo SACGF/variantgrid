@@ -1,4 +1,5 @@
 import json
+import re
 
 from auditlog.models import LogEntry
 from django.contrib.auth.models import User
@@ -58,9 +59,11 @@ class ClassifyReportTestCase(TestCase):
 
         variants = list(Variant.objects.filter(Variant.get_no_reference_q()).order_by("pk"))
         cls.variant, cls.shared_variant, cls.no_genotype_variant = variants[0], variants[1], variants[2]
+        cls.no_vaf_variant = variants[3]
         make_cohort_genotype(cls.cgc, cls.variant, "E..")
         make_cohort_genotype(cls.cgc, cls.shared_variant, ".EE")
-        make_cohort_genotype(cls.cgc, cls.no_genotype_variant, "U..")
+        make_cohort_genotype(cls.cgc, cls.no_genotype_variant, "U..", allele_frequency=[-1, -1, -1])
+        make_cohort_genotype(cls.cgc, cls.no_vaf_variant, "O..", allele_frequency=[-1, -1, -1])
 
         cls.tag = create_classify_queue_tag()
 
@@ -335,6 +338,17 @@ class ClassifyDialogSampleTest(ClassifyReportTestCase):
     def test_several_carriers_leave_the_choice_to_the_scientist(self):
         self.assertEqual(self._selected(self.shared_variant), [])
 
+    def _proband_label(self, variant) -> str:
+        case = ClassifyReportCase(self.user, self.cohort, [self.proband], SampleSourceLevel.SAMPLE)
+        row = case.queue_row(self._create_variant_tag(analysis=self._create_cohort_analysis(), variant=variant))
+        return case.sample_options(row)[0].label
+
+    def test_a_no_call_is_labelled_not_called(self):
+        self.assertEqual(self._proband_label(self.no_genotype_variant), f"{self.proband.name} - not called")
+
+    def test_a_missing_vaf_is_left_off_the_label(self):
+        self.assertEqual(self._proband_label(self.no_vaf_variant), f"{self.proband.name} - HOM_ALT")
+
 
 class ResolveClassifyQueueTagsForSamplesTest(ClassifyReportTestCase):
 
@@ -537,6 +551,35 @@ class CreateClassificationForCaseTest(ClassifyReportTestCase):
 
         self.assertContains(response, reverse("create_classification_for_variant_tag",
                                               kwargs={"variant_tag_id": self.variant_tag.pk}))
+
+    def _patient_dialog_html(self, variant_tag) -> str:
+        """ The dialog for a case of all three samples - the choice of sample is the whole point of it """
+        patient = self._patient_for(self.proband, "Grouped")
+        Sample.objects.filter(pk__in=[self.mother.pk, self.father.pk]).update(patient=patient)
+        url = reverse("classify_report_tag_dialog",
+                      kwargs={"case_type": "patient", "case_id": patient.pk, "variant_tag_id": variant_tag.pk})
+        return self.client.get(url).content.decode()
+
+    def test_dialog_offers_the_carriers_and_greys_out_the_rest(self):
+        html = self._patient_dialog_html(self._create_variant_tag(analysis=self._create_cohort_analysis()))
+
+        called, not_called = re.search(r'<optgroup label="Called in">(.*?)</optgroup>.*?'
+                                       r'<optgroup label="Not called in"[^>]*\bdisabled[^>]*>(.*?)</optgroup>',
+                                       html, re.DOTALL).groups()
+        self.assertIn(f'value="{self.proband.pk}"', called)
+        self.assertNotIn(f'value="{self.mother.pk}"', called)
+        self.assertIn(f'value="{self.mother.pk}"', not_called)
+        self.assertIn(f'value="{self.father.pk}"', not_called)
+        self.assertIn("allow-uncalled-samples", html)
+
+    def test_dialog_keeps_a_chosen_non_carrier_selectable(self):
+        """ The tagging names the mother, who didn't call the variant - her option can't sit in a disabled group """
+        html = self._patient_dialog_html(self._create_variant_tag(analysis=self._create_cohort_analysis(),
+                                                                  sample=self.mother))
+
+        self.assertRegex(html, rf'(?s)<optgroup label="Not called in"(?![^>]*disabled)[^>]*>.*?'
+                               rf'value="{self.mother.pk}" selected')
+        self.assertNotIn("allow-uncalled-samples", html)
 
     def test_a_somatic_tag_is_not_offered_a_germline_record(self):
         somatic_tag = create_classify_queue_tag("SomaticToDo", AlleleOriginBucket.SOMATIC)

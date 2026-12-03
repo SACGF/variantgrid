@@ -1,3 +1,11 @@
+"""
+Core classification pages: the listing and activity pages, creating a classification (from a variant, a variant tag
+via `CreateClassificationForVariantView` subclasses, or HGVS) and the `AutopopulateView` API that pre-fills its
+evidence, viewing one (history, diff, lookup by lab record id), file attachments, the evidence key page, the
+classification graphs and grouping detail. Most other classification screens have their own module under
+`classification/views/`. Attachments live in private storage and are served by
+`view_classification_file_attachment` after the same security check as the classification page.
+"""
 import json
 import re
 from dataclasses import dataclass
@@ -7,10 +15,12 @@ from typing import Any, Optional, Union
 import rest_framework
 from crispy_forms.bootstrap import FieldWithButtons
 from crispy_forms.layout import Field, Layout, Submit
+from dal import forward
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_not_required
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import QuerySet
@@ -493,9 +503,26 @@ def view_classification(request: HttpRequest, classification_id: str):
         # Card body is loaded lazily - the gene candidates are a query the page shouldn't wait on
         'gene_consensus_enabled': settings.CLASSIFICATION_GENE_CONSENSUS and vc.can_write(request.user)
                                   and bool(classification_gene_symbol(vc)),
+        'sample_change_form': _sample_change_form(vc, request.user, genome_build),
+        'sample_change_patient_id': vc.sample.patient_id if vc.sample else None,
         'sync_statuses': classification_sync_status(vc),
     }
     return render(request, 'classification/classification.html', context)
+
+
+def _sample_change_form(vc: Classification, user: User, genome_build: GenomeBuild) -> Optional[SampleChoiceForm]:
+    """ The Change sample dialog, opened from the summary card's Sample row, for the users who may move the
+        record to another sample """
+    if not vc.can_reassign_sample(user):
+        return None
+    form = SampleChoiceForm(genome_build=genome_build, prefix="reassign")
+    widget = form.fields["sample"].widget
+    # select2 searches from inside the modal only when its dropdown is attached there
+    widget.attrs["data-dropdown-parent"] = "#sample-change-modal"
+    # The wrong sample is usually a relative in the same case, so searches start within the current sample's
+    # patient - the hidden reassign-patient input in classification.html, which "Show all samples" clears
+    widget.forward = [*widget.forward, forward.Field("patient")]
+    return form
 
 
 def view_classification_lab_record(request: HttpRequest, classification_ref: str):
@@ -623,6 +650,7 @@ def view_classification_diff(request):
 
     context = {
         'records_json': records_json,
+        'show_copied_only': settings.CLASSIFICATION_DIFF_COPIED_ONLY,
         'copied_only': request.GET.get('copied_only') == '1',
     }
     return render(request, 'classification/classification_diff.html', context)
@@ -918,43 +946,71 @@ def evidence_keys(request: HttpRequest) -> HttpResponse:
     return render(request, 'classification/evidence_keys.html', context)
 
 
+CLASSIFICATION_GRAPHS_CACHE_SECONDS = 60 * 60
+CLASSIFICATION_GRAPHS_GERMLINE_BUCKETS = {AlleleOriginBucket.GERMLINE, AlleleOriginBucket.UNKNOWN}
+
+
 def classification_graphs(request):
-
-    germline_buckets = {AlleleOriginBucket.GERMLINE, AlleleOriginBucket.UNKNOWN}
-
     if settings.CLASSIFICATION_STATS_USE_SHARED:
-        show_unclassified = False
         visibility = "shared & matched to an allele"
     else:
-        show_unclassified = True
         visibility = f"visible to {request.user.username}"
+    context = {
+        "visibility": visibility,
+        "show_unclassified": not settings.CLASSIFICATION_STATS_USE_SHARED,
+    }
+    return render(request, 'classification/classification_graphs.html', context)
+
+
+def _classification_graph_allele_counts(user: User, show_unclassified: bool) -> dict:
     classification_counts = get_classification_counts(
-        request.user,
+        user,
         show_unclassified=show_unclassified,
         unique_alleles=True,
-        allele_origin_buckets=germline_buckets)
+        allele_origin_buckets=CLASSIFICATION_GRAPHS_GERMLINE_BUCKETS)
+    return {
+        "labels": list(classification_counts.keys())[::-1],
+        "values": list(classification_counts.values())[::-1],
+    }
 
-    evidence_field = "published_evidence"
-    vc_gene_data = get_grouped_classification_counts(
-        user=request.user,
-        field=evidence_field,
+
+def _classification_graph_gene_counts(user: User, show_unclassified: bool) -> list[dict]:
+    return get_grouped_classification_counts(
+        user=user,
+        field="published_evidence",
         evidence_key="gene_symbol",
         max_groups=15,
         show_unclassified=show_unclassified,
         allele_level=True,
-        allele_origin_buckets=germline_buckets
-    )
+        allele_origin_buckets=CLASSIFICATION_GRAPHS_GERMLINE_BUCKETS)
 
-    acmg_by_significance = get_criteria_counts(request.user, evidence_field)
-    context = {
-        "visibility": visibility,
-        "show_unclassified": show_unclassified,
-        "classification_labels": list(classification_counts.keys())[::-1],
-        "classification_values": list(classification_counts.values())[::-1],
-        "vc_gene_data": vc_gene_data,
-        "acmg_by_significance": acmg_by_significance,
-    }
-    return render(request, 'classification/classification_graphs.html', context)
+
+def _classification_graph_criteria_counts(user: User, show_unclassified: bool) -> dict:
+    return get_criteria_counts(user, "published_evidence")
+
+
+CLASSIFICATION_GRAPHS = {
+    "allele_counts": _classification_graph_allele_counts,
+    "gene_counts": _classification_graph_gene_counts,
+    "criteria_counts": _classification_graph_criteria_counts,
+}
+
+
+def classification_graph_data(request, graph: str) -> JsonResponse:
+    """ One graph of the classification_graphs page. The counts depend on who is asking unless
+        CLASSIFICATION_STATS_USE_SHARED, so the cache is per user then (a bare cache_page would hand one user's
+        lab-level counts to everyone) """
+    if not (graph_data_func := CLASSIFICATION_GRAPHS.get(graph)):
+        raise Http404(f"Unknown classification graph '{graph}'")
+
+    shared = settings.CLASSIFICATION_STATS_USE_SHARED
+    scope = "shared" if shared else f"user_{request.user.pk}"
+    cache_key = f"classification_graphs:{scope}:{graph}"
+    data = cache.get(cache_key)
+    if data is None:
+        data = graph_data_func(request.user, show_unclassified=not shared)
+        cache.set(cache_key, data, CLASSIFICATION_GRAPHS_CACHE_SECONDS)
+    return JsonResponse(data, safe=False)
 
 
 def lab_gene_classification_counts(request):
@@ -976,94 +1032,6 @@ def lab_gene_classification_counts(request):
                "gene_list_categories_whitelist": gene_list_categories_whitelist,
                "default_enrichment_kits": []}
     return render(request, 'classification/lab_gene_classification_counts.html', context)
-
-
-@require_superuser
-def clin_sig_change_data(request):
-
-    def yield_data():
-
-        genome_build = GenomeBuildManager.get_current_genome_build()
-        yield delimited_row(['Classification First Submitted (UTC)', 'Date Changed (UTC)', 'Org', 'Lab', f'c.hgvs {genome_build}', 'URL', 'From', 'To', 'Status', 'Comments', 'Discordance(s)', 'Other Labs for Allele at Time'], '\t')
-
-        flag_changed_re = re.compile(r"^Classification (has )?changed from (?P<from>.*?) to (?P<to>.*?)$")
-        de_number_re = re.compile(r"(.*?) [(].*?[)]")
-
-        def de_number(clin_sig: str) -> str:
-            if clin_sig:
-                clin_sig = clin_sig.strip()
-                if number_match := de_number_re.match(clin_sig):
-                    return number_match.group(1)
-                return clin_sig
-
-        all_flags_qs = Flag.objects.filter(flag_type=classification_flag_types.significance_change)
-        flag: Flag
-        for flag in all_flags_qs.order_by('-created'):
-            source: Optional[Classification] = None
-            flag_collection = flag.collection
-            if source_obj := flag_collection.source_object:
-                if isinstance(flag_collection.source_object, Classification):
-                    source = source_obj
-            if not source:
-                continue
-
-            flag_comment: FlagComment
-            cs_from: str = 'ERROR'
-            cs_to: str = 'ERROR'
-            comments: list[str] = []
-            resolution: Optional[str] = 'In Progress'
-            classification_created: datetime
-            date_raised: datetime = flag.created
-            discordance_dates: list[datetime] = []
-            other_labs: set[Lab] = set()
-
-            c_hgvs = source.get_resolved_hgvs(genome_build=GenomeBuildManager.get_current_genome_build())
-            org = source.lab.organization.name
-            lab = source.lab.name
-            url = get_url_from_view_path(source.get_absolute_url())
-            classification_created = source.created
-
-            # get earliest discordance
-            first_discordance: Flag
-            for discordance in Flag.objects.filter(collection=source.flag_collection_safe,
-                                                   flag_type=classification_flag_types.discordant).order_by(
-                    'created'):
-                discordance_dates.append(discordance.created)
-
-            if allele := source.allele:
-                # Only lab and created are read, so avoid pulling the wide evidence JSONB per classification
-                classification_labs = Classification.objects.filter(variant__in=allele.variants) \
-                    .values_list("lab_id", "created")
-                other_lab_ids = {lab_id for lab_id, created in classification_labs
-                                 if lab_id != source.lab_id and created < flag.created}
-                other_labs = set(Lab.objects.filter(pk__in=other_lab_ids))
-
-            for index, flag_comment in enumerate(flag.flagcomment_set.order_by('created')):
-                if text := flag_comment.text:
-                    if index == 0:
-                        if match := flag_changed_re.match(text):
-                            cs_from = de_number(match.group('from'))
-                            cs_to = de_number(match.group('to'))
-                        else:
-                            cs_from = "See Comments"
-                            cs_to = "See Comments"
-                            comments.append(text)
-                    else:
-                        comments.append(text)
-                if flag_comment and flag_comment.resolution:
-                    resolution = flag_comment.resolution.label
-
-            other_lab_list = list(other_labs)
-            other_lab_list.sort()
-            other_lab_str = ", ".join(other_lab.name for other_lab in other_lab_list)
-            discordance_date_str = " ".join([dd.strftime('%Y-%m-%d %H:%M:%S') for dd in discordance_dates])
-            yield delimited_row([classification_created.strftime('%Y-%m-%d %H:%M:%S'), date_raised.strftime('%Y-%m-%d %H:%M:%S'), org, lab, c_hgvs, url, cs_from, cs_to, resolution, '\n'.join(comments), discordance_date_str, other_lab_str], '\t')
-
-    response = StreamingHttpResponse(yield_data(), content_type='text/tsv')
-    # modified_str = now().strftime("%a, %d %b %Y %H:%M:%S GMT")  # e.g. 'Wed, 21 Oct 2015 07:28:00 GMT'
-    # response['Last-Modified'] = modified_str
-    response['Content-Disposition'] = 'attachment; filename="clin_sig_changes.tsv"'
-    return response
 
 
 def view_classification_grouping_detail(request, classification_grouping_id: int):

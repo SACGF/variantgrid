@@ -8,7 +8,7 @@ Start with:
 - models/nodes/node_version.py — NodeVersion and what cascades from it (NodeTask, NodeCache, column summaries);
   node_vcf_filter.py / node_allele_frequency.py — the VCF and allele frequency filters several nodes share
 - models/nodes/sources/*.py, models/nodes/filters/*.py — one module per concrete node
-- models/models_analysis.py — Analysis (locking, can_write), AnalysisTemplate/Version/Run
+- models/models_analysis.py — Analysis (locking, can_write), AnalysisTemplate/Version/Run; auto_launch.py — auto-launched template runs
 - tasks/analysis_update_tasks.py + tasks/node_update_tasks.py — dispatcher and the per-node celery tasks
 - models/nodes/node_utils.py — update_analysis (entry point after any edit), reload_analysis_nodes, tag recounts
 - views/nodes/node_view.py + forms/forms_nodes.py — node editors; grids.py + grid_export.py — node grid/export
@@ -23,6 +23,15 @@ Patterns here:
   `_get_arg_q_dict_from_parents_and_node` only when the node combines parents itself
   (`analysis/models/nodes/filters/venn_node.py:VennNode`). A pass-through node returns False from `modifies_parents` to
   reuse the parent's counts and cache (`analysis/models/nodes/filters/gene_list_node.py:GeneListNode.modifies_parents`).
+- A node setting kept in a child table is copied by `save_clone` but only exported if its serializer nests it, by natural
+  key (contig name, tag id, lab group name) since an import may be on another system or build
+  (`analysis/serializers.py:AllVariantsNodeSerializer`). One keyed by the server's own samples, cohorts or VCFs goes in
+  `analysis/analysis_import_export.py:NON_PORTABLE_NODE_CONFIG` instead, so the import warns. `TestNodeSerializerCoverage`
+  fails on a child table that is in neither.
+- A count badge (a `BuiltInFilters` label) is a node configuration, declared in that node class's
+  `COUNT_LABEL_FIELDS`: `analysis/models/nodes/analysis_node.py:AnalysisNode.count_label_node` builds it - the badge's
+  count is its Q, the badge click drops it - and `AnalysisNode.matches_count_label` lets a node configured that way
+  reuse its parent's count. `BuiltInFilterNode` is `disabled`, kept only for existing rows.
 - Editing a node: set `queryset_dirty = True`, `save()`, then `analysis/models/nodes/node_utils.py:update_analysis`.
   `analysis/models/nodes/analysis_node.py:AnalysisNode._save` bumps `version`, sets DIRTY, cascades the bump to every
   descendant and creates the NodeVersion row. Everything version-scoped (Redis Q cache keyed on NodeVersion pk, NodeCache,
@@ -49,8 +58,9 @@ Patterns here:
   `analysis/models/nodes/filters/venn_node.py:VennNodeCache` keyed on the two parent NodeVersions.
 - The Duo/Trio/Quad wizards are one view and one template: `analysis/views/views_wizard.py:FamilyWizardView` +
   `analysis/templates/analysis/family_wizard.html`, driven by the subclass's `family_*`/`role_*` attributes. A sample's
-  role says which family member it is (Mother/Father/Proband/Sibling), and the sample's sex narrows the roles on offer
-  (`analysis/forms/forms.py:FamilyWizardForm`) - a Duo stores its relative's role as the Duo's relationship.
+  role says which family member it is (Mother/Father/Proband/Sibling), and a parent role is withheld from a sample
+  whose patient record's sex contradicts it (fix the patient), while a sex only guessed from chrX is just a warning in
+  the row (`analysis/forms/forms.py:FamilyWizardForm`) - a Duo stores its relative's role as the Duo's relationship.
 - Duo/Trio/Quad differ only in their family: each node's `FAMILY_SHAPE`
   (`analysis/models/nodes/family_inheritance.py:FamilyShape` - the FK to the family and its members in order, each with
   its affected and require-zygosity fields). The modes, the node methods, the editor's zygosity table and the editor
@@ -60,16 +70,55 @@ Patterns here:
   A sibling pair carries no transmission, so the parent-only modes ('Absent in parent', 'Dominant (mosaic parent)') raise
   an inheritance error; the recessive modes ask the sibling for the proband's own genotype when they're affected and
   anything short of homozygous when they're not (`analysis/models/nodes/family_inheritance.py:AbstractFamilyInheritance.sibling_zygosities`),
-  and comp het collapses to one unphased branch. The node editor's zygosity table is keyed on the plainest name that
+  and comp het collapses to one unphased branch. A Quad's sibling is held to their affected status the same way
+  in every mode (#2920): affected shares the proband's genotype - Denovo included, a de novo both children carry -
+  and comp het filters only an affected sibling, HET for each hit. 'Any Affected' and 'Shared by all affected'
+  (#2921) are the union and intersection of the affected members' variants with no inheritance model: neither asks
+  anything of an unaffected member, and a member a mode doesn't filter has an empty zygosity set, which the Q, the
+  method summary and the zygosity table ('--') all leave out. The node editor's zygosity table is keyed on the plainest name that
   still tells its rows apart - `relative`, plus a `_<relationship>` and/or `_affected`/`_unaffected` suffix only where
   the mode reads differently - and `duonode_editor.html`'s `lookup()` tries those in the same order.
 - `analysis/models/nodes/filters/phenotype_node.py:PhenotypeNode.get_phenotype_source` is the one place the node's
   patient-or-cohort choice is resolved - every term and gene lookup goes through it, and both models carry
   `patients/models/has_phenotype_description_mixin.py:HasPhenotypeDescriptionMixin` so the calls are identical.
+- A node card says what the node is in its name (`get_node_name`, up to 3 lines), badge (`get_node_icon`) and chips
+  (`get_node_chips`, `analysis/models/nodes/node_display.py:NodeChip`, full text in `title`). Line 1 is the thing the
+  node reads - the sample, cohort, family, gene list, tag - never a count ("1 x panels") or a mode; line 2 the mode
+  or headline filter; every other setting that differs between two nodes of the class is a chip, left out at its
+  default. A line is cut to 30 characters by `analysis/models/nodes/node_display.py:truncate_name_line`; several
+  things sharing line 1 are the first plus "+N more" (`first_and_more_name_line`), with a chip each. The 64px card
+  fits about 9 characters a row, so `analysis_nodes.js` draws each line as its own span clamped to 2 rows (lines 3+
+  to 1) - a long line 1 can't hide line 2. The full name, each chip with its `title` and the class help are on the
+  node's hover card (`setupNodeHoverCard`, a Bootstrap popover built from the node's data each time it shows). `name` is
+  stored at save (`auto_node_name`), so a changed `get_node_name` shows on existing nodes once they are next saved.
 - Node editor = ModelForm subclass of `analysis/forms/forms_nodes.py:BaseNodeForm` + a `NodeView` subclass in views/nodes/
   with `model` set + template `analysis/node_editors/<classname>_editor.html`.
-  `analysis/views/views_node.py:get_node_views_by_class` finds the view by `model`, so defining the class registers it;
+  `analysis/views/views_node.py:get_node_view_classes_by_class` finds the view by `model`, so defining the class registers it;
   `analysis/views/nodes/node_view.py:NodeView.form_valid` does the dirty/save/update_analysis dance for you.
+  The All Variants and Effect editors' variant type checkboxes are one `snpdb/forms.py:VariantTypesField` over
+  a `variant_types` ArrayField of `snpdb/variant_filters.py:VariantType` tokens, rendered inside
+  `.editor-choices`; the tokens, labels, name text and Q all come from `snpdb/variant_filters.py`.
+- The Effect editor is laid out as its query (#2836): "Any of" (filters with `_required` off) and "All of" (`_required`
+  on, plus variant type and the repeat / SV artefact regions, which always narrow). Each row is one
+  `analysis/models/nodes/filters/damage_node_filters.py:EffectFilter` - its fields, group and words. The editor draws
+  only the rows with a value and moves one by writing its `_required`, so the form posts what it always has; the
+  sentence under the groups, the node's summary, hover card and chip titles all read those words, and the node's
+  chips sit inside an "Any of" / "All of" group chip (`NodeChip.children`). A new filter is an `EffectFilter` there,
+  not template markup.
+- A required splicing filter with allow null keeps a variant with none of the splicing scores it reads. Nodes saved
+  before that (#2836) kept any variant missing one score - nearly all, as dbscSNV only scores splice-consensus SNVs -
+  and keep that rule while `DamageNode.splice_allow_null_any_missing` is set (migration 0021, exports without the key
+  via `analysis/analysis_import_export.py:upgrade_legacy_node_fields`), so their Q and cached results don't change.
+  The editor only offers that rule on such nodes, with a switch off it.
+- ACMG presets on the Effect, Population and ClinVar editors (`analysis/node_presets.py`, #2605) fill the form
+  client side; the only thing saved is the node's name - the hidden `preset` field carries the picked key, and
+  `BaseNodeForm._post_clean` names the node `NodePreset.name` with auto name off. `BaseNodeForm.get_preset_data`
+  hands `node_presets.js` a complete form state per preset (every field back to the model default, then the criterion's cutoffs), so a filter the node already had
+  can't quietly AND itself in. A form-only field names its reset value in `PRESET_FIELD_DEFAULTS`, a field a
+  preset must leave alone goes in `PRESET_KEEP_FIELDS`, and an editor control the generic fill can't drive (the
+  Effect node's sliders) registers `nodeEditorHooks.applyPresetField`. The Population presets are lab policy,
+  `PopulationNodePreset` rows (one per mode of inheritance, seeded in `analysis/migrations/0011_population_node_presets.py`)
+  edited in Django admin; every other cutoff is the Pathogenicity Thresholds page's.
 - The sample / patient / specimen / extraction page's Classify & Report tab is `analysis/classify_report.py` +
   `analysis/views/views_classify_report.py` (it lives here because it is built on VariantTag - analysis may import
   classification, never the other way round). Above sample level a case is whatever
@@ -165,8 +214,12 @@ Patterns here:
   (`analysis/models/nodes/cohort_mixin.py:get_samples_pk_q`, the same helper SampleNode's group levels use) - a Q keyed
   on an alias runs as soon as that alias is annotated, so an OR across two samples' aliases has nowhere to hang. A sample
   with nothing to filter on (no GT, no AF) contributes its rows unfiltered rather than emptying the node.
-- Load nodes with `AnalysisNode.objects.get_subclass(pk=...)` / `.select_subclasses()` (`analysis/models/nodes/analysis_node.py:NodeInheritanceManager`);
-  in views use `analysis/views/analysis_permissions.py:get_node_subclass_or_404`, which enforces
+- Load nodes with `AnalysisNode.objects.get_subclass(pk=...)` / `.select_subclasses()` (`analysis/models/nodes/analysis_node.py:NodeInheritanceManager`).
+  `AnalysisNode.node_type` is the concrete class name, so `select_subclasses()` first reads the node types the queryset
+  returns and joins only those subclass tables (`analysis/models/nodes/analysis_node.py:NodeInheritanceQuerySet`):
+  the full ~24-way join costs far more to plan than to run (#2586). With the type in hand, `node.get_subclass()` or
+  `select_node_types("SampleNode")` is one query, and filtering by type is `node_type=`, never a `<subclass>__isnull` join.
+  In views use `analysis/views/analysis_permissions.py:get_node_subclass_or_404`, which enforces
   `analysis/models/models_analysis.py:Analysis.can_write` (locked analyses and template snapshots are read-only).
 - The request user decides who may open an analysis; everything inside it is permission-checked as the analysis owner
   (`analysis.user`): the grid (`analysis/grids.py:VariantGrid._get_permission_user`), the source pickers
@@ -178,6 +231,11 @@ Patterns here:
   (`analysis/models/models_analysis.py:Analysis.change_owner`, from Analysis Settings or the user admin's lab head
   action), then the nodes reload as the new owner (#2325).
 Gotchas:
+- A filter over an annotation column the version doesn't populate (`VariantAnnotationVersion.visible_columns` - T2T has
+  no dbNSFP, COSMIC count or conservation scores, #2787) matches nothing rather than everything. The editor doesn't
+  offer it, except while the node has a value for it (copied from another build), so it can be cleared
+  (`analysis/models/nodes/filters/damage_node.py:DamageNode.shows_filter`); the node skips that value and says so in
+  `get_warnings` (`analysis/models/nodes/filters/damage_node.py:DamageNode._filter_column_applied`).
 - Walk ancestors / descendants / roots with `analysis/models/nodes/analysis_node.py:AnalysisDag` (one edge query, pks),
   not recursive `parents()` calls. `parents()` returns base `AnalysisNode` rows, which never `==` a subclass instance -
   compare by pk (#2060). `AnalysisEdge.save()` rejects an edge that would make a cycle.
@@ -185,6 +243,10 @@ Gotchas:
   (`analysis/models/nodes/node_query_mixin.py:querysets_to_pk_any_array_q`), never an OR of `pk IN (subquery)` - Postgres
   can't index an OR of IN-subqueries and walks all of snpdb_variant (#1894). Plain `pk IN (<union>)` fixes count() but
   the planner misestimates the union and sorted grid pages get slower.
+- A negated filter on an annotation column - `~Q(variantannotation__symbol__in=...)`, or `~Exists` correlated on it -
+  becomes a per-row subquery, and the planner scans the whole annotation partition before joining the sample (#2600:
+  116 s vs 0.3 s). Write it as `~Q(In(F("variantannotation__symbol"), subquery))`, a hashed `NOT IN` on the joined row
+  (`annotation/effect_filters.py:gene_constraint_q`).
 - Never call `node.save()` inside a celery task — use `analysis/models/nodes/analysis_node.py:AnalysisNode.update`, a
   conditional UPDATE on (pk, version) that raises `analysis/exceptions.py:NodeOutOfDateException` if the user bumped the
   node meanwhile; `update_node_task` treats that as "exit quietly, a newer version is coming".
@@ -245,6 +307,9 @@ Gotchas:
 - Changing `Analysis.VERSION_BUMP_FIELDS` (custom columns, default sort, tag config) must bump `Analysis.version`
   (`analysis/forms/forms.py:AnalysisForm`): node grids and editors are `cache_page`d under the analysis version in the
   URL (`analysis/views/views_node.py:node_view`).
+  Anything else an editor shows from outside the node and analysis stays stale for that week, so data that can change
+  under it comes from its own uncached request: gene lists through autocompletes, ACMG presets through
+  `analysis/views/views_node.py:node_presets`.
 - A worker that dies mid-LOADING perma-fails the node on the next sweep (`lease_ready_nodes`) on the assumption it OOM'd
   the box; only QUEUED nodes are re-leased, up to `analysis/tasks/node_update_tasks.py:MAX_NODE_ATTEMPTS`.
 - A hidden (`visible=False`) node with errors is never dispatched: reload and `lease_ready_nodes` set it straight to its
@@ -253,6 +318,14 @@ Gotchas:
 - Templates run by cloning the snapshot then setting AnalysisVariable-bound fields in toposort order
   (`analysis/models/models_analysis.py:AnalysisTemplateRun.populate_arguments`); a source node's editor gets the variable
   widget only when `analysis.template_type == TEMPLATE` (`analysis/views/nodes/node_view.py:NodeView.get_form`).
+- Auto-launch is `analysis/auto_launch.py`. A group-level rule's analysis is keyed per sequencing run, but its SampleNode
+  reads every sample the group has when it loads, so a specimen re-sequenced on a second run shows both runs' calls in the
+  second run's analysis, and in the first run's once that is reloaded.
+- A group level SampleNode keeps the samples it loaded with in `NodeVersion.load_data["source_samples"]`
+  (`analysis/models/nodes/sources/sample_node.py:SampleNode._get_loaded_sample_ids`): a sample linked or a VCF re-sent
+  later is only a warning until the node's version is bumped, so an analysis someone is working from doesn't change
+  under them (#2929). Something that changes a node's warnings without bumping it rewrites the card's copy with
+  `analysis/models/nodes/node_utils.py:update_node_warnings`.
 - Cache keys are pks (`analysis/models/nodes/node_query_mixin.py` keys node Q dicts on `node_version.pk`), so cached
   entries survive a deploy. One whose pickled class was since renamed, moved or removed is a miss
   (`library/django_utils/redis_cache.py:UnpickleTolerantRedisCache`); a change that leaves old entries unpickling but

@@ -1,27 +1,51 @@
 import os
+import tempfile
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 import cyvcf2
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from annotation.fake_data import get_fake_annotation_version
 from library.genomics.vcf_enums import UNDECLARED_FILTERS_INFO, VCFSymbolicAllele
 from library.utils import sha256sum_str
+from patients.enums import Zygosity
 from snpdb.enums import ImportSource
-from snpdb.models import Sequence
+from snpdb.models import CohortGenotype, GenomeBuild, Sequence, VCFFilter
+from snpdb.models.models_vcf import SamplePloidy
 from upload.enums import ModifiedImportedVariantOperation, UploadedFileTypes
 from upload.models import (
     FileUpload,
     ModifiedImportedVariants,
+    SimpleVCFImportInfo,
     UploadedVCF,
     UploadPipeline,
     UploadStep,
+)
+from upload.tasks.vcf.unknown_variants_task import (
+    InsertUnknownVariantsTask,
+    SeparateUnknownVariantsTask,
+)
+from upload.tests.test_vcf_clean_and_filter import (
+    _fake_annotation_settings_grch38,
+    _write_placeholder_fasta_grch38,
 )
 from upload.vcf.bulk_genotype_vcf_processor import BulkGenotypeVCFProcessor
 from upload.vcf.bulk_no_genotype_vcf_processor import BulkNoGenotypeVCFProcessor
 from upload.vcf.sql_copy_files import COHORT_GENOTYPE_HEADER
 from upload.vcf.vcf_import import create_cohort_genotype_collection_from_vcf, create_vcf_from_vcf
+from upload.vcf.vcf_preprocess import clear_unused_format_fields
+
+
+def _run_step_in_process(upload_step, task_clazz):
+    """ UploadStep.launch_task without celery - the unknown variant insert without its cache lock """
+    if task_clazz is InsertUnknownVariantsTask:
+        InsertUnknownVariantsTask.process_items_in_lock(upload_step)
+    else:
+        task_clazz.process_items(upload_step)
 
 
 class TestVCFProcessors(TestCase):
@@ -107,9 +131,140 @@ class TestVCFProcessors(TestCase):
         vcf_filename = os.path.join(self.TEST_DATA_DIR, "sample1_hg19.vcf")
         self._test_genotype_processor(vcf_filename, BulkGenotypeVCFProcessor)
 
+    @override_settings(ANNOTATION=_fake_annotation_settings_grch38())
+    def test_dragen_ploidy_imports_into_an_empty_database(self):
+        """ #2908 - the trisomy's <DUP> over all of chr21 is the <DUP:CHROM> Variant.
+            #2915 - each euploid chromosome's reference span is <CNV:CHROM>, HOM_REF as it has no GT.
+            #2922 - the step creating unknown variants reads each record as the genotype step does """
+        genome_build = GenomeBuild.grch38()
+        _write_placeholder_fasta_grch38(genome_build)
+        source_filename = os.path.join(self.TEST_DATA_DIR, "dragen_ploidy", "trisomy21.ploidy.vcf")
+        vcf_filename = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "trisomy21.cleaned.vcf")
+        with open(vcf_filename, "w", encoding="utf-8") as f, redirect_stdout(f):
+            call_command("vcf_clean_and_filter", vcf=source_filename, genome_build=genome_build.name)
+
+        vcf_reader = cyvcf2.VCF(vcf_filename)
+        upload_step, uploaded_vcf = self._create_fake_upload_step_and_vcf(vcf_filename, vcf_reader)
+        with patch("upload.tasks.vcf.unknown_variants_task.USE_THREADS", False), \
+                patch.object(UploadStep, "launch_task", _run_step_in_process):
+            SeparateUnknownVariantsTask.process_items(upload_step)
+            cohort_genotype_collection = uploaded_vcf.vcf.cohort.cohort_genotype_collection
+            processor = BulkGenotypeVCFProcessor(upload_step, cohort_genotype_collection, uploaded_vcf, None)
+            for record in vcf_reader:
+                processor.process_entry(record)
+            processor.finish()
+
+        calls = {}
+        cohort_genotypes = CohortGenotype.objects.filter(collection=cohort_genotype_collection)
+        for cg in cohort_genotypes.select_related("variant__locus__contig", "variant__alt"):
+            variant = cg.variant
+            calls[variant.locus.contig.name] = (variant.locus.position, variant.alt.seq, variant.svlen, cg.samples_zygosity)
+        contig_lengths = dict(genome_build.standard_contigs.values_list("name", "length"))
+        self.assertEqual((1, VCFSymbolicAllele.DUP_CHROM, contig_lengths["21"] - 1, Zygosity.UNKNOWN_ZYGOSITY),
+                         calls.pop("21"))
+        self.assertEqual(23, len(calls))
+        for chrom, call in calls.items():
+            self.assertEqual((1, VCFSymbolicAllele.CNV_CHROM, contig_lengths[chrom] - 1, Zygosity.HOM_REF), call)
+        self.assertEqual("NDC", uploaded_vcf.vcf.copy_number_field)
+        self.assertEqual([], processor.whole_chromosome_near_misses)
+
+    def test_dragen_ploidy_header_is_the_samples_karyotype(self):
+        """ #2911 - the header's estimated sex karyotype is kept on the sample """
+        vcf_filename = os.path.join(self.TEST_DATA_DIR, "dragen_ploidy", "trisomy21.ploidy.vcf")
+        upload_step = self._create_fake_upload_step(vcf_filename)
+        vcf = create_vcf_from_vcf(upload_step, cyvcf2.VCF(vcf_filename))
+        ploidy = SamplePloidy.objects.get(sample__vcf=vcf)
+        self.assertEqual(("XY", "XY", 35.1771), (ploidy.sex_karyotype, ploidy.reference_sex_karyotype,
+                                                 ploidy.autosome_depth_of_coverage))
+
+    def test_whole_chromosome_near_miss_is_reported(self):
+        """ #2908 - a <DUP> over 92% of chr2 is stored as written, and the uploader and Rollbar are told """
+        vcf_filename = os.path.join(self.TEST_DATA_DIR, "whole_chromosome_near_miss.vcf")
+        vcf_reader = cyvcf2.VCF(vcf_filename)
+        upload_step, uploaded_vcf = self._create_fake_upload_step_and_vcf(vcf_filename, vcf_reader)
+        processor = BulkGenotypeVCFProcessor(upload_step, uploaded_vcf.vcf.cohort.cohort_genotype_collection,
+                                             uploaded_vcf, None)
+        for v in vcf_reader:
+            processor.process_entry(v)
+        with patch("upload.vcf.abstract_bulk_vcf_processor.report_message") as report_message:
+            processor._report_whole_chromosome_near_misses()
+
+        info = SimpleVCFImportInfo.objects.get(type=SimpleVCFImportInfo.WHOLE_CHROMOSOME_NEAR_MISS)
+        self.assertTrue(info.message.startswith("2:1000-223001000 <DUP> covers most of chr2"))
+        self.assertEqual(["2:1000-223001000 <DUP>"], report_message.call_args.kwargs["extra_data"]["variants"])
+
+    def test_genotype_processor_several_batches(self):
+        """ Each batch must start with empty per-variant lists, or the 2nd fails the length check """
+        vcf_filename = os.path.join(self.TEST_DATA_DIR, "t2t_brca2.vcf")
+        vcf_reader = cyvcf2.VCF(vcf_filename)
+        upload_step, uploaded_vcf = self._create_fake_upload_step_and_vcf(vcf_filename, vcf_reader)
+        cohort_genotype_collection = uploaded_vcf.vcf.cohort.cohort_genotype_collection
+        processor = BulkGenotypeVCFProcessor(upload_step, cohort_genotype_collection, uploaded_vcf, None,
+                                             batch_size=2)
+        variant_ids = iter(range(1, 1_000_000))
+        with patch.object(processor.variant_pk_lookup, "get_variant_ids",
+                          side_effect=lambda hashes: [next(variant_ids) for _ in hashes]), \
+                patch.object(processor, "set_max_variant"), \
+                patch.object(processor, "create_cohort_genotype_job") as create_cohort_genotype_job:
+            for v in vcf_reader:
+                processor.process_entry(v)
+        self.assertGreater(create_cohort_genotype_job.call_count, 1)
+
+    def test_duplicate_in_batch_with_different_genotype(self):
+        """ Three records normalised to one variant: the identical repeat is RMDUP, the one with another call is
+            CONFLICTING_DUPLICATE with the differing columns recorded, and the upload is warned """
+        vcf_filename = os.path.join(self.TEST_DATA_DIR, "t2t_brca2.vcf")
+        upload_step, uploaded_vcf = self._create_fake_upload_step_and_vcf(vcf_filename, cyvcf2.VCF(vcf_filename))
+        processor = BulkGenotypeVCFProcessor(upload_step, uploaded_vcf.vcf.cohort.cohort_genotype_collection,
+                                             uploaded_vcf, None)
+        array = "{20,30}"
+        het_ref = ["1", "1", "0", "0", "ER", array, array, array, array, array, "", "{}", "{}"]
+        ref_het = ["1", "1", "0", "0", "RE", array, array, array, array, array, "", "{}", "{}"]
+        processor.cohort_genotypes = [het_ref, list(het_ref), ref_het]
+        processor.variant_filters = [None] * 3
+        processor.variant_gnomad_af = [None] * 3
+        with patch.object(processor, "create_cohort_genotype_job"):
+            processor.process_cohort_genotypes(["a", "b", "c"], [1, 1, 1])
+
+        self.assertEqual(["b", "c"], processor.modified_imported_variant_hashes)
+        (rmdup_op, *_, rmdup_detail), (conflict_op, *_, conflict_detail) = processor.modified_imported_variants
+        self.assertEqual((ModifiedImportedVariantOperation.RMDUP, None), (rmdup_op, rmdup_detail))
+        self.assertEqual(ModifiedImportedVariantOperation.CONFLICTING_DUPLICATE, conflict_op)
+        self.assertEqual("samples_zygosity: kept ER, removed RE", conflict_detail)
+        info = SimpleVCFImportInfo.objects.get(type=SimpleVCFImportInfo.CONFLICTING_GENOTYPES)
+        self.assertEqual(1, info.count)
+
     def _create_vcf_with_metadata(self, vcf_filename, metadata):
         upload_step = self._create_fake_upload_step(vcf_filename, metadata)
         return create_vcf_from_vcf(upload_step, cyvcf2.VCF(vcf_filename))
+
+    def _clear_unused_format_fields(self, vcf_filename, record_format_fields: list[str]):
+        upload_step = self._create_fake_upload_step(vcf_filename)
+        vcf = create_vcf_from_vcf(upload_step, cyvcf2.VCF(vcf_filename))
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+            f.write("".join(f"{field}\n" for field in record_format_fields))
+            f.flush()
+            clear_unused_format_fields(upload_step, f.name, upload_step)
+        vcf.refresh_from_db()
+        return vcf, SimpleVCFImportInfo.objects.filter(upload_step=upload_step)
+
+    def test_header_format_fields_no_record_uses_are_unbound(self):
+        """ TSO500 cnv.vcf declares GT, AD, DP and GQ in the shared DRAGEN header, but every record is only FC """
+        vcf, import_infos = self._clear_unused_format_fields(
+            os.path.join(self.TEST_DATA_DIR, "symbolic_alt", "TSO500_cnv.vcf"), ["FC"])
+        self.assertFalse(vcf.has_genotype)
+        self.assertFalse(vcf.has_depth)
+        self.assertIsNone(vcf.genotype_quality_field)
+        self.assertEqual(vcf.copy_number_field, "FC")
+        self.assertEqual([i.message_string for i in import_infos],
+                         ["Not using FORMAT AD, DP, GQ, GT: declared in the VCF header, but no record has them"])
+
+    def test_format_fields_records_use_are_kept(self):
+        vcf_filename = os.path.join(self.TEST_DATA_DIR, "sample1_hg19.vcf")
+        vcf, import_infos = self._clear_unused_format_fields(vcf_filename, ["GT", "AD", "DP", "GQ", "PL"])
+        self.assertTrue(vcf.has_genotype)
+        self.assertTrue(vcf.has_depth)
+        self.assertFalse(import_infos.exists())
 
     def test_declared_genome_build_reaches_the_vcf(self):
         """ _DragenExonCNV.vcf has no contigs and an unresolvable '##reference', so without a declared
@@ -236,9 +391,15 @@ class TestVCFProcessors(TestCase):
         self.assertNotIn(UNDECLARED_FILTERS_INFO, info_json)
 
     def test_genotype_processor_undeclared_filter(self):
-        """VCF with a FILTER value not declared in the header should not crash the processor.
-        The processor must auto-create a VCFFilter record for the undeclared code.
-        """
+        """ A FILTER value the header doesn't declare gets its own VCFFilter record, and the record
+            is stored against that code """
         vcf_filename = os.path.join(self.TEST_DATA_DIR, "undeclared_filter.vcf")
-        self._test_genotype_processor(vcf_filename, BulkGenotypeVCFProcessor)
+        vcf_reader = cyvcf2.VCF(vcf_filename)
+        upload_step, uploaded_vcf = self._create_fake_upload_step_and_vcf(vcf_filename, vcf_reader)
+        processor = BulkGenotypeVCFProcessor(upload_step, uploaded_vcf.vcf.cohort.cohort_genotype_collection,
+                                             uploaded_vcf, None)
+        processor.process_entry(next(iter(vcf_reader)))
+
+        vcf_filter = VCFFilter.objects.get(vcf=uploaded_vcf.vcf, filter_id="UNDECLARED_FILTER")
+        self.assertEqual(processor.locus_filters, [vcf_filter.filter_code])
 

@@ -1,10 +1,12 @@
 import operator
 import os
+from enum import IntEnum
 from functools import cached_property, reduce
 from typing import Any, Optional
 
 from django.core.exceptions import PermissionDenied
 from django.db.models import (
+    Case,
     Count,
     IntegerField,
     OuterRef,
@@ -13,7 +15,9 @@ from django.db.models import (
     Subquery,
     TextField,
     Value,
+    When,
 )
+from django.db.models.functions import Round
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 
@@ -33,8 +37,10 @@ from genes.models import (
     GeneSymbol,
     GeneSymbolWiki,
     ReleaseGeneVersion,
+    SampleGeneList,
     TranscriptVersion,
 )
+from genes.sample_gene_lists import get_sample_gene_coverage
 from library.utils import pretty_label
 from snpdb.enums import ImportStatus
 from snpdb.grids import AbstractVariantGrid, get_standard_overrides
@@ -44,7 +50,7 @@ from snpdb.variant_queries import (
     get_variant_queryset_for_gene_symbol,
     variant_qs_filter_has_internal_data,
 )
-from snpdb.views.datatable_view import DatatableConfig, RichColumn, SortOrder
+from snpdb.views.datatable_view import CellData, DatatableConfig, RichColumn, SortOrder
 
 
 class GeneListColumns(DatatableConfig[GeneList]):
@@ -124,6 +130,82 @@ class GeneListGenesColumns(DatatableConfig[GeneListGeneSymbol]):
         if alias_source := row["gene_symbol_alias__source"]:
             return GeneSymbolAliasSource(alias_source).label
         return ""
+
+
+class GeneAttention(IntEnum):
+    """ Why a gene on a sample's Genes Of Interest tab needs a look - worst last, so the grid sorts those first """
+    OK = 0
+    BELOW_MIN_DEPTH = 1
+    NO_COVERAGE = 2
+    UNMATCHED_SYMBOL = 3
+
+    @property
+    def label(self) -> str:
+        return {
+            GeneAttention.OK: "",
+            GeneAttention.BELOW_MIN_DEPTH: "Below minimum depth",
+            GeneAttention.NO_COVERAGE: "No coverage data",
+            GeneAttention.UNMATCHED_SYMBOL: "Unmatched symbol",
+        }[self]
+
+
+class SampleGeneListGenesColumns(DatatableConfig[GeneListGeneSymbol]):
+    """ A sample gene list's genes with the sample's coverage of each (its best canonical transcript), the
+        ones needing a look highlighted and sorted first; send attention_only=true for just those (#2844) """
+
+    def __init__(self, request: HttpRequest):
+        super().__init__(request)
+        self.sample_gene_list = get_object_or_404(SampleGeneList.filter_for_user(self.user).select_related("sample"),
+                                                  pk=self.get_query_param("sample_gene_list_id"))
+        sample = self.sample_gene_list.sample
+        self.gene_coverage_collection = get_sample_gene_coverage(sample)
+        self.min_depth = sample.get_minimum_coverage_required()
+
+        self.rich_columns = [
+            RichColumn('original_name', label="Gene List Name", orderable=True),
+            RichColumn('gene_symbol', orderable=True, client_renderer="renderGeneSymbol"),
+        ]
+        if self.gene_coverage_collection:
+            self.rich_columns += [
+                RichColumn('coverage_transcript', label="Transcript", orderable=True),
+                RichColumn('coverage_min', label="Min", orderable=True, css_class="num"),
+                RichColumn('coverage_mean', label="Mean", orderable=True, css_class="num", client_renderer="TableFormat.number"),
+                RichColumn('coverage_percent_20x', label="% 20x", orderable=True, css_class="num", client_renderer="TableFormat.number"),
+            ]
+        self.rich_columns.append(RichColumn('attention', label="Needs attention", orderable=True,
+                                            default_sort=SortOrder.DESC, renderer=self.render_attention))
+
+    @staticmethod
+    def render_attention(row: CellData) -> str:
+        return GeneAttention(row["attention"]).label
+
+    def row_css(self, row: CellData) -> Optional[str]:
+        if row["attention"] != GeneAttention.OK:
+            return "table-warning"
+        return None
+
+    def get_initial_queryset(self) -> QuerySet[GeneListGeneSymbol]:
+        qs = GeneListGeneSymbol.objects.filter(gene_list=self.sample_gene_list.gene_list_id)
+        attention_whens = [When(gene_symbol__isnull=True, then=Value(GeneAttention.UNMATCHED_SYMBOL))]
+        if self.gene_coverage_collection:
+            # A gene can have coverage on several canonical transcripts: it is covered if any one reaches min depth
+            best_coverage = self.gene_coverage_collection.get_canonical_transcript_coverage().filter(
+                gene_symbol=OuterRef("gene_symbol")).order_by("-min")
+            qs = qs.annotate(coverage_transcript=Subquery(best_coverage.values("transcript__identifier")[:1]),
+                             coverage_min=Subquery(best_coverage.values("min")[:1]),
+                             coverage_mean=Round(Subquery(best_coverage.values("mean")[:1]), 1),
+                             coverage_percent_20x=Round(Subquery(best_coverage.values("percent_20x")[:1]), 1))
+            attention_whens += [
+                When(coverage_min__isnull=True, then=Value(GeneAttention.NO_COVERAGE)),
+                When(coverage_min__lt=self.min_depth, then=Value(GeneAttention.BELOW_MIN_DEPTH)),
+            ]
+        return qs.annotate(attention=Case(*attention_whens, default=Value(GeneAttention.OK),
+                                          output_field=IntegerField()))
+
+    def filter_queryset(self, qs: QuerySet[GeneListGeneSymbol]) -> QuerySet[GeneListGeneSymbol]:
+        if self.get_query_param("attention_only") == "true":
+            qs = qs.exclude(attention=GeneAttention.OK)
+        return qs
 
 
 class GeneSymbolVariantsGrid(AbstractVariantGrid):
@@ -267,8 +349,18 @@ class GenesColumns(DatatableConfig[ReleaseGeneVersion]):
 
     def filter_queryset(self, qs: QuerySet[ReleaseGeneVersion]) -> QuerySet[ReleaseGeneVersion]:
         if contig_id := self.get_query_param("contig_id"):
-            gene_versions = TranscriptVersion.objects.filter(contig_id=contig_id).values_list("gene_version_id",
-                                                                                              flat=True)
+            # Not 'start' - that's the DataTables page offset
+            start = self.get_query_param("region_start")
+            end = self.get_query_param("region_end")
+            if start and end:
+                contig = get_object_or_404(Contig, pk=contig_id)
+                genome_build = GenomeBuild.get_name_or_alias(self.get_query_param("genome_build_name"))
+                # Evaluated once here, rather than the overlap query running again for the count and the page
+                gene_versions = list(TranscriptVersion.get_gene_version_ids_in_region(genome_build, contig,
+                                                                                      int(start), int(end)))
+            else:
+                gene_versions = TranscriptVersion.objects.filter(contig_id=contig_id).values_list("gene_version_id",
+                                                                                                  flat=True)
             qs = qs.filter(gene_version__in=gene_versions)
 
         if column := self.get_query_param("column"):
@@ -347,13 +439,17 @@ class QCGeneCoverageColumns(DatatableConfig[GeneCoverageCanonicalTranscript]):
 
     def __init__(self, request: HttpRequest):
         super().__init__(request)
+        # With a minimum depth, genes below it are highlighted and (sorting on min) come first
+        min_depth = self.get_query_param("min_depth")
+        self.min_depth = int(min_depth) if min_depth is not None else None
+        min_sort = SortOrder.ASC if self.min_depth is not None else None
         self.rich_columns = [
             RichColumn(key="gene_symbol__symbol", label="Gene Symbol", orderable=True,
                        client_renderer='renderGeneSymbol'),
             RichColumn(key="transcript__identifier", label="Transcript", orderable=True),
             RichColumn(key="original_gene_symbol", label="Original Symbol", orderable=True),
             RichColumn(key="original_transcript", label="Original Transcript", orderable=True),
-            RichColumn(key="min", label="Min", orderable=True, css_class="num"),
+            RichColumn(key="min", label="Min", orderable=True, css_class="num", default_sort=min_sort),
             RichColumn(key="mean", label="Mean", orderable=True, css_class="num"),
             RichColumn(key="std_dev", label="Std Dev", orderable=True, css_class="num"),
             RichColumn(key="percent_1x", label="% 1x", orderable=True, css_class="num"),
@@ -361,11 +457,15 @@ class QCGeneCoverageColumns(DatatableConfig[GeneCoverageCanonicalTranscript]):
             RichColumn(key="percent_20x", label="% 20x", orderable=True, css_class="num"),
         ]
 
-    def get_coverage_q(self, gene_coverage_collection, gene_symbols) -> Q:
-        filters = [Q(gene_coverage_collection=gene_coverage_collection)]
+    def row_css(self, row: CellData) -> Optional[str]:
+        if self.min_depth is not None and row["min"] < self.min_depth:
+            return "table-warning"
+        return None
+
+    def get_coverage_q(self, gene_symbols) -> Q:
         if gene_symbols:
-            filters.append(Q(gene_symbol__in=gene_symbols))
-        return reduce(operator.and_, filters)
+            return Q(gene_symbol__in=gene_symbols)
+        return Q()
 
     def get_initial_queryset(self) -> QuerySet[GeneCoverageCanonicalTranscript]:
         gene_coverage_collection = get_object_or_404(GeneCoverageCollection,
@@ -376,20 +476,25 @@ class QCGeneCoverageColumns(DatatableConfig[GeneCoverageCanonicalTranscript]):
                 gene_list = GeneList.get_for_user(self.user, gene_list_id, success_only=False)
                 gene_symbols.update(gene_list.get_gene_names())
 
-        q = self.get_coverage_q(gene_coverage_collection, gene_symbols)
-        return GeneCoverageCanonicalTranscript.objects.filter(q)
+        if gene_coverage_collection.data_archived:
+            return GeneCoverageCanonicalTranscript.objects.none()
+        q = self.get_coverage_q(gene_symbols)
+        return gene_coverage_collection.get_canonical_transcript_coverage().filter(q)
 
 
 class UncoveredGenesColumns(QCGeneCoverageColumns):
-    def get_coverage_q(self, gene_coverage_collection, gene_symbols) -> Q:
-        q = super().get_coverage_q(gene_coverage_collection, gene_symbols)
-        return q & Q(min__lt=int(self.get_query_param("min_depth")))
+    def row_css(self, row: CellData) -> Optional[str]:
+        return None  # Every row is below the minimum depth
+
+    def get_coverage_q(self, gene_symbols) -> Q:
+        q = super().get_coverage_q(gene_symbols)
+        return q & Q(min__lt=self.min_depth)
 
 
 class GeneSymbolWikiColumns(DatatableConfig[GeneSymbolWiki]):
     def __init__(self, request: HttpRequest):
         super().__init__(request)
-        self.download_csv_button_enabled = True
+        self.server_csv_download = True
 
         self.rich_columns = [
             RichColumn('gene_symbol', orderable=True, client_renderer="renderGeneSymbol"),

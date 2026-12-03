@@ -1,6 +1,7 @@
 import abc
 import logging
 import os
+from dataclasses import dataclass
 from typing import Optional
 
 from django.conf import settings
@@ -9,10 +10,70 @@ from django.utils import timezone
 
 from annotation.annotation_run_files import write_qs_to_vcf
 from annotation.annotation_version_querysets import get_variants_qs_for_annotation
+from annotation.celery_utils import ANNOTATION_WORKERS_QUEUE
 from annotation.enums import VariantAnnotationPipelineType
 from annotation.models.models_annotation_run import AnnotationPipelineVersion
 from library.utils.file_utils import mk_path_for_file
 from snpdb.models import Variant
+from snpdb.models.models_genome import GenomeBuild
+
+
+def get_register_pipeline_version_command(pipeline_type, genome_build) -> str:
+    return (f"python3 manage.py create_new_annotation_pipeline_version "
+            f"--pipeline-type={VariantAnnotationPipelineType(pipeline_type).value} --genome-build={genome_build}")
+
+
+@dataclass
+class InstalledToolVersion:
+    """ The installed tool set against the versions registered for one pipeline and build: what
+        deployment_check and the annotation runs page report, so an upgraded binary or bundle is noticed
+        before the runs scheduled against the old version are refused by check_tool_version. """
+    pipeline_type: VariantAnnotationPipelineType
+    genome_build: GenomeBuild
+    installed: Optional[dict]  # get_current_tool_version, None when it couldn't be read
+    read_error: Optional[str]
+    active: Optional[AnnotationPipelineVersion]
+    registered: Optional[AnnotationPipelineVersion]  # the version matching the installed tool
+
+    @property
+    def installed_str(self) -> str:
+        if self.installed is None:
+            return f"couldn't read the installed version: {self.read_error}"
+        return "/".join(v for v in self.installed.values() if v)
+
+    @property
+    def needs_registering(self) -> bool:
+        return self.installed is not None and self.registered is None
+
+    @property
+    def needs_promoting(self) -> bool:
+        return self.registered is not None and self.registered.status == AnnotationPipelineVersion.Status.NEW
+
+    @property
+    def register_command(self) -> str:
+        return get_register_pipeline_version_command(self.pipeline_type, self.genome_build)
+
+    @property
+    def warning(self) -> Optional[str]:
+        label = f"{self.pipeline_type.label} ({self.genome_build})"
+        if self.installed is None:
+            return f"{label}: {self.installed_str}"
+        if self.active is None:
+            return (f"{label}: enabled, but no version is registered, so no runs are created. Register the "
+                    f"installed {self.installed_str} on the annotation runs page, or: {self.register_command}")
+        if self.needs_registering:
+            return (f"{label}: installed {self.installed_str} is not registered (ACTIVE is {self.active}), so its "
+                    f"runs are refused. Register it on the annotation runs page, or: {self.register_command}, "
+                    f"then promote it there")
+        if self.needs_promoting:
+            return (f"{label}: installed {self.installed_str} is registered as NEW (ACTIVE is {self.active}), so "
+                    f"its runs are refused. Promote it on the annotation runs page")
+        if not self.registered.is_active:
+            # Not offered for promotion: its runs are already FINISHED, so the scheduler would re-run nothing and
+            # leave the later version's values in place
+            return (f"{label}: installed {self.installed_str} is a historical version (ACTIVE is {self.active}), "
+                    f"so its runs are refused. Install the ACTIVE version, or a newer one and register it")
+        return None
 
 
 class AnnotationPipelineRunner(abc.ABC):
@@ -49,6 +110,11 @@ class AnnotationPipelineRunner(abc.ABC):
             operator-triggered rather than per-run. """
         raise NotImplementedError(f"{self.pipeline_type} is not a versioned pipeline")
 
+    def get_example_command(self, genome_build) -> Optional[list[str]]:
+        """ The tool's command line as current settings build it, with placeholder paths - what the annotation
+            versions page shows. None for a pipeline with no external command. """
+        return None
+
     def get_or_create_current_version(self, genome_build) -> tuple[AnnotationPipelineVersion, bool]:
         """ Register the installed tool as an AnnotationPipelineVersion, as
             get_or_create_variant_annotation_version_from_current_vep does for VEP.
@@ -64,6 +130,23 @@ class AnnotationPipelineRunner(abc.ABC):
         return AnnotationPipelineVersion.objects.get_or_create(
             pipeline_type=self.pipeline_type, genome_build=genome_build,
             defaults={"status": status}, **kwargs)
+
+    def get_installed_tool_version(self, genome_build) -> InstalledToolVersion:
+        """ The installed tool and the versions registered for genome_build. Shells out to the tool. """
+        installed = None
+        read_error = None
+        registered = None
+        try:
+            installed = self.get_current_tool_version(genome_build)
+        except OSError as e:
+            read_error = str(e)
+        if installed is not None:
+            registered = AnnotationPipelineVersion.objects.filter(
+                pipeline_type=self.pipeline_type, genome_build=genome_build, **installed).first()
+        return InstalledToolVersion(
+            pipeline_type=self.pipeline_type, genome_build=genome_build, installed=installed,
+            read_error=read_error, active=AnnotationPipelineVersion.get_active(self.pipeline_type, genome_build),
+            registered=registered)
 
     def check_tool_version(self, annotation_run):
         """ Refuse to run when the installed tool isn't the version this run was scheduled against, as
@@ -109,7 +192,7 @@ class AnnotationPipelineRunner(abc.ABC):
         vcf_dump_filename = annotation_run.get_dump_filename(dump_dir=dump_dir, task_token=task_token)
         annotation_run.dump_start = timezone.now()
         annotation_run.vcf_dump_filename = vcf_dump_filename
-        annotation_run.save()
+        self.save_if_owner(annotation_run)
 
         logging.info("Dumping %s variants for %s", self.pipeline_type, annotation_run)
         if os.path.exists(vcf_dump_filename):
@@ -124,8 +207,17 @@ class AnnotationPipelineRunner(abc.ABC):
 
         annotation_run.dump_count = vcf_dump_count
         annotation_run.dump_end = timezone.now()
-        annotation_run.save()
+        self.save_if_owner(annotation_run)
         return vcf_dump_count
+
+    @staticmethod
+    def save_if_owner(annotation_run):
+        """ Saves during dump / annotate, which can outlive the lease: raises rather than write over the run a
+            reclaim handed to another attempt (#1658). An external dump holds no task_id, which matches the
+            unleased run. """
+        if not annotation_run.save_if_owner(annotation_run.task_id):
+            raise RuntimeError(f"AnnotationRun {annotation_run.pk} was reclaimed - task {annotation_run.task_id} "
+                               "no longer owns it")
 
     @abc.abstractmethod
     def annotate(self, annotation_run, lease_heartbeat=None):
@@ -169,7 +261,8 @@ class PipelineDef:
     def __init__(self, runner: AnnotationPipelineRunner,
                  depends_on: Optional[VariantAnnotationPipelineType] = None,
                  blocks_vcf_import: bool = True,
-                 enabled_setting: Optional[str] = None):
+                 enabled_setting: Optional[str] = None,
+                 worker_queue_setting: Optional[str] = None):
         self.runner = runner
         # Must be FINISHED on the same AnnotationRangeLock before this may launch. Supplementary
         # pipelines update the VariantAnnotation rows a VEP pipeline wrote, so they queue behind it.
@@ -179,6 +272,9 @@ class PipelineDef:
         self.blocks_vcf_import = blocks_vcf_import
         # Settings flag gating whether the scheduler creates runs of this type at all.
         self.enabled_setting = enabled_setting
+        # Settings name of the celery queue annotate_variants runs this pipeline's tool on, when not
+        # annotation_workers. The dispatcher gives each queue its own budget, sized from its live pool.
+        self.worker_queue_setting = worker_queue_setting
 
     @property
     def pipeline_type(self) -> VariantAnnotationPipelineType:
@@ -187,6 +283,12 @@ class PipelineDef:
     @property
     def enabled(self) -> bool:
         return self.enabled_setting is None or bool(getattr(settings, self.enabled_setting))
+
+    @property
+    def worker_queue(self) -> str:
+        if self.worker_queue_setting:
+            return getattr(settings, self.worker_queue_setting)
+        return ANNOTATION_WORKERS_QUEUE
 
     def __str__(self):
         return f"PipelineDef({VariantAnnotationPipelineType(self.pipeline_type).label})"

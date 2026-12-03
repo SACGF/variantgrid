@@ -1,6 +1,6 @@
 import os
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Optional, Union
 
@@ -118,6 +118,8 @@ class RunVCF:
     vcf: Optional[VCF]
     can_view: bool
     label: Optional[str] = None
+    # Earlier VCFs this one replaced, newest first, through every re-send - they no longer have a run link of their own (#2929)
+    replaced_vcfs: list[VCF] = field(default_factory=list)
 
     @property
     def is_joint_called(self) -> bool:
@@ -168,19 +170,36 @@ def _get_sequencing_run_vcfs(sequencing_run: SequencingRun, sample_sheet, user) 
     for single_sample_vcf in ss_vcf_qs.select_related("backendvcf__uploaded_vcf__vcf"):
         single_sample_vcfs[single_sample_vcf.pk] = run_vcf(single_sample_vcf, single_sample_vcf.vcf)
 
-    return {
+    run_vcfs = {
         "multi_sample_vcfs": multi_sample_vcfs,
         "sequencing_sample_vcfs": dict(sequencing_sample_vcfs),
         "single_sample_vcfs": single_sample_vcfs,
     }
+    _add_replaced_vcfs(run_vcfs)
+    return run_vcfs
+
+
+def _iter_run_vcfs(run_vcfs: dict):
+    """ Every RunVCF from _get_sequencing_run_vcfs """
+    yield from run_vcfs["multi_sample_vcfs"]
+    yield from run_vcfs["single_sample_vcfs"].values()
+    for sample_run_vcfs in run_vcfs["sequencing_sample_vcfs"].values():
+        yield from sample_run_vcfs
+
+
+def _add_replaced_vcfs(run_vcfs: dict):
+    run_vcf_by_vcf_id = defaultdict(list)
+    for run_vcf in _iter_run_vcfs(run_vcfs):
+        if run_vcf.vcf:
+            run_vcf_by_vcf_id[run_vcf.vcf.pk].append(run_vcf)
+    for vcf_id, earlier_vcfs in VCF.get_earlier_vcfs(run_vcf_by_vcf_id).items():
+        for run_vcf in run_vcf_by_vcf_id[vcf_id]:
+            run_vcf.replaced_vcfs = earlier_vcfs
 
 
 def _get_run_upload_pipelines_qs(run_vcfs: dict) -> QuerySet[UploadPipeline]:
     """ The import pipelines of the run's VCFs (from _get_sequencing_run_vcfs) """
-    all_run_vcfs = [*run_vcfs["multi_sample_vcfs"], *run_vcfs["single_sample_vcfs"].values()]
-    for sample_run_vcfs in run_vcfs["sequencing_sample_vcfs"].values():
-        all_run_vcfs.extend(sample_run_vcfs)
-    vcf_ids = {run_vcf.vcf.pk for run_vcf in all_run_vcfs if run_vcf.vcf}
+    vcf_ids = {run_vcf.vcf.pk for run_vcf in _iter_run_vcfs(run_vcfs) if run_vcf.vcf}
     return UploadPipeline.objects.filter(uploadedvcf__vcf__in=vcf_ids)
 
 
@@ -349,7 +368,8 @@ def view_sequencing_run(request, sequencing_run_id, tab=None):
         context['has_sequencing_sample_data'] = has_sequencing_sample_data
         context["sequencing_samples"] = sample_sheet.sequencingsample_set.order_by("sample_number").select_related(
             "enrichment_kit",
-        ).prefetch_related("samplefromsequencingsample_set__sample__patient", "sequencingsampledata_set")
+        ).prefetch_related("samplefromsequencingsample_set__sample__patient",
+                           "samplefromsequencingsample_set__sample__vcf", "sequencingsampledata_set")
         run_vcfs = _get_sequencing_run_vcfs(sequencing_run, sample_sheet, request.user)
         context.update(run_vcfs)
         if settings.UPLOAD_ENABLED:

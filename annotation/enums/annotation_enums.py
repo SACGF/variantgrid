@@ -157,10 +157,18 @@ class VEPCustom(models.TextChoices):
 
 
 class VEPSkippedReason(models.TextChoices):
+    """ Why a variant has no VEP annotation. ALWAYS_TOO_LONG is a kind of variant VEP is never given (a whole
+        chromosome, @see snpdb.whole_chromosome_variants), so unlike TOO_LONG - an SV over the size cap, which
+        depends on the call - it is expected and not warned about (#2940) """
     UNKNOWN_CONTIG = 'c', "Unknown Contig"
     INCOMPLETE = 'i', "Incomplete"
     UNKNOWN = 'u', "Unknown"
     TOO_LONG = 'l', "Too Long"
+    ALWAYS_TOO_LONG = 'a', "Always Too Long"
+
+
+# Never dumped for VEP, so gene overlaps are resolved locally (#1271)
+VEP_TOO_LONG_REASONS = (VEPSkippedReason.TOO_LONG, VEPSkippedReason.ALWAYS_TOO_LONG)
 
 
 class ClinVarReviewStatus(models.TextChoices):

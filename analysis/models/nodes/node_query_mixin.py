@@ -20,7 +20,6 @@ from annotation.annotation_version_querysets import get_variant_queryset_for_ann
 from library.django_utils.database_utils import queryset_to_sql
 from library.django_utils.major_operation import planner_join_collapse_limit
 from library.log_utils import log_traceback
-from library.utils import add_exception_note
 from snpdb.enums import ProcessingStatus
 from snpdb.models import Contig, VariantCollection
 from snpdb.variant_collection import write_sql_to_variant_collection
@@ -45,8 +44,7 @@ def queryset_to_pk_in_q(qs: QuerySet) -> Q:
         We render to RawSQL, capturing the compiled SQL + params (incl. the partition table rewrite the
         TransformerQuerySet applies in as_sql), so it runs as a single DB-side semi-join. RawSQL also keeps
         arg_q_dict picklable for the q-cache cache.set: a live TransformerQuerySet embedded in the Q is
-        unpicklable (closure-local compiler classes) which previously forced the materialise-to-list
-        workaround (issue #546, #240, ad35a7fb1). """
+        unpicklable (closure-local compiler classes) (issue #546, #240). """
     pk_qs = qs.values_list("pk", flat=True)
     sql, params = pk_qs.query.sql_with_params()
     return Q(pk__in=RawSQL(sql, params))
@@ -87,7 +85,7 @@ def annotate_and_filter_queryset(qs: QuerySet, a_kwargs: dict, arg_q_dict: dict)
             try:
                 qs = qs.filter(q)
             except FieldError as fe:
-                add_exception_note(fe, f"annotation kwarg: {k}: {q=}.")
+                fe.add_note(f"annotation kwarg: {k}: {q=}.")
                 raise
 
     q_list = []

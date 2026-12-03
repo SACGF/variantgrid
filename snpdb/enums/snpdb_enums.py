@@ -3,7 +3,8 @@ snpdb's enums, and the classification enums that apps below classification also 
 lifecycles (ImportStatus, ProcessingStatus, DataState), where uploads came from (ImportSource), allele linking
 (AlleleOrigin, AlleleConversionTool, AlleleOriginFilterDefault), contig roles (SequenceRole - including the
 gene-level fake contig), sample and file kinds, the grid's built-in and per-tag filter keys
-(BuiltInFilters, TagFilter), lab membership roles (LabUserRole), grid loading animations, and the user award scale.
+(BuiltInFilters, TagFilter), lab membership roles (LabUserRole) and lab requests (LabRequestStatus), grid loading
+animations, the user award scale, and what kinds of calls a VCF holds (VariantContent).
 Codes are stored in the database: add values, never renumber. Zygosity lives in patients/enums/patients_enums.py.
 
 AlleleOriginBucket and the ClinicalSignificance / SomaticClinicalSignificance value helpers live here so apps
@@ -344,11 +345,13 @@ class AlleleConversionTool(models.TextChoices):
     PICARD = "PC", "Picard LiftoverVCF"
     CROSSMAP = "CM", "CrossMap"
     BCFTOOLS_LIFTOVER = "BL", "BCFtools/liftover"
+    WHOLE_CHROMOSOME = "WC", "Same chromosome"  # @see snpdb.whole_chromosome_variants
 
     @classmethod
     def vcf_tuples_in_destination_build(cls, conversion_tool):
         IN_DEST_BUILD = {
             cls.SAME_CONTIG: True,
+            cls.WHOLE_CHROMOSOME: True,
             cls.CLINGEN_ALLELE_REGISTRY: True,
             cls.DBSNP: True,
             cls.NCBI_REMAP: False,
@@ -427,6 +430,12 @@ class LabUserRole(TextChoices):
     USER = "user", "User"
 
 
+class LabRequestStatus(TextChoices):
+    PENDING = "P", "Pending"
+    APPROVED = "A", "Approved"
+    REJECTED = "R", "Rejected"
+
+
 class GridLoadingAnimation(models.TextChoices):
     """ DNA "reading" animations shown (randomly) while a node's variant grid loads.
         Values are the menu ids - the front end (analysis.js) maps these to VGLoaders ids. """
@@ -440,3 +449,43 @@ class GridLoadingAnimation(models.TextChoices):
 DEFAULT_GRID_LOADING_ANIMATIONS = [GridLoadingAnimation.FLOWCELL.value,
                                    GridLoadingAnimation.RIPPLE.value,
                                    GridLoadingAnimation.PILEUP.value]
+
+
+class CytobandLevel(models.TextChoices):
+    """ ISCN's hierarchy, each level spanning the ones below it: arm 'p', region 'p3', band 'p36',
+        sub-band 'p36.3', sub-sub-band 'p36.33' (or finer, eg 'q11.221') """
+    ARM = 'A', 'Arm'
+    REGION = 'R', 'Region'
+    BAND = 'B', 'Band'
+    SUB_BAND = 'S', 'Sub-band'
+    SUB_SUB_BAND = 'SS', 'Sub-sub-band'
+
+
+class VariantContent(models.TextChoices):
+    """ What kind of calls a VCF holds, from its samples' stats - the chips on the VCF and sample pages and
+        grids, and the dots on an analysis node's VCF chip (#2759).
+        CNV and SV are both symbolic alts: a CNV caller's VCF declares a copy number field, an SV caller's
+        doesn't (@see CohortGenotypeStats.get_variant_contents) """
+    SMALL = "small", "Small"
+    CNV = "cnv", "CNV"
+    SV = "sv", "SV"
+    WHOLE_CHROMOSOME = "chrom_cn", "Chrom CN"
+    FUSION = "fusion", "Fusion"
+    GENE_COPY_NUMBER = "gene_cn", "Gene CN"
+    SPLICE = "splice", "Splice"
+
+    @property
+    def description(self) -> str:
+        return VARIANT_CONTENT_DESCRIPTIONS[self]
+
+
+# Shown in tooltips, which render as HTML - so a symbolic alt is named without its angle brackets
+VARIANT_CONTENT_DESCRIPTIONS = {
+    VariantContent.SMALL: "SNVs and indels written out as ref and alt sequence",
+    VariantContent.CNV: "Copy number calls: DEL / DUP / CNV from a caller that reports copy number",
+    VariantContent.SV: "Structural variants: DEL / DUP / INV from a caller that doesn't report copy number",
+    VariantContent.WHOLE_CHROMOSOME: "Whole chromosome gains and losses",
+    VariantContent.FUSION: "Gene fusions",
+    VariantContent.GENE_COPY_NUMBER: "Gene-level copy number gains and losses",
+    VariantContent.SPLICE: "Gene-level splice variants",
+}

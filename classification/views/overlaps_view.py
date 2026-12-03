@@ -369,12 +369,12 @@ class OverlapDownloadRow(ExportRow):
 
     @export_column("Values")
     def values(self):
-        return ", ".join(self.overlap.relevant_values())
+        return ", ".join([val.value for val in self.overlap.relevant_values()])
 
     @export_column("Next Step", categories={"outstanding": True})
     def next_step(self):
-        relevant = [x for x in self.overlap.contributions_list if x.classification_grouping and x.classification_grouping.lab_id in self.lab_picker.lab_ids]
-        if next_steps := list(self.overlap.overlapcontributionnextstep_set.filter(contribution__in=relevant).all()):
+        relevant_ids = {x.pk for x in self.overlap.contributions_list if x.classification_grouping and x.classification_grouping.lab_id in self.lab_picker.lab_ids}
+        if next_steps := [x for x in self.overlap.next_steps if x.contribution_id in relevant_ids]:
             return max(x.next_step for x in next_steps).label
         return ""
 
@@ -417,7 +417,9 @@ def download_overlaps(request, lab_id: str):
 
     # only look at discordant overlaps
     if solved_mode:
-        qs = qs.filter(Q(overlap_override_status__ne=OverlapOverrideStatus.NO_OVERRIDE) | Q(overlap_max_ever_status__gte=OverlapStatus.TIER_1_VS_TIER_2_DIFFERENCES))
+        qs = qs.filter(
+            Q(overlap_max_ever_status__gte=OverlapStatus.MAJOR_DIFFERENCES, overlap_status__lt=OverlapStatus.MAJOR_DIFFERENCES) |
+            Q(overlap_override_status__ne=OverlapOverrideStatus.NO_OVERRIDE))
         qs = qs.filter(overlap_status__gte=OverlapStatus.SINGLE_SUBMITTER)  # don't show overlaps that everyone withdrew from
     else:
         qs = qs.filter(overlap_status__gte=OverlapStatus.TIER_1_VS_TIER_2_DIFFERENCES).filter(
@@ -428,16 +430,16 @@ def download_overlaps(request, lab_id: str):
         OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
             overlap=OuterRef('pk')
         ).annotate(max_status=Max('next_step')).values_list('max_status')[:1]
-    ))
+    )).filter(skew_status__gt=TriageNextStep.NOT_INVOLVED)
 
     qs = qs.order_by("-overlap_status", "-skew_status", "-overlap_status_change_timestamp", "-overlap_override_status")
 
-    qs = qs.prefetch_related("overlapcontributionnextstep_set")
+    qs = qs.with_contributions()
     categories = {"solved": solved_mode, "outstanding": not solved_mode}
 
     return OverlapDownloadRow.streaming_csv(
         data=qs.iterator(chunk_size=1000),
-        filename=f"discordance_reports_{'solved' if solved_mode else 'outstanding'}",
+        filename=f"Overlaps_{'solved' if solved_mode else 'outstanding'}",
         export_tweak=ExportTweak(categories=categories),
         transformer=lambda x: OverlapDownloadRow(x, lab_picker)
     )

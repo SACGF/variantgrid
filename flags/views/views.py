@@ -75,6 +75,7 @@ class FlagHelper:
         self.flag_comments: dict[Any, CommentDetails] = {}
         self.users: dict[int, User] = {}
         self.created_flag_id: Optional[int] = None
+        self._permission_levels: dict[int, FlagPermissionLevel] = {}
 
         self._include_collections = False
         self._include_flag_types = False
@@ -88,9 +89,9 @@ class FlagHelper:
 
     def include_just_closed(self):
         now = timezone.now()
-        yesterday = now - datetime.timedelta(minutes=2)
+        closed_since = now - datetime.timedelta(minutes=2)
         recently_closed_ids = FlagComment.objects.filter(
-            created__gte=yesterday,
+            created__gte=closed_since,
             flag__collection__in=self.flag_collections).exclude(flag__resolution__status=FlagStatus.OPEN)\
             .values_list('flag', flat=True).distinct()
 
@@ -158,15 +159,18 @@ class FlagHelper:
         comments = [comment for comment in comments if self.is_viewable_flag(comment.flag)]
         for comment in comments:
             since = max(since, comment.created)
-
-            if self.is_viewable_flag(comment.flag):
-                self.include_comment(comment, detailed=True)
+            self.include_comment(comment, detailed=True)
         self.since = since
+
+    def _permission_level(self, collection: FlagCollection) -> FlagPermissionLevel:
+        if (level := self._permission_levels.get(collection.pk)) is None:
+            level = self._permission_levels[collection.pk] = collection.permission_level(self.user)
+        return level
 
     def is_viewable_flag(self, flag: Flag) -> bool:
         if flag.user_private and \
-            flag.user != self.user and \
-            flag.collection.permission_level(self.user) < FlagPermissionLevel.OWNER:
+            flag.user_id != self.user.pk and \
+            self._permission_level(flag.collection) < FlagPermissionLevel.OWNER:
             return False
         return True
 
@@ -187,15 +191,6 @@ class FlagHelper:
             comments = flag.flagcomment_set.order_by('created')
             for comment in comments:
                 self.include_comment(flag_comment=comment, detailed=True)
-            # previously included first and last comment for tooltips
-            # but made syncing difficult
-            """
-            else:
-                if comments:
-                    comments = comments.all()
-                    self.include_comment(flag_comment=comments.first())
-                    self.include_comment(flag_comment=comments.last())
-            """
         self.include_user(flag.user)
 
     def include_flag_type(self, flag_type: FlagType):
@@ -251,8 +246,6 @@ class FlagHelper:
                     'id': flag_collection.id,
                     'user_permission': permission_level.level,
                     'context': flag_collection.context_id,
-                    # TODO watching isn't currently used
-                    #'watching': flag_collection.unseen_flag_activity(user=self.user)
                 }
                 json_entry = {**json_entry, **flag_collection.extra_info}
                 flag_collections_json.append(json_entry)
@@ -374,7 +367,10 @@ class FlagsView(APIView):
                                      description="Comma-separated FlagCollection ids")]
     )
     def get(self, request, **kwargs) -> Response:
-        pks = kwargs.get('flag_collection_id').split(',')
+        try:
+            pks = [int(pk) for pk in kwargs.get('flag_collection_id').split(',')]
+        except ValueError:
+            return Response({'error': 'Invalid flag collection id'}, status=400)
         fcs = FlagCollection.objects.filter(pk__in=pks).select_related("context")
         fcs = viewable_flag_collections(fcs, request.user)
 
@@ -470,12 +466,18 @@ class FlagView(APIView):
                 resolution = FlagResolution.objects.get(pk=resolution)
         except FlagResolution.DoesNotExist:
             return Response({'error': 'Invalid resolution'}, status=400)
+        if resolution and not f.flag_type.has_resolution(resolution):
+            return Response({'error': 'Invalid resolution'}, status=400)
+
+        comment = None
+        if f.flag_type.comments_enabled:
+            comment = empty_to_none(data.get('comment'))
 
         try:
             f.flag_action(
                 user=request.user,
                 resolution=resolution,
-                comment=empty_to_none(data.get('comment')))
+                comment=comment)
         except PermissionError as pe:
             raise PermissionDenied() from pe
 

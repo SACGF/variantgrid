@@ -9,21 +9,30 @@ tracked the way Django's test runner does it: Template._render is swapped for th
 for the duration of the request.
 """
 import re
+import subprocess
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from importlib import import_module
+from unittest import mock
 
+import requests
+import rollbar
 from bs4 import BeautifulSoup
+from celery.app.base import Celery
+from django.conf import settings
+from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.auth.models import User
 from django.db import connection, transaction
 from django.template import Template
-from django.test import Client
+from django.test import Client, override_settings
 from django.test.signals import template_rendered
 from django.test.utils import CaptureQueriesContext, instrumented_test_render
 from django.urls import NoReverseMatch, reverse
 
 from library.django_utils.unittest_utils import _normalize_sql, production_query_count
 from library.guardian_utils import all_users_group
+from snpdb.models.models import Lab
 
 AGENT_USERNAME = "claude_agent"
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -77,6 +86,52 @@ def create_agent_user() -> tuple[User, bool]:
         user.save()
     user.groups.add(all_users_group())
     return user, created
+
+
+def agent_session_key(user: User, expiry_seconds: int) -> str:
+    """ A logged-in session for user in the configured SESSION_ENGINE (the cache backend here, where a db
+        SessionStore would never be found), for a browser to send as its sessionid cookie """
+    session = import_module(settings.SESSION_ENGINE).SessionStore()
+    session[SESSION_KEY] = str(user.pk)
+    session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
+    session[HASH_SESSION_KEY] = user.get_session_auth_hash()
+    session.set_expiry(expiry_seconds)
+    session.create()
+    return session.session_key
+
+
+def render_user(username: str = AGENT_USERNAME, session_hours: int | None = None) -> str:
+    """ `vg user`: the agent user (created if missing) or an existing user, their labs, and optionally a session
+        key for a headless browser. Only the agent user is ever created """
+    if username == AGENT_USERNAME:
+        user, created = create_agent_user()
+    else:
+        user, created = get_agent_user(username), False
+    labs = Lab.valid_labs_qs(user).select_related("organization").order_by("group_name")
+    lines = [f"username: {user.username}" + (" (created)" if created else ""),
+             f"pk: {user.pk}",
+             f"is_superuser: {user.is_superuser}",
+             "labs:" + ("" if labs else " none")]
+    lines += [f"  {lab.group_name}  (lab {lab.pk}, {lab.organization.name or 'no organization'})" for lab in labs]
+    if session_hours is not None:
+        key = agent_session_key(user, session_hours * 3600)
+        lines.append(f"session_key: {key}")
+        lines.append(f"  send as the {settings.SESSION_COOKIE_NAME} cookie; expires in {session_hours}h")
+    return "\n".join(lines)
+
+
+def quiet_side_effects(block_subprocesses: bool = True) -> ExitStack:
+    """ Everything a view could send off the box, stubbed: celery's send_task, Rollbar, outgoing POSTs (Slack,
+        ClinVar submission), email and (optionally) subprocesses """
+    stack = ExitStack()
+    stack.enter_context(mock.patch.object(Celery, "send_task"))
+    stack.enter_context(mock.patch.object(rollbar, "report_exc_info"))
+    stack.enter_context(mock.patch.object(rollbar, "report_message"))
+    stack.enter_context(mock.patch.object(requests, "post"))
+    if block_subprocesses:
+        stack.enter_context(mock.patch.object(subprocess, "Popen", side_effect=OSError("no subprocesses while crawling")))
+    stack.enter_context(override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"))
+    return stack
 
 
 @contextmanager

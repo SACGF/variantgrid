@@ -81,8 +81,9 @@ chord, because a chord produces endless `celery.chord_unlock` retries (#175).
 `upload/tasks/vcf/genotype_vcf_tasks.py:ImportCreateVCFModelForGenotypeVCFTask` reads only the header with cyvcf2 and
 calls `upload/vcf/vcf_import.py:create_vcf_from_vcf`, which reuses or creates the `UploadedVCF`, creates the
 `snpdb` VCF with the raw header saved immediately (so a crash later still leaves something to inspect), resolves the
-build, configures INFO/FORMAT/FILTER models and samples from the header (`configure_vcf_from_header`), links SeqAuto
-data when the deployment has it (`create_backend_vcf_links`, `link_samples_and_vcfs_to_sequencing`) and assigns any
+build, configures INFO/FORMAT/FILTER models and samples from the header (`configure_vcf_from_header`), sends
+`upload/signals/signals.py:uploaded_vcf_configured_signal`, on which seqauto links its records when the deployment
+has them (`seqauto/upload_links.py:link_uploaded_vcf_to_sequencing`), and assigns any
 extraction metadata (`assign_sample_extractions`). `upload/vcf/vcf_import.py:resolve_genome_build` orders the evidence:
 contig lengths in the header (`vcf_detect_genome_build_from_header`), then the build the submitter declared as upload
 metadata, then the build configured for the VCF's `##source` in `VCFSourceSettings`, then the only annotated build on a
@@ -152,9 +153,10 @@ reaches FINISH (#1116).
 processor with `upload/vcf/vcf_import.py:genotype_vcf_processor_factory` (`BulkGenotypeVCFProcessor` when the VCF has
 samples, `upload/vcf/bulk_no_genotype_vcf_processor.py` otherwise) and looping `upload/vcf/vcf_import.py:import_vcf_file`.
 `upload/vcf/bulk_genotype_vcf_processor.py:BulkGenotypeVCFProcessor.process_entry` converts each record to its internal
-form (`AbstractBulkVCFProcessor.get_ref_alt_svlen`, which also forces negative SVLEN on `<DEL>` because Manta writes
-positive ones, #1245), and holds records until the locus changes (`finished_locus`) because a decomposed multi-allelic
-spreads one sample's allele depths over several rows and the reference depth has to be summed across them.
+form (`AbstractBulkVCFProcessor.get_ref_alt_svlen`, through the
+`snpdb/vcf_utils.py:vcf_get_ref_alt_svlen_and_modification` the unknown-variant step also reads with, which forces
+negative SVLEN on `<DEL>` because Manta writes positive ones, #1245), and holds records until the locus changes
+(`finished_locus`) because a decomposed multi-allelic spreads one sample's allele depths over several rows and the reference depth has to be summed across them.
 `BulkGenotypeVCFProcessor.batch_process_check` resolves the accumulated hashes to variant ids in one query, raises the
 pipeline's max variant (`AbstractBulkVCFProcessor.set_max_variant`), and calls `process_cohort_genotypes`, which drops
 duplicate variant ids (a `RMDUP` ModifiedImportedVariant each, since bcftools could not), splits rows into the common and
@@ -268,6 +270,6 @@ stalled preprocess. `vg status` shows the queue depth.
 them under `UploadPipeline.get_pipeline_processing_dir`, and retry deletes them before re-running, so read the
 sub-step `output_text` on the pipeline page first.
 
-`create_backend_vcf_links` raises when a SeqAuto deployment receives a VCF whose `path` matches no registered
+`seqauto/upload_links.py:create_backend_vcf_links` raises when a SeqAuto deployment receives a VCF whose `path` matches no registered
 `SingleSampleVCF` or `JointCalledVCF`; on non-SeqAuto deployments the same `path` is ignored entirely, so a client
 sending `path` behaves differently per server.

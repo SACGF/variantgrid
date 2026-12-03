@@ -40,7 +40,8 @@ Postgres connections and a temp `IMPORT_PROCESSING_DIR` (#928, #1856).
 ### A request
 
 `variantgrid/urls.py` mounts the project views, the admin, DRF-spectacular's `/api/schema|docs|redoc`,
-`/api/v1/capabilities`, then loops `APPS_WITH_URLS`, including `<app>/` only when the app is installed and
+`/api/v1/capabilities`, then loops `APPS_WITH_URLS` plus any installed app whose AppConfig sets `variantgrid_urls = True`
+(an app from another repo, e.g. sapath, registering itself), including `<app>/` only when the app is installed and
 `URLS_APP_REGISTER[app]` is truthy - Shariant switches off analysis, pathtests, pedigree and seqauto this way. Inside an
 app, `variantgrid/perm_path.py:path` replaces Django's `path` so a named URL whose `URLS_NAME_REGISTER` entry is False
 (or whose `URLS_NAME_REGISTER_SETTINGS` feature setting is off - `variantgrid/perm_path.py:url_name_enabled`) is
@@ -63,11 +64,14 @@ several entries conditional on settings (`SYNC_DETAILS` enabled, sapath installe
 `DISCORDANCE_EMAIL`, `MME_ENABLED`, somalier, `SERVER_MIN_DISK_WARNING_GIGS`, `HEARTBEAT_URL`). The always-on sweeps are
 the analysis and annotation dispatchers (every minute), condition-text automatch (5 min), pending-extraction reconcile
 (hourly) and a few nightly jobs. Queues, routes and `CELERY_IMPORTS` are in
-`variantgrid/settings/components/celery_settings.py`. Two worker hooks live here:
+`variantgrid/settings/components/celery_settings.py`. Three worker hooks live here:
 `variantgrid/celery.py:limit_worker_address_space` sets `RLIMIT_AS` on pool processes when every queue in the worker's
 `-Q` list has a limit in `CELERY_WORKER_ADDRESS_SPACE_LIMIT_GB` (analysis_workers: 8 GB), so a runaway node load raises
 `MemoryError` rather than invoking the OOM killer; `variantgrid/celery.py:on_task_failure` reports every failure to
-Rollbar except `RollbarIgnoreException`. The crash-loop brake that pauses dispatchers after two quick reboots is
+Rollbar except `RollbarIgnoreException`; `variantgrid/celery.py:dump_stacks_on_fatal_signal` has each pool process's
+faulthandler write its stacks to `CELERY_WORKER_FAULTHANDLER_DIR` if native code kills it (SIGABRT, SIGSEGV - no
+Python traceback, and the daemonised worker's stderr is /dev/null), and the next pool process to start reports the dump
+to Rollbar. The crash-loop brake that pauses dispatchers after two quick reboots is
 configured here (`JOBS_AUTOPAUSE_ON_REBOOT*`) but implemented in `snpdb/signals/jobs_autopause.py`.
 
 ### Tests
@@ -114,8 +118,8 @@ feature checks so one codebase can present the full VariantGrid, locked-down Sha
 wrapping instead of dropping keeps `{% url %}` reversible everywhere, so templates don't break when a page is hidden.
 
 The beat schedule is code, not `django_celery_beat` rows, so which periodic jobs run is decided by the same settings
-that enable the feature. Several comments note `crontab` misbehaving with the timezone, which is why most sweeps use raw
-seconds.
+that enable the feature. A `crontab` entry fires at that hour in `TIME_ZONE` (`app.conf.timezone`); sweeps that run
+every few minutes or hours use raw seconds.
 
 ## Traps
 

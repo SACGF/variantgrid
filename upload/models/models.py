@@ -1,3 +1,11 @@
+"""
+The upload pipeline: `FileUpload` (the file and who sent it), `UploadPipeline` (one per upload - status, progress,
+errors) and its `UploadStep`s (the multi-stage VCF import), plus `UploadedVCF` and the import's record of what
+happened (`VCFImportInfo` subclasses, `ModifiedImportedVariant` for what bcftools normalisation changed, skipped
+contigs). The `UploadData` rows for other file types are in `models_uploaded_files`. A running step holds a lease
+its worker renews, so a lapsed lease means the worker died (`UploadStep.lease_lapsed_q`). Raise `UploadUserError`
+for a bad file: the import fails showing the user why, without an error report.
+"""
 import logging
 import os
 import shutil
@@ -37,15 +45,6 @@ from library.enums.log_level import LogLevel
 from library.log_utils import report_exc_info, report_message
 from library.utils import file_sha256sum
 from library.utils.file_utils import mk_path
-from seqauto.models import (
-    JointCalledVCF,
-    SequencingRun,
-    SingleSampleVCF,
-    VariantCaller,
-    get_samples_by_sequencing_sample,
-)
-from seqauto.models.models_seqauto import SeqAutoRecord
-from seqauto.seqauto_permissions import can_write_seqauto
 from snpdb.enums import ImportSource, ImportStatus, ProcessingStatus
 from snpdb.import_status import set_vcf_and_samples_import_status
 from snpdb.models import VCF, GenomeBuild, SoftwareVersion, Variant, VariantCoordinate
@@ -60,6 +59,8 @@ from upload.enums import (
     VCFImportInfoSeverity,
     VCFPipelineStage,
 )
+from upload.signals.signals import upload_pipeline_failed_signal
+from upload.upload_data import UploadData
 from variantgrid.celery import app
 
 
@@ -114,39 +115,6 @@ class FileUpload(TimeStampedModel):
             msg = f"You do not have permission to access FileUpload pk={self.pk}"
             raise PermissionDenied(msg)
 
-    def check_may_link_to_sequencing_data(self, sequencing_data: str):
-        """ Linking an upload to a seqauto record writes onto sequencing data, so a file sent through the upload page
-            or API needs the seqauto API's write access - command line and SeqAuto imports are run by the server.
-            Raises UploadUserError naming sequencing_data where the upload may not link to it """
-        if self.import_source == ImportSource.WEB_UPLOAD and not can_write_seqauto(self.user):
-            raise UploadUserError(f"You don't have permission to link uploads to {sequencing_data}",
-                                  summary="No permission to link to sequencing data")
-
-    def get_sequencing_record_for_path(self, *seqauto_record_classes: type[SeqAutoRecord]) -> SeqAutoRecord:
-        """ The first record of seqauto_record_classes (in order) for this upload's path - the sequencing file the
-            upload is linked to and writes onto. Raises UploadUserError where there is no such record or the upload
-            may not link to it """
-        for seqauto_record_class in seqauto_record_classes:
-            if record := seqauto_record_class.objects.filter(path=self.path).first():
-                if record.sequencing_run_id:
-                    sequencing_data = f"sequencing run '{record.sequencing_run_id}'"
-                else:
-                    sequencing_data = str(record)
-                self.check_may_link_to_sequencing_data(sequencing_data)
-                return record
-        raise UploadUserError(f"No sequencing data has the path '{self.path}'",
-                              summary="No sequencing data at path")
-
-    def get_sequencing_run_to_link(self, sequencing_run_name: str) -> SequencingRun:
-        """ The registered run a run-level file (TSO500 MetricsOutput / CombinedVariantOutput) names in its
-            metadata - such a file has no path to link it by. Raises UploadUserError where the upload may not
-            link to it or there is no such run """
-        self.check_may_link_to_sequencing_data(f"sequencing run '{sequencing_run_name}'")
-        if sequencing_run := SequencingRun.objects.filter(name=sequencing_run_name).first():
-            return sequencing_run
-        raise UploadUserError(f"No sequencing run named '{sequencing_run_name}'",
-                              summary="No such sequencing run")
-
     def can_write(self, user_or_group: Union[User, Group]) -> bool:
         if isinstance(user_or_group, User):
             return user_or_group.is_superuser or self.user == user_or_group
@@ -164,13 +132,6 @@ class FileUpload(TimeStampedModel):
     def get_filename(self):
         if self.import_source == ImportSource.WEB_UPLOAD:
             filename = self.file_field.path
-            # WEB_UPLOAD files are written by Django via PrivateUploadStorage rooted at UPLOAD_DIR.
-            # Resolve symlinks so a poisoned DB row pointing at a symlink can't escape that root.
-            upload_root = os.path.realpath(settings.UPLOAD_DIR)
-            resolved = os.path.realpath(filename)
-            if not (resolved == upload_root or resolved.startswith(upload_root + os.sep)):
-                raise PermissionDenied(f"FileUpload pk={self.pk} resolves outside UPLOAD_DIR")
-            filename = resolved
         else:
             filename = self.path
         return filename
@@ -190,40 +151,6 @@ class FileUpload(TimeStampedModel):
     def __str__(self):
         description = f"{self.name} ({self.created.astimezone(UserSettingsManager.get_user_timezone())})"
         return description
-
-
-class UploadData(models.Model):
-    """ Data created by processing a FileUpload - one per FileUpload/file_type """
-
-    # Retry-import deletes UploadData so the pipeline re-creates it from the file. Set False where the record
-    # links to data created before the pipeline started, as the pipeline can't make it again
-    created_by_pipeline = True
-
-    class Meta:
-        abstract = True
-
-    def get_data(self):
-        raise NotImplementedError()
-
-    @property
-    def genome_build(self) -> Optional[GenomeBuild]:
-        return None
-
-    def get_upload_context(self) -> dict:
-        """ Dict for displaying upload widget """
-        return {}
-
-    @property
-    def requires_user_input(self) -> bool:
-        """ The import is waiting for the user to set something the file didn't declare (eg the genome build)
-            on the data's page (get_data_url), which finishes the import """
-        return False
-
-    def get_data_url(self) -> Optional[str]:
-        if data := self.get_data():
-            if get_absolute_url := getattr(data, "get_absolute_url", None):
-                return get_absolute_url()
-        return None
 
 
 class UploadUserError(Exception):
@@ -360,6 +287,7 @@ class UploadPipeline(models.Model):
         name = f"import_{self.file_type}_failed"
         filename = self.file_upload.get_filename()
         create_event(user, name, error_message, filename=filename, severity=LogLevel.ERROR)
+        upload_pipeline_failed_signal.send(sender=UploadPipeline, upload_pipeline=self)
 
     def _set_related_data_import_status(self, import_status: ImportStatus):
         if vcf := self.vcf:
@@ -548,6 +476,7 @@ class UploadStep(models.Model):
         progress_status = f"Failure in import step id: {self.pk}, ({self.error_message})"
         qs.update(status=self.status, progress_status=progress_status)
         self.upload_pipeline.error_liftover()
+        upload_pipeline_failed_signal.send(sender=UploadPipeline, upload_pipeline=self.upload_pipeline)
 
     def get_uploaded_vcf(self) -> 'UploadedVCF':
         return self.file_upload.uploadedvcf
@@ -732,49 +661,6 @@ class UploadedVCFPendingAnnotation(models.Model):
             logging.info("UploadedVCF %s still waiting for annotation", self.uploaded_vcf)
 
 
-class BackendVCF(models.Model):
-    """ Link between UploadedVCF (upload) and Filesystem VCF (SeqAuto) """
-    uploaded_vcf = models.OneToOneField(UploadedVCF, on_delete=CASCADE)
-    single_sample_vcf = models.OneToOneField(SingleSampleVCF, null=True, on_delete=CASCADE)
-    joint_called_vcf = models.OneToOneField(JointCalledVCF, null=True, on_delete=CASCADE)
-
-    @property
-    def filesystem_vcf(self):
-        vcfs = [self.joint_called_vcf, self.single_sample_vcf]
-        if all(vcfs):
-            msg = f"{self} has both single_sample_vcf and joint_called_vcf set"
-            raise ValueError(msg)
-        if self.single_sample_vcf:
-            return self.single_sample_vcf
-        if self.joint_called_vcf:
-            return self.joint_called_vcf
-        raise ValueError(f"{self} has neither 'single_sample_vcf' or 'joint_called_vcf' set")
-
-    @property
-    def sample_sheet(self):
-        return self.filesystem_vcf.sample_sheet
-
-    @property
-    def user(self):
-        return self.uploaded_vcf.file_upload.user
-
-    @property
-    def vcf(self):
-        return self.uploaded_vcf.vcf
-
-    @property
-    def variant_caller(self) -> VariantCaller:
-        record = self.single_sample_vcf or self.joint_called_vcf
-        return record.variant_caller
-
-    def get_samples_by_sequencing_sample(self):
-        return get_samples_by_sequencing_sample(self.filesystem_vcf.get_sequencing_samples(), self.vcf)
-
-    def __str__(self):
-        backend = self.single_sample_vcf or self.joint_called_vcf or 'None'
-        return f"BackendVCF: backend: {backend}, uploaded_vcf: {self.uploaded_vcf}"
-
-
 class VCFImportInfo(models.Model):
     objects = InheritanceManager()
     severity = models.CharField(max_length=1, choices=VCFImportInfoSeverity.choices, default=VCFImportInfoSeverity.WARNING)
@@ -793,6 +679,10 @@ class VCFImportInfo(models.Model):
 class SimpleVCFImportInfo(VCFImportInfo):
     ANNOTATION_SKIPPED = "annotation_skipped"
     SVLEN_MODIFIED = "svlen_modified"
+    WHOLE_CHROMOSOME_NEAR_MISS = "whole_chromosome_near_miss"
+    CONFLICTING_GENOTYPES = "conflicting_genotypes"
+    CONFLICTING_GENOTYPES_MESSAGE = ("VCF records that normalise to the same variant had different genotypes (eg a "
+                                     "caller writing an indel at two positions) - kept the first, removed the later")
 
     type = models.TextField()
     has_more_details = models.BooleanField(default=False)
@@ -820,6 +710,11 @@ class SimpleVCFImportInfo(VCFImportInfo):
                                                upload_step=upload_step,
                                                count=count,
                                                **kwargs)
+
+    @staticmethod
+    def add_conflicting_genotypes(count: int, upload_step: UploadStep):
+        SimpleVCFImportInfo.add_message_count(count, SimpleVCFImportInfo.CONFLICTING_GENOTYPES_MESSAGE, upload_step,
+                                              type=SimpleVCFImportInfo.CONFLICTING_GENOTYPES)
 
 
 class ModifiedImportedVariants(VCFImportInfo):
@@ -868,6 +763,9 @@ class ModifiedImportedVariants(VCFImportInfo):
         if num_rmdup := miv_qs.filter(operation=ModifiedImportedVariantOperation.RMDUP).count():
             messages.append(f"{num_rmdup} duplicates removed")
 
+        if num_conflicting := miv_qs.filter(operation=ModifiedImportedVariantOperation.CONFLICTING_DUPLICATE).count():
+            messages.append(f"{num_conflicting} duplicates with a different genotype removed")
+
         if num_shared_locus := miv_qs.filter(operation=ModifiedImportedVariantOperation.SHARED_LOCUS).count():
             messages.append(f"{num_shared_locus} allele frequencies summed across a shared locus")
 
@@ -897,8 +795,9 @@ class ModifiedImportedVariant(models.Model):
     old_variant = models.TextField(null=True)
     old_variant_formatted = models.TextField(null=True)  # consistently format for retrieval
     # What the operation did, where the old_* fields (which are bcftools-shaped) can't say it. Used by
-    # SHARED_LOCUS to record the depths that were summed (so the per-record VAF stays reconstructable)
-    # and by MERGED_RECORDS to list the records that were merged
+    # SHARED_LOCUS to record the depths that were summed (so the per-record VAF stays reconstructable),
+    # by MERGED_RECORDS to list the records that were merged and by CONFLICTING_DUPLICATE for the genotype
+    # columns where the removed record differed from the kept one
     operation_detail = models.TextField(null=True)
 
     class Meta:

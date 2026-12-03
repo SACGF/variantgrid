@@ -1,3 +1,12 @@
+"""
+Genes and transcripts: `HGNC` and UniProt, `GeneSymbol` with its aliases and name resolution
+(`GeneSymbol.resolve_names`), the build-independent `Gene` / `Transcript` identifiers and their per-build
+`GeneVersion` / `TranscriptVersion`, whose cdot JSON in `data` holds exons, coordinates and tags. Also the cdot
+import records, transcript sequence info, LRG, MANE, and protein domains (custom and Pfam). Accessions are stored
+as identifier plus version (ENST00000284274.4 -> transcript, 4); look one up with
+`TranscriptVersion.get_transcript_version`. `GeneSymbol.symbol` has a case-insensitive collation, so a LIKE lookup
+needs `GeneSymbol.get_deterministic_queryset()`.
+"""
 import json
 import os
 import re
@@ -13,7 +22,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import models
-from django.db.models import QuerySet, TextField
+from django.db.models import Count, Max, Min, QuerySet, TextField
 from django.db.models.deletion import CASCADE, SET_NULL
 from django.db.models.functions import Collate, Upper
 from django.db.models.query_utils import Q
@@ -34,11 +43,12 @@ from genes.transcript_sequence_retrieval import FetchedTranscriptSequence, Trans
 from genes.transcripts_utils import get_lrg_and_t
 from library.cache import timed_cache
 from library.constants import DAY_SECS, HOUR_SECS, WEEK_SECS
-from library.django_utils import SortByPKMixin
+from library.django_utils import SortByPKMixin, get_field_counts
 from library.django_utils.django_object_managers import ObjectManagerCachingRequest
 from library.preview_request import PreviewData, PreviewModelMixin
 from library.utils.collection_utils import batch_iterator
 from library.utils.text_utils import clean_string
+from snpdb.enums.snpdb_enums import SequenceRole
 from snpdb.models import GenomicCoordinates, Wiki
 from snpdb.models.models_genome import Contig, GenomeBuild
 
@@ -505,6 +515,8 @@ class CdotDataVersion(TimeStampedModel):
     genome_build = models.ForeignKey(GenomeBuild, on_delete=CASCADE)
     annotation_consortium = models.CharField(max_length=1, choices=AnnotationConsortium.choices)
     cdot_version = models.TextField()
+    # Counting every transcript of a consortium takes seconds, so the annotation page reads this (#2530)
+    transcript_stats = models.JSONField(null=True, blank=True)
 
     class Meta:
         unique_together = ("genome_build", "annotation_consortium")
@@ -516,6 +528,24 @@ class CdotDataVersion(TimeStampedModel):
     def get_version(genome_build: GenomeBuild, annotation_consortium) -> Optional[str]:
         qs = CdotDataVersion.objects.filter(genome_build=genome_build, annotation_consortium=annotation_consortium)
         return qs.values_list("cdot_version", flat=True).first()
+
+    @staticmethod
+    def count_transcript_stats(genome_build: GenomeBuild, annotation_consortium) -> dict:
+        """ Genes, transcripts and transcripts per GeneAnnotationImport url - empty if there are none """
+        gene_versions_qs = GeneVersion.objects.filter(gene__annotation_consortium=annotation_consortium,
+                                                      genome_build=genome_build)
+        transcript_versions_qs = TranscriptVersion.objects.filter(transcript__annotation_consortium=annotation_consortium,
+                                                                  genome_build=genome_build)
+        transcript_stats = {}
+        if (num_genes := gene_versions_qs.count()) and (num_transcripts := transcript_versions_qs.count()):
+            transcript_stats = {"genes": num_genes, "transcripts": num_transcripts,
+                                "import_sources": get_field_counts(transcript_versions_qs, "import_source__url")}
+        return transcript_stats
+
+    def update_transcript_stats(self):
+        self.transcript_stats = self.count_transcript_stats(self.genome_build, self.annotation_consortium)
+        # Leaves 'modified' alone: it's when this cdot version was imported
+        CdotDataVersion.objects.filter(pk=self.pk).update(transcript_stats=self.transcript_stats)
 
     @staticmethod
     def get_installed_versions(genome_builds: Iterable[GenomeBuild], annotation_consortia: Iterable) -> set[Optional[str]]:
@@ -645,19 +675,19 @@ class GeneVersion(models.Model):
 
     @property
     def chrom(self):
-        return self._transcript_extents["chrom"]
+        return self._extents["chrom"]
 
     @property
     def start(self):
-        return int(self._transcript_extents["start"])
+        return int(self._extents["start"])
 
     @property
     def end(self):
-        return int(self._transcript_extents["end"])
+        return int(self._extents["end"])
 
     @property
     def strand(self):
-        return self._transcript_extents["strand"]
+        return self._extents["strand"]
 
     @cached_property
     def coordinate(self) -> str:
@@ -668,32 +698,27 @@ class GeneVersion(models.Model):
             return ""
 
     @cached_property
-    def _transcript_extents(self):
-        """ Stores chroms/min_start/max_end/strands - calculated from all linked TranscriptVersions """
+    def _extents(self) -> dict:
+        if extents := self.get_transcript_extents([self.pk]).get(self.pk):
+            return extents
+        raise ValueError(f"{self}: transcripts not on exactly 1 contig and strand")
 
-        FIELDS = ["contig", "strand"]
-        all_transcripts_data = defaultdict(set)
-        for tv in self.transcriptversion_set.all():
-            for f in FIELDS:
-                all_transcripts_data[f].add(tv.genome_build_data[f])
-            all_transcripts_data["start"].add(tv.start)
-            all_transcripts_data["end"].add(tv.end)
-
-        # Sometimes chrom is a contig so we'll end up with chrom as "3,NC_000003.11" - check only 1 and convert to name
-        chrom_set = all_transcripts_data["contig"]
-        contigs = {self.genome_build.chrom_contig_mappings[chrom] for chrom in chrom_set}
-        if len(contigs) != 1:
-            raise ValueError(f"{self}: 'chrom' ({all_transcripts_data['contig']}) didn't map to exactly 1 contig: '{contigs}'")
-
-        strand_set = all_transcripts_data["strand"]
-        if len(strand_set) != 1:
-            raise ValueError(f"{self}: Not exactly 1 value for 'strand', was: {strand_set}")
+    @staticmethod
+    def get_transcript_extents(gene_version_ids: Iterable[int]) -> dict[int, dict]:
+        """ gene_version_id -> {chrom, start, end, strand} spanning its transcripts (start 0-based, end half-open).
+            Left out: a gene version with no transcripts, or with them on more than one contig or strand
+            (PAR genes, copies on two chromosomes) """
+        tv_qs = TranscriptVersion.objects.filter(gene_version_id__in=gene_version_ids, start__isnull=False)
+        tv_qs = tv_qs.values("gene_version_id", "contig__name", "strand")
+        tv_qs = tv_qs.annotate(span_start=Min("start"), span_end=Max("end")).order_by()
+        spans_by_gene_version = defaultdict(list)
+        for span in tv_qs:
+            spans_by_gene_version[span["gene_version_id"]].append(span)
 
         return {
-            "chrom": contigs.pop().name,
-            "start": min(all_transcripts_data["start"]),
-            "end": max(all_transcripts_data["end"]),
-            "strand": strand_set.pop(),
+            gene_version_id: {"chrom": span["contig__name"], "start": span["span_start"],
+                              "end": span["span_end"], "strand": span["strand"]}
+            for gene_version_id, (span, *others) in spans_by_gene_version.items() if not others
         }
 
     @staticmethod
@@ -800,6 +825,11 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
     data = models.JSONField(null=False, blank=True, default=dict)  # for cdot data
     # cdot release this row's data came from - an import only rewrites rows whose data changed
     modified_cdot_version = models.TextField(null=True, blank=True)
+    # Copied out of data's exons (0-based half-open, as cdot) so position lookups read an index, not the JSON (#2826).
+    # Null for a legacy row with no data for its build. Set from data on save() - @see set_span_from_data
+    start = models.IntegerField(null=True)
+    end = models.IntegerField(null=True)
+    strand = models.CharField(max_length=1, null=True)
 
     @classmethod
     def preview_icon(cls) -> str:
@@ -819,8 +849,31 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         # Some way to find canonical in Ensembl GRCh37?
     }
 
+    SPAN_FIELDS = ("start", "end", "strand")
+
     class Meta:
         unique_together = ("transcript", "version", "genome_build")
+        indexes = [
+            # Covers "transcripts on a contig overlapping a position" without visiting the wide JSON rows
+            models.Index(fields=["contig", "start"], include=["end", "gene_version", "genome_build", "id"],
+                         name="genes_tv_contig_span_idx"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.set_span_from_data()
+        if (update_fields := kwargs.get("update_fields")) is not None and "data" in update_fields:
+            kwargs["update_fields"] = {*update_fields, *self.SPAN_FIELDS}
+        super().save(*args, **kwargs)
+
+    def set_span_from_data(self):
+        """ start/end/strand from the cdot data for this row's build (all None when it has none) """
+        build_data = self.data.get("genome_builds", {}).get(self.genome_build_id) if self.data else None
+        if build_data and (exons := build_data.get("exons")):
+            self.start = exons[0][0]
+            self.end = exons[-1][1]
+            self.strand = build_data.get("strand")
+        else:
+            self.start = self.end = self.strand = None
 
     @cached_property
     def _transcript_regions(self) -> tuple[list, list, list]:
@@ -1153,6 +1206,38 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         return sum(b - a for a, b in intervals)
 
     @classmethod
+    def get_gene_version_ids_in_region(cls, genome_build: GenomeBuild, contig: Contig,
+                                       start: int, end: int) -> QuerySet:
+        """ Distinct gene_version_ids of the build's transcripts on contig overlapping start-end
+            (1-based inclusive, as Cytoband / Locus) """
+        qs = cls.filter_overlapping(cls.objects.filter(genome_build=genome_build, contig=contig), start, end)
+        return qs.order_by().values_list("gene_version_id", flat=True).distinct()
+
+    @staticmethod
+    def filter_overlapping(qs: QuerySet, start: int, end: int) -> QuerySet:
+        """ Narrows a queryset of transcripts to those overlapping start-end (1-based inclusive). The span is
+            0-based half-open, so a transcript overlaps when span_start < end and span_end >= start """
+        return qs.filter(start__lt=end, end__gte=start)
+
+    @classmethod
+    def get_gene_spans(cls, genome_build: GenomeBuild, gene_ids: Iterable[str]) -> list[tuple[str, int, int, int]]:
+        """ (gene_id, contig_id, tx_start, tx_end) for each of the genes' transcripts in the build - 0-based half-open """
+        qs = cls.objects.filter(genome_build=genome_build, gene_version__gene_id__in=gene_ids, start__isnull=False)
+        return list(qs.values_list("gene_version__gene_id", "contig_id", "start", "end"))
+
+    @classmethod
+    def get_gene_symbol_span(cls, genome_build: GenomeBuild,
+                             gene_symbol: 'GeneSymbol') -> Optional[tuple[Contig, int, int]]:
+        """ (contig, start, end) - 1-based inclusive - spanning the symbol's transcripts in the build, on the contig
+            most of them are on (a PAR gene also has Y copies) """
+        qs = cls.objects.filter(genome_build=genome_build, gene_version__gene_symbol=gene_symbol, start__isnull=False)
+        qs = qs.values("contig").annotate(span_start=Min("start"), span_end=Max("end"), num_transcripts=Count("pk"))
+        if span := qs.order_by("-num_transcripts", "contig").first():
+            contig = Contig.objects.get(pk=span["contig"])
+            return contig, span["span_start"] + 1, span["span_end"]  # 0-based half-open
+        return None
+
+    @classmethod
     def data_is_current_cdot_format(cls, genome_build: Optional['GenomeBuild'] = None) -> bool:
         """ Current cdot nests per-build data under a 'genome_builds' key; pre-cdot imports stored a flat
             structure with no 'genome_builds', which makes genome_build_data (and thus HGVS resolution)
@@ -1195,11 +1280,8 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
 
     def get_coordinates(self) -> Optional[GenomicCoordinates]:
         """ Where this transcript sits on the genome for its build, or None if the cdot data lacks it
-            (older imports can be sparse - @see genome_build_data). Reuses the start/end/chrom/strand
-            properties so there's one source of truth for reading the cdot coordinates. """
-        build_data = self.data.get("genome_builds", {}).get(self.genome_build.name)
-        if not (build_data and build_data.get("contig") is not None
-                and build_data.get("exons") and build_data.get("strand") is not None):
+            (older imports can be sparse - @see genome_build_data) """
+        if self.start is None or self.strand is None:
             return None
         return GenomicCoordinates(contig=self.contig, chrom=self.chrom,
                                   start=self.start, end=self.end, strand=self.strand)
@@ -1208,20 +1290,6 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
     def chrom(self):
         raw_contig = self.genome_build_data["contig"]
         return self.genome_build.chrom_contig_mappings[raw_contig].name
-
-    @property
-    def start(self) -> int:
-        exons = self.genome_build_data["exons"]
-        return exons[0][0]
-
-    @property
-    def end(self) -> int:
-        exons = self.genome_build_data["exons"]
-        return exons[-1][1]
-
-    @property
-    def strand(self) -> str:
-        return self.genome_build_data["strand"]
 
     @property
     def coordinates(self):
@@ -1257,13 +1325,24 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         return self.CANONICAL_SCORES.get(self.canonical_tag, 0)
 
     def get_contigs(self) -> set[Contig]:
-        contigs = {self.genome_build_data["contig"]}
-        if other_contigs := self.genome_build_data.get("other_chroms"):
+        """ Every contig of this build the transcript aligns to: its primary contig, the chrY copy of a PAR transcript,
+            alt loci and patches (not ones the build doesn't have). cdot data before 0.2.37 has no 'alt_alignments',
+            only the contigs in 'other_chroms' """
+        build_data = self.genome_build_data
+        contigs = {build_data["contig"]}
+        if alt_alignments := build_data.get("alt_alignments"):
+            contigs.update(alt_alignments)
+        elif other_contigs := build_data.get("other_chroms"):
             contigs.update(other_contigs)
-        return {self.genome_build.chrom_contig_mappings[c] for c in contigs}
+        chrom_contig_mappings = self.genome_build.chrom_contig_mappings
+        return {chrom_contig_mappings[c] for c in contigs if c in chrom_contig_mappings}
+
+    def get_chromosome_contigs(self) -> set[Contig]:
+        """ get_contigs() without alt loci and patches, which most genes with an alternate haplotype are also on """
+        return {c for c in self.get_contigs() if c.role == SequenceRole.ASSEMBLED_MOLECULE}
 
     def get_chromosomes(self) -> set[str]:
-        return {c.name for c in self.get_contigs()}
+        return {c.name for c in self.get_chromosome_contigs()}
 
     def _validate_cdna_match(self) -> list[str]:
         cdna_match_errors = []

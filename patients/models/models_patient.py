@@ -8,17 +8,20 @@ records exist. Patient modifications and imports are audited rows; clinicians an
 complete the set.
 """
 import datetime
+import operator
 import os
+from functools import reduce
 from typing import Optional
 
+import nameparser
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.db.models import Case, F, Q, QuerySet, TextField, Value, When
 from django.db.models.deletion import CASCADE, SET_NULL
-from django.db.models.functions import Concat
+from django.db.models.functions import Concat, Trim
 from django.dispatch.dispatcher import Signal, receiver
 from django.urls.base import reverse
 from django.utils import timezone
@@ -26,10 +29,7 @@ from easy_thumbnails.files import get_thumbnailer
 from guardian.models import GroupObjectPermission, UserObjectPermission
 from model_utils.models import TimeStampedModel
 
-from library.django_utils import (
-    ensure_mutally_exclusive_fields_not_set,
-    single_string_to_first_last_name_q,
-)
+from library.django_utils import ensure_mutally_exclusive_fields_not_set
 from library.django_utils.django_file_system_storage import PrivateUploadStorage
 from library.django_utils.guardian_permissions_mixin import GuardianPermissionsMixin
 from library.enums.file_attachments import AttachmentFileType
@@ -194,6 +194,18 @@ class Patient(GuardianPermissionsMixin, HasPhenotypeDescriptionMixin, Externally
     fake_data = models.ForeignKey(FakeData, null=True, on_delete=CASCADE)
     _deceased = models.BooleanField(null=True, blank=True)
 
+    class Meta:
+        # The least that identifies a patient (#2518) - Patient.match holds the import's stricter rule.
+        # A blank or whitespace-only value counts as missing; isnull is needed as a NULL check passes
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(patient_code__isnull=False, patient_code__regex=r"\S")
+                | Q(last_name__isnull=False, last_name__regex=r"\S"),
+                name="patient_has_code_or_last_name",
+                violation_error_message="A patient needs a patient code or last name",
+            ),
+        ]
+
     @classmethod
     def preview_icon(cls) -> str:
         return "fa-solid fa-user-injured"
@@ -226,6 +238,31 @@ class Patient(GuardianPermissionsMixin, HasPhenotypeDescriptionMixin, Externally
         """ Batch can_write - a record an external manager owns is read only here """
         qs = super().filter_writable_for_user(user, pks=pks)
         return qs.exclude(external_pk__external_manager__can_modify=False)
+
+    @classmethod
+    def filter_visible_with_patient_code(cls, user, patient_code: Optional[str], exclude_pk=None) -> QuerySet:
+        """ Patients the user can see whose code is patient_code, ignoring surrounding whitespace """
+        if not (patient_code and (patient_code := patient_code.strip())):
+            return cls.objects.none()
+        qs = cls.filter_for_user(user).annotate(trimmed_patient_code=Trim("patient_code"))
+        qs = qs.filter(trimmed_patient_code=patient_code)
+        if exclude_pk is not None:
+            qs = qs.exclude(pk=exclude_pk)
+        return qs.order_by("pk")
+
+    @classmethod
+    def validate_patient_code_unused(cls, user, patient_code: Optional[str], exclude_pk=None):
+        """ Patient.match takes the code as the patient's whole identity, so giving a patient a code another
+            patient the user can see already has would break matching (#2518).
+            exclude_pk: the patient being edited. Keeping its own code is allowed even if another patient shares
+            it - rows from before this check (or the CSV import) can, and refusing every save would leave them
+            uneditable rather than fixed; the patient page warns instead """
+        if exclude_pk is not None and patient_code:
+            stored_code = cls.objects.filter(pk=exclude_pk).values_list("patient_code", flat=True).first()
+            if stored_code and stored_code.strip() == patient_code.strip():
+                return
+        if other := cls.filter_visible_with_patient_code(user, patient_code, exclude_pk=exclude_pk).first():
+            raise ValidationError(f"Patient code '{patient_code.strip()}' is already used by Patient:{other.pk}")
 
     @classmethod
     def allow_group_permission_delete(cls) -> bool:
@@ -413,9 +450,7 @@ class Patient(GuardianPermissionsMixin, HasPhenotypeDescriptionMixin, Externally
                                                 ("last name", last_name, patient.last_name)]:
             if row_value and patient_value and row_value.upper() != patient_value.upper():
                 differs.append(label)
-        if isinstance(date_of_birth, datetime.datetime):
-            date_of_birth = date_of_birth.date()
-        elif isinstance(date_of_birth, str):
+        if isinstance(date_of_birth, str):
             date_of_birth = datetime.date.fromisoformat(date_of_birth)
         if date_of_birth and patient.date_of_birth and date_of_birth != patient.date_of_birth:
             differs.append("date of birth")
@@ -707,6 +742,9 @@ class Extraction(GuardianPermissionsMixin, ExternallyManagedModel, PreviewModelM
 
     @classmethod
     def normalize_reference_id(cls, reference_id: Optional[str]) -> Optional[str]:
+        # A blank reference is an unnamed extraction - stored as NULL, as '' would collide on unique_together
+        if not (reference_id and reference_id.strip()):
+            return None
         return normalize_specimen_reference(reference_id)
 
     def save(self, *args, **kwargs):
@@ -996,6 +1034,30 @@ class PatientColumns:
     }
 
 
+def single_string_to_first_last_name_q(single_string):
+    """ Q on first_name/last_name for a free-text name, eg "Dr Jo Smith" - an initial also matches the first name """
+    name = nameparser.HumanName(single_string)
+    if not (name.first or name.last):
+        raise ValueError(f"No name found in '{single_string}'")
+
+    queries = []
+    first_name_queries = []
+    first_name = name.first
+    if first_name:
+        first_name_queries.append(Q(first_name__iexact=first_name))
+
+    last_name = name.last
+    if last_name:
+        queries.append(Q(last_name__iexact=last_name))
+        # If we have the last name, also accept an initial
+        if first_name:
+            first_name_queries.append(Q(first_name__istartswith=first_name[0]))
+
+    if first_name_queries:
+        queries.append(reduce(operator.or_, first_name_queries))
+    return reduce(operator.and_, queries)
+
+
 class Clinician(TimeStampedModel):
     email = models.TextField(null=True, blank=True)
     title = models.CharField(max_length=1, choices=Title.CHOICES, null=True, blank=True)
@@ -1083,7 +1145,7 @@ class PatientRecord(TimeStampedModel):
     patient_family_code = models.TextField(null=True)
     patient_code = models.TextField(null=True)
     patient_first_name = models.TextField(null=True)
-    patient_last_name = models.TextField()
+    patient_last_name = models.TextField(null=True)
     date_of_birth = models.DateField(null=True)
     date_of_death = models.DateField(null=True)
     sex = models.CharField(max_length=1, choices=Sex.choices, null=True)

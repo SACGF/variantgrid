@@ -21,6 +21,10 @@ isn't an inversion is stored as its sequence however long it is (#1708). Those g
 pipeline when their longer allele (ref or alt) reaches VariantAnnotationVersion.explicit_structural_variant_min_size,
 written to VEP and AnnotSV as the sequence. The field is null on versions made before it existed, which route
 explicit variants to STANDARD at any length - so nothing they annotated moves.
+
+A whole chromosome gained or lost (<DUP:CHROM>/<DEL:CHROM>, @see snpdb.whole_chromosome_variants) is a
+STRUCTURAL_VARIANT that VEP is never given (annotation_version_querysets.vep_too_long_q) and AnnotSV is not
+routed: neither can parse the alt, and ranking the genes of a whole chromosome says nothing.
 """
 from typing import Optional
 
@@ -76,7 +80,9 @@ def _symbolic_annotated_as_small_q(structural_variant_min_size: int) -> Q:
 
 
 def _explicit_annotated_as_structural_q(explicit_structural_variant_min_size: int) -> Q:
-    # An explicit variant's end is position + len(ref) - 1, so the ref needs no join to Sequence
+    # An explicit variant's end is position + len(ref) - 1, so the ref needs no join to Sequence. The alt subquery
+    # is planned as a subplan (it sits inside an OR); Sequence's index on Length(seq) gives the planner the row
+    # estimate that keeps it hashed rather than rescanned per variant (#2635)
     q_long_ref = Q(end__gte=F("locus__position") + explicit_structural_variant_min_size - 1)
     long_alts = Sequence.objects.annotate(seq_length=Length("seq")).filter(
         seq_length__gte=explicit_structural_variant_min_size)
@@ -106,5 +112,8 @@ def pipeline_type_variant_q(pipeline_type: VariantAnnotationPipelineType, struct
                            VariantAnnotationPipelineType.ANNOTSV):
         # AnnotSV annotates the same variants VEP's SV pipeline does - a different tool, not a different
         # class of variant. The overlap the docstring above allows for.
-        return q_sv & ~q_gene_level
+        q_sv &= ~q_gene_level
+        if pipeline_type == VariantAnnotationPipelineType.ANNOTSV:
+            q_sv &= ~Variant.get_whole_chromosome_q()
+        return q_sv
     raise ValueError(f"Unrecognised {pipeline_type=}")
