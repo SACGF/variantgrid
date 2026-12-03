@@ -637,6 +637,11 @@ table.variantgrid-datatable {
 			display: flex;
 			flex-shrink: 1;
 			min-width: 0;
+
+			// A name is only cut short when the cell's tags have to share it, so a widened column shows it whole
+			.user-tag-colored {
+				max-width: none;
+			}
 		}
 	}
 
