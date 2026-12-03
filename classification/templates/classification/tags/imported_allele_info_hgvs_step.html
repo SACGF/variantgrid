@@ -4,7 +4,7 @@
 {% if step.diff_from_previous %}
     {% labelled label=step.diffs_label label_css="text-muted" value_css="text-muted" %}<i class="fa-solid fa-arrows-up-down"></i> {{ step.diff_from_previous|separator:', ' }}{% endlabelled %}
 {% endif %}
-{% labelled label=step.label value_css="text-monospace" %}{{ step.html }}{% p_hgvs step.p_hgvs %}{% endlabelled %}
+{% labelled label=step.label value_css="text-monospace" %}{{ step.html }}{% endlabelled %}
 {% if step.error %}
     {% labelled label="c.HGVS Error" value_css="text-danger" %}{{ step.error }}{% endlabelled %}
 {% endif %}
