@@ -46,5 +46,4 @@ class HGVSResolutionStepsTest(TestCase):
         self.assertEqual(normalised.label, "Normalised (GRCh37)")
         self.assertEqual(liftover.label, "Liftover")
         self.assertIsNone(liftover.variant_info)
-        self.assertIsNone(liftover.p_hgvs)
         self.assertEqual(liftover.html, "")

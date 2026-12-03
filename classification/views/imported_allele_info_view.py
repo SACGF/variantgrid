@@ -38,23 +38,20 @@ class ImportedAlleleInfoColumns(DatatableConfig[ImportedAlleleInfo]):
         hgvs: Optional[HGVSDisplay]
         variant_id: Optional[int] = None
         error: Optional[str] = None
-        p_hgvs: Optional[str] = None
 
         if '37' in data.key:
             c_hgvs_str = data.get('grch37__resolved_hgvs')
             variant_id = data.get('grch37__variant')
             error = data.get('grch37__error')
-            p_hgvs = data.get('grch37__p_hgvs')
         elif '38' in data.key:
             c_hgvs_str = data.get('grch38__resolved_hgvs')
             variant_id = data.get('grch38__variant')
             error = data.get('grch38__error')
-            p_hgvs = data.get('grch38__p_hgvs')
         else:
             c_hgvs_str = data.get(data.key)
 
         if c_hgvs_str:
-            if hgvs := HGVSDisplay.parse(dna_hgvs=c_hgvs_str, p_hgvs=p_hgvs):
+            if hgvs := HGVSDisplay.parse(dna_hgvs=c_hgvs_str):
                 json_data = hgvs.to_json()
                 # json_data['variant_id'] = variant_id
                 return json_data
@@ -114,7 +111,7 @@ class ImportedAlleleInfoColumns(DatatableConfig[ImportedAlleleInfo]):
                 key='grch37__resolved_hgvs',
                 label=mark_safe('Resolved GRCh37<br/>c.HGVS'),
                 orderable=True,
-                extra_columns=['grch37__variant', 'grch37__error', 'grch37__p_hgvs'],
+                extra_columns=['grch37__variant', 'grch37__error'],
                 renderer=ImportedAlleleInfoColumns.render_hgvs,
                 client_renderer='VCTable.hgvs'
             ),
@@ -122,7 +119,7 @@ class ImportedAlleleInfoColumns(DatatableConfig[ImportedAlleleInfo]):
                 key='grch38__resolved_hgvs',
                 label=mark_safe('Resolved GRCh38<br/>c.HGVS'),
                 orderable=True,
-                extra_columns=['grch38__variant', 'grch38__error', 'grch38__p_hgvs'],
+                extra_columns=['grch38__variant', 'grch38__error'],
                 renderer=ImportedAlleleInfoColumns.render_hgvs,
                 client_renderer='VCTable.hgvs'
             ),
@@ -245,10 +242,6 @@ class HGVSResolutionStep:
     @property
     def hgvs_converter_data_version(self) -> Optional[str]:
         return self.variant_info.hgvs_converter_data_version if self.variant_info else None
-
-    @property
-    def p_hgvs(self) -> Optional[str]:
-        return self.variant_info.p_hgvs if self.variant_info else None
 
     @property
     def error(self) -> Optional[str]:
