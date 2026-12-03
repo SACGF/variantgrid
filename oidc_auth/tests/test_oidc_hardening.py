@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.contrib.auth.models import User
 from django.contrib.messages import get_messages
 from django.contrib.messages.storage.fallback import FallbackStorage
@@ -117,12 +119,14 @@ class OIDCUserLookupTest(TestCase):
         self.assertEqual(self._lookup(**claims, email_verified=False), [])
         self.assertEqual(self._lookup(**claims, email_verified=True), [self.alice])
 
-    def test_user_linked_to_another_sub_is_refused(self):
+    @patch("oidc_auth.backend.report_message")
+    def test_user_linked_to_another_sub_is_relinked_with_warning(self, mock_report_message):
+        """ A recreated Keycloak account (new sub, same username or verified email) gets the existing user """
         self._link(self.alice, "sub-alice")
-        with self.assertRaises(SuspiciousOperation):
-            self._lookup(sub="sub-other", preferred_username="alice")
-        with self.assertRaises(SuspiciousOperation):
-            self._lookup(sub="sub-other", preferred_username="nobody", email="alice@example.com", email_verified=True)
+        self.assertEqual(self._lookup(sub="sub-other", preferred_username="alice"), [self.alice])
+        self.assertEqual(self._lookup(sub="sub-other", preferred_username="nobody", email="alice@example.com",
+                                      email_verified=True), [self.alice])
+        self.assertEqual(mock_report_message.call_count, 2)
 
 
 @override_settings(**_OIDC_CLIENT_SETTINGS, OIDC_REQUIRED_GROUP="/variantgrid/shariant_production")
