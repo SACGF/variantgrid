@@ -349,11 +349,12 @@ def clingen_transcript_misalignment(clingen_allele: ClinGenAllele, genome_build:
                                              contig=genome_build.chrom_contig_mappings[variant_coordinate.chrom])
     hgvs_matcher = HGVSMatcher.instance(genome_build)
     misaligned = []
-    for transcript_id, version, tv_start, tv_end in tv_qs.order_by("transcript_id", "version").values_list(
-            "transcript_id", "version", "start", "end"):
-        transcript_accession = f"{transcript_id}.{version}"
+    for transcript_version in tv_qs.order_by("transcript_id", "version"):
+        transcript_accession = transcript_version.accession
         transcript_hgvs, _ = clingen_allele.get_raw_hgvs_and_data(transcript_accession)
         if transcript_hgvs and _within_transcript_body(hgvs_matcher, transcript_hgvs):
+            tv_start = transcript_version.start
+            tv_end = transcript_version.end
             if variant_coordinate.position <= tv_end and variant_coordinate.end >= tv_start:
                 return None
             misaligned.append(f"{transcript_accession} ({tv_start}-{tv_end})")
