@@ -184,18 +184,31 @@ class Allele(FlagsMixin, PreviewModelMixin, models.Model):
             raise ValueError(f'Could not find a variant in allele {self.id} for build {genome_build}')
         return v
 
+    def builds_with_different_variants(self, other_allele: "Allele") -> list[str]:
+        """ Names of the builds where other_allele has a variant that isn't one of ours. An Allele is one
+            variant per build, so these two can't be the same Allele """
+        our_build_variants = set(self.variantallele_set.values_list("genome_build_id", "variant_id"))
+        our_builds = {genome_build_id for genome_build_id, _ in our_build_variants}
+        other_build_variants = other_allele.variantallele_set.values_list("genome_build_id", "variant_id")
+        return sorted({genome_build_id for genome_build_id, variant_id in other_build_variants
+                       if genome_build_id in our_builds and (genome_build_id, variant_id) not in our_build_variants})
+
     def merge(self, allele_linking_tool, other_allele: "Allele") -> bool:
-        """ Merge other_allele into this allele """
+        """ Merge other_allele into this allele. Refused when they have different variants in the same build """
 
         if self == other_allele:
             raise ValueError(f"Attempt to merge {self} to itself!")
 
-        can_merge = True
         merge_log_message = f"{other_allele} merge into {self}"
         other_clingen_allele = other_allele.clingen_allele
-        if other_clingen_allele and self.clingen_allele:
-            can_merge = False
-            merge_log_message = f"Error performing {merge_log_message}: both have ClinGen Alleles!"
+        conflicting_builds = self.builds_with_different_variants(other_allele)
+        can_merge = not conflicting_builds
+        if conflicting_builds:
+            merge_log_message = (f"Error performing {merge_log_message}: different variants in "
+                                 f"{', '.join(conflicting_builds)}")
+        elif other_clingen_allele and self.clingen_allele:
+            # ClinGen has 2 IDs where it places one build's copy on an alt/patch contig, or on a paralog (#2954)
+            merge_log_message += f": kept {self.clingen_allele}, {other_clingen_allele} stays on the merged allele"
 
         AlleleMergeLog.objects.create(old_allele=other_allele,
                                       new_allele=self,
@@ -204,9 +217,8 @@ class Allele(FlagsMixin, PreviewModelMixin, models.Model):
                                       message=merge_log_message)
 
         if can_merge:
-            if other_clingen_allele:
-                # Move across ClinGen Allele (may not have been possible to retrieve in all builds, but at least one
-                # links there, and can't have another, so it'll work)
+            if other_clingen_allele and self.clingen_allele is None:
+                # Move across ClinGen Allele (may not have been possible to retrieve in all builds)
                 other_allele.clingen_allele = None
                 other_allele.save()
 

@@ -72,8 +72,9 @@ already belongs to a different Allele by calling `Allele.merge`.
 
 `snpdb/models/models_variant.py:Allele.merge` moves the ClinGen id, flags, clinical contexts, classifications,
 variant tags, `ImportedAlleleInfo`s, `AlleleLiftover`s, `ClinVarRecordCollection`s and every `VariantAllele` onto the
-survivor (deleting a link that would violate the unique constraint) and refuses when both sides already carry a
-ClinGenAllele, logging the attempt in `AlleleMergeLog`. It ends by sending
+survivor (deleting a link that would violate the unique constraint) and refuses when the two have different
+variants in the same build, logging the attempt in `AlleleMergeLog`. When both carry a ClinGenAllele the survivor
+keeps its own and the other stays on the merged-away Allele (#2954). It ends by sending
 `snpdb/models/models_variant.py:allele_merged_signal`, which
 `classification/signals/classification_hooks_allele_merge.py:allele_merged_handler` uses to put the moved
 classifications' clinical contexts and groupings back under the surviving Allele - both are derived records that are
