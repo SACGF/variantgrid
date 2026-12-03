@@ -95,8 +95,9 @@ genuinely wanted for tracking, create it without a milestone and say so.
 **A problem found in one issue and raised as another is recorded where it was found.** The new issue's body says
 where it came from ("Found while testing #N"), and that is not enough by itself: GitHub's back-link is easy to miss, so
 a reader of the original sees a problem reported and nothing done. Edit the comment that reported it (the testing
-notes, a results comment) so the note itself reads "raised as #M" and links it. When that comment isn't yours to edit,
-add one saying which note went to which issue. An original issue is ready to close only when each problem noted on it
+notes, a results comment) so the note itself reads "raised as #M" and links it. That edit is the whole job: no
+follow-up comment repeating it. Add a comment only when the original isn't yours to edit, saying which note went to
+which issue. An original issue is ready to close only when each problem noted on it
 points at where it was handled: an issue, a PR or commit, or a stated decision to leave it.
 
 **Install or admin steps** for a change (settings, downloads, commands to run on a deployment) go in a comment on the
