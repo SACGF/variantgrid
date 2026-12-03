@@ -21,7 +21,9 @@ the row: `config["sync_details"]` is a key into `settings.SYNC_DETAILS`, which
 `variantgrid/settings/components/default_settings.py:get_shariant_sync_secrets` builds from the `SYNC.<key>` secrets
 (host, OAuth client, username/password) and refuses a single unkeyed `SYNC` secret. `sync/models/models.py:SyncDestination.sync_details` resolves it and
 `library/oauth.py:ServerAuth.for_sync_details` turns it into an authenticated `requests` wrapper, which refuses a plain http host or `oauth_url` other than
-localhost unless the secret sets `allow_http` (`snpdb/checks.py:check_sync_urls` reports one at deploy). The admin's
+localhost unless the secret sets `allow_http` (`snpdb/checks.py:check_sync_urls` reports one at deploy). With an
+`oauth_url` a ServerAuth logs in to Keycloak (password grant) on its first request and refreshes the token as it nears
+expiry, logging in again if the refresh is refused; a run shares one through `sync/sync_runner.py:SyncRunInstance.server_auth`. The admin's
 "Validate configuration" action (`sync/admin.py:SyncDestinationAdmin.validate_configuration`) checks the key resolves.
 
 Which code handles a destination is decided by matching its config against a registry:
@@ -103,10 +105,10 @@ check and the server status integrations table with a one-day warning age; both 
 
 The config is JSON rather than columns because every deployment's mapping is different (which labs go up, legacy lab
 names mapped onto current ones, share levels downgraded on the way out, local usernames renamed) and most keys are
-per-feature flags. `remote_lab_record_url` and `remote_gene_level` are compatibility gates for a remote
-that has not been upgraded yet: VariantGrid deployments upgrade on their own schedules (SA Pathology runs validated
-releases), so the sender must not assume the receiver understands a lab-record URL or a gene-level variant. The same
-concern is behind `HistoricalEKeyConverter`, whose conversion table drops `variant_type`.
+per-feature flags. `remote_gene_level` is a compatibility gate for a remote that has not been upgraded yet:
+VariantGrid deployments upgrade on their own schedules (SA Pathology runs validated releases), so the sender must not
+assume the receiver understands a gene-level variant. The same concern is behind `HistoricalEKeyConverter`, whose
+conversion table drops `variant_type`.
 
 Sync records are only written once the connection has worked (see the model docstring): a bad password should produce
 one FAILED run, not a failure row per classification. Tracking per modification rather than per classification is what
@@ -125,8 +127,12 @@ The `QueryJsonFilter` key pattern must accept real evidence keys (`acmg:pvs1`, `
 `exclude_labs` pattern real lab group names (they contain `/`); a tighter pattern breaks every configured destination.
 
 `sync/tasks/sync_tasks.py:sync_all` runs destinations one after another in a single task on the default `db_workers`
-queue (no `queue=`) with no lock against the next hourly run, and `run_sync` re-raises after marking a run FAILED, so one
-failing destination stops the ones after it that hour. The admin actions run a sync inside the web request, so a large full sync belongs in a shell or
+queue (no `queue=`). It skips a destination that has an IN_PROGRESS run younger than
+`sync/tasks/sync_tasks.py:IN_PROGRESS_RUN_MAX_AGE`, so a long run is not overlapped by the next hourly one (an older
+IN_PROGRESS row is a dead worker's and doesn't block). `run_sync` re-raises after marking a run FAILED; `sync_all` reports
+that and carries on with the other destinations, raising at the end so the task still shows as failed. The upload
+matches the remote's `results` to the batch by position (the server answers each record in order) and fails the run if
+the count differs. The admin actions run a sync inside the web request, so a large full sync belongs in a shell or
 celery, not the admin. The download holds the
 whole export in memory (`stream=False`, then ijson over `response.content`).
 

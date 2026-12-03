@@ -15,6 +15,7 @@ from django.urls.base import reverse
 from analysis.forms.forms_nodes import DamageNodeForm
 from analysis.models import Analysis
 from analysis.models.nodes.filters.damage_node import DamageNode
+from analysis.tests.utils import create_annotated_variants, node_keeps
 from annotation.fake_data import (
     get_fake_annotation_settings_dict,
     get_fake_annotation_version,
@@ -30,7 +31,10 @@ from snpdb.models.models_genome import GenomeBuild
 
 PROTVAR = {"protvar_stability"}  # columns_version 5, every build
 GRCH38_VEP116 = {"eve_score", "popeve_score", "promoter_ai_score"}
-DBNSFP_RAW_FIELDS = {t.raw_field for t in TOOLS if t.raw_field} - PROTVAR - GRCH38_VEP116
+# Needs its plugin data file in vep_config, which the fake annotation settings leave unset
+AVI = {"avi_phred"}
+DBNSFP_RAW_FIELDS = {t.raw_field for t in TOOLS if t.raw_field} - PROTVAR - GRCH38_VEP116 - AVI
+THRESHOLD_FIELDS = {t.raw_field: t.node_threshold_field for t in TOOLS if t.raw_field}
 
 
 class _RawScoreSliderMixin:
@@ -58,7 +62,7 @@ class _RawScoreSliderMixin:
         return {t.raw_field for t in DamageNode(analysis=self.analysis).get_raw_score_tools()}
 
     def _pred_fields(self) -> set[str]:
-        return {t.pred_field for t in DamageNode(analysis=self.analysis).get_pred_tools()}
+        return {t.pred_field for t in DamageNode(analysis=self.analysis).get_editor_pred_tools()}
 
     def _editor_html(self) -> str:
         node = DamageNode.objects.create(analysis=self.analysis)
@@ -78,6 +82,30 @@ class _RawScoreSliderMixin:
 class TestPluginSlidersOffered(_RawScoreSliderMixin, TestCase):
     """ GRCh38 / columns_version 5 / VEP 116 - the only combination populating all four """
 
+    ROWS = {
+        "eve_0.8": {"eve_score": 0.8},
+        "eve_0.5": {"eve_score": 0.5},
+        "eve_null": {},
+        "eve_pathogenic": {"eve_class": "Pathogenic"},
+        "eve_benign": {"eve_class": "Benign"},
+        "popeve_-5": {"popeve_score": -5.0},
+        "popeve_-3": {"popeve_score": -3.0},
+        "popeve_-1": {"popeve_score": -1.0},
+        "popeve_null": {},
+        **{f"promoter_ai_{score}": {"promoter_ai_score": score} for score in (0.8, -0.8, 0.5, -0.5, 0.2, -0.2)},
+        "protvar_2.5": {"protvar_stability": 2.5},
+        "protvar_1.0": {"protvar_stability": 1.0},
+    }
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        vav = cls.analysis.annotation_version.variant_annotation_version
+        cls.variants = create_annotated_variants(vav, cls.ROWS)
+
+    def _filtered(self, node: DamageNode, among: set[str]) -> set[str]:
+        return node_keeps(node, self.variants, among)
+
     def test_all_tools_offered(self):
         self.assertEqual(self._raw_fields(), DBNSFP_RAW_FIELDS | PROTVAR | GRCH38_VEP116)
 
@@ -87,40 +115,35 @@ class TestPluginSlidersOffered(_RawScoreSliderMixin, TestCase):
     def test_eve_min_filters(self):
         node = DamageNode(analysis=self.analysis, eve_score_min=0.7)
         self.assertTrue(node.modifies_parents())
-        self.assertTrue(node.has_individual_pathogenic_predictions())
-        self.assertIn("variantannotation__eve_score__gte", str(node._get_node_q()))
+        self.assertEqual({"eve_0.8"}, self._filtered(node, {"eve_0.8", "eve_0.5", "eve_null"}))
 
     def test_eve_required_allows_null(self):
         node = DamageNode(analysis=self.analysis, eve_score_min=0.7, eve_score_required=True,
                           eve_score_allow_null=True)
-        self.assertTrue(node.has_required())
-        self.assertIn("variantannotation__eve_score__isnull", str(node._get_node_q()))
+        self.assertEqual({"eve_0.8", "eve_null"}, self._filtered(node, {"eve_0.8", "eve_0.5", "eve_null"}))
 
     def test_eve_class_filters_on_the_word(self):
         node = DamageNode(analysis=self.analysis, eve_class="Pathogenic")
         self.assertTrue(node.modifies_parents())
-        q_str = str(node._get_node_q())
-        self.assertIn("variantannotation__eve_class", q_str)
-        self.assertIn("Pathogenic", q_str)
+        self.assertEqual({"eve_pathogenic"}, self._filtered(node, {"eve_pathogenic", "eve_benign", "eve_null"}))
 
     def test_popeve_keeps_scores_at_or_below(self):
         """ popEVE runs the other way to every dbNSFP score - more negative is more damaging """
         node = DamageNode(analysis=self.analysis, popeve_score_max=-3.0)
-        q_str = str(node._get_node_q())
-        self.assertIn("variantannotation__popeve_score__lte", q_str)
-        self.assertNotIn("variantannotation__popeve_score__gte", q_str)
+        among = {"popeve_-5", "popeve_-3", "popeve_-1", "popeve_null"}
+        self.assertEqual({"popeve_-5", "popeve_-3"}, self._filtered(node, among))
 
     def test_promoter_ai_matches_either_sign(self):
         """ Signed score - a strong drop in expression is as interesting as a strong rise """
         node = DamageNode(analysis=self.analysis, promoter_ai_score_min=0.5)
-        q_str = str(node._get_node_q())
-        self.assertIn("variantannotation__promoter_ai_score__gte", q_str)
-        self.assertIn("variantannotation__promoter_ai_score__lte", q_str)
-        self.assertIn("-0.5", q_str)
+        among = {"promoter_ai_0.8", "promoter_ai_-0.8", "promoter_ai_0.5", "promoter_ai_-0.5",
+                 "promoter_ai_0.2", "promoter_ai_-0.2"}
+        self.assertEqual({"promoter_ai_0.8", "promoter_ai_-0.8", "promoter_ai_0.5", "promoter_ai_-0.5"},
+                         self._filtered(node, among))
 
     def test_protvar_stability_keeps_destabilising(self):
         node = DamageNode(analysis=self.analysis, protvar_stability_min=2.0)
-        self.assertIn("variantannotation__protvar_stability__gte", str(node._get_node_q()))
+        self.assertEqual({"protvar_2.5"}, self._filtered(node, {"protvar_2.5", "protvar_1.0"}))
 
     def test_plugin_tools_stay_out_of_the_damage_count(self):
         """ None are ClinGen-calibrated, so predictions_num_pathogenic is unchanged - no re-annotation """
@@ -130,8 +153,7 @@ class TestPluginSlidersOffered(_RawScoreSliderMixin, TestCase):
     def test_form_row_carries_slider_bounds(self):
         """ Uncalibrated, so bounds but no colour-band data attrs """
         form = DamageNodeForm(instance=DamageNode(analysis=self.analysis))
-        row = next(r for r in form.get_raw_score_rows() if r["field"] == "eve_score")
-        attrs = row["min_field"].field.widget.attrs
+        attrs = form.fields["eve_score_min"].widget.attrs
         self.assertEqual(attrs["min"], 0.0)
         self.assertEqual(attrs["max"], 1.0)
         self.assertNotIn("data-pathogenic-min", attrs)
@@ -140,14 +162,14 @@ class TestPluginSlidersOffered(_RawScoreSliderMixin, TestCase):
     def test_inverted_and_signed_tools_are_labelled(self):
         """ 'Popeve score max' / 'Promoter ai score min' would not say which side is kept """
         form = DamageNodeForm(instance=DamageNode(analysis=self.analysis))
-        labels = {r["field"]: str(r["min_field"].label) for r in form.get_raw_score_rows()}
-        self.assertEqual("popEVE score ≤", labels["popeve_score"])
-        self.assertEqual("PromoterAI |score| ≥", labels["promoter_ai_score"])
+        labels = {f.key: f"{f.label} {f.op}" for f in form.effect_filters}
+        self.assertEqual("popEVE score ≤", labels["popeve_score_max"])
+        self.assertEqual("PromoterAI |score| ≥", labels["promoter_ai_score_min"])
 
     def test_editor_renders_plugin_sliders(self):
         html = self._editor_html()
         for raw_field in GRCH38_VEP116 | PROTVAR:
-            self.assertIn(f'id="{raw_field}-slider"', html)
+            self.assertIn(f'data-filter="{THRESHOLD_FIELDS[raw_field]}"', html)
         self.assertIn('name="popeve_score_max"', html)
         self.assertIn('name="eve_class"', html)
 
@@ -163,24 +185,24 @@ class TestGRCh38OnlyToolsNotOfferedOnGRCh37(_RawScoreSliderMixin, TestCase):
         self.assertNotIn("eve_class", self._pred_fields())
 
     def test_eve_filter_warns_when_column_not_populated(self):
-        """ A node cloned in from a build that has EVE keeps the filter - warn it has no data """
+        """ A node cloned in from a build that has EVE keeps the filter - warn it isn't applied """
         node = DamageNode(analysis=self.analysis, eve_score_min=0.7)
-        self.assertTrue(any("EVE filter has no data" in w for w in node.get_warnings()))
+        self.assertTrue(any("EVE filter is NOT being applied" in w for w in node.get_warnings()))
 
     def test_popeve_filter_warns_when_column_not_populated(self):
         node = DamageNode(analysis=self.analysis, popeve_score_max=-3.0)
-        self.assertTrue(any("popEVE filter has no data" in w for w in node.get_warnings()))
+        self.assertTrue(any("popEVE filter is NOT being applied" in w for w in node.get_warnings()))
 
     def test_dbnsfp_filter_does_not_warn(self):
         node = DamageNode(analysis=self.analysis, alphamissense_score_min=0.5)
-        self.assertEqual([], [w for w in node.get_warnings() if "has no data" in w])
+        self.assertEqual([], [w for w in node.get_warnings() if "NOT being applied" in w])
 
     def test_editor_renders_dbnsfp_sliders_without_the_grch38_tools(self):
         html = self._editor_html()
         for raw_field in GRCH38_VEP116:
-            self.assertNotIn(f'id="{raw_field}-slider"', html)
+            self.assertNotIn(f'data-filter="{THRESHOLD_FIELDS[raw_field]}"', html)
         for raw_field in DBNSFP_RAW_FIELDS | PROTVAR:
-            self.assertIn(f'id="{raw_field}-slider"', html)
+            self.assertIn(f'data-filter="{THRESHOLD_FIELDS[raw_field]}"', html)
 
 
 @override_settings(**get_fake_annotation_settings_dict(columns_version=4))

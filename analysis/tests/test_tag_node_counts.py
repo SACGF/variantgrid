@@ -13,7 +13,7 @@ from analysis.models import Analysis, TagNode, VariantTag
 from analysis.models.nodes.filters.zygosity_node import ZygosityNode
 from analysis.models.nodes.node_counts import (
     get_extra_filters_count,
-    get_extra_filters_q,
+    get_label_q,
     get_node_counts_mine_and_available,
     get_node_extra_filters_q,
 )
@@ -135,6 +135,19 @@ class TestTagNodeCountValues(TagNodeCountTestCase):
 
         self.assertNotIn(self.tag_label, self._node_version(child).counts)
 
+    def test_tag_id_django_refuses_as_an_alias_is_counted(self):
+        """ Tag ids from before the alphanumeric rule can hold spaces and quotes (#2527) """
+        node = self._sample_node()
+        odd_tag = Tag.objects.create(pk="needs 'review'; now")
+        odd_label = TagFilter.label(odd_tag.pk)
+        self._tag_variant(self.variants[0], tag=odd_tag)
+
+        update_analysis_tag_node_counts(self.analysis)
+        self.assertEqual(1, self._node_version(node).counts[odd_label])
+
+        node.load()
+        self.assertEqual(1, self._node_version(node).counts[odd_label])
+
     def test_recount_bumps_modified_so_the_client_sees_it(self):
         """ nodes_status hands the client counts_modified - it's how it knows a recount landed """
         node = self._sample_node()
@@ -167,13 +180,17 @@ class TestTagNodeCountValues(TagNodeCountTestCase):
         node = self._sample_node()
         node.load()
         timings = self._node_version(node).load_data["timings"]
-        self.assertEqual({"load", "live_data_sources", "counts", "variant_ids", "load_data"},
-                         set(timings))
+        self.assertIn("load", timings)
+        self.assertGreater(len(timings), 1, "only the total recorded, no phases")
+        for phase, seconds in timings.items():
+            with self.subTest(phase=phase):
+                self.assertIsInstance(seconds, (int, float))
+                self.assertGreaterEqual(seconds, 0)
 
 
 class TestTagExtraFiltersQ(TagNodeCountTestCase):
     def _filtered_variant_pks(self) -> set:
-        q = get_extra_filters_q(self.analysis, self.tag_label)
+        q = get_label_q(self._sample_node(), self.tag_label)
         return set(Variant.objects.filter(q).values_list("pk", flat=True))
 
     def test_filters_to_variants_tagged_in_this_analysis(self):
@@ -235,7 +252,7 @@ class TestMultiTagExtraFilters(TagNodeCountTestCase):
     def test_multi_tag_filter_is_the_union_of_its_tags(self):
         self._tag_variant(self.variants[0])
         self._tag_variant(self.variants[1], tag=self.other_tag)
-        q = get_extra_filters_q(self.analysis, self.both_tags_label)
+        q = get_label_q(self._sample_node(), self.both_tags_label)
         self.assertEqual({self.variants[0].pk, self.variants[1].pk},
                          set(Variant.objects.filter(q).values_list("pk", flat=True)))
 

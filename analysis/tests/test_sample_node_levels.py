@@ -26,7 +26,7 @@ from django.urls.base import reverse
 from django.utils import timezone
 
 from analysis.analysis_templates import run_analysis_template
-from analysis.enums import AnalysisTemplateType, NodeStatus, TagLocation
+from analysis.enums import AnalysisTemplateRunTrigger, AnalysisTemplateType, NodeStatus, TagLocation
 from analysis.forms.forms_nodes import SampleFiltersMixin, SampleNodeForm, ZygosityNodeForm
 from analysis.grid_export import node_grid_get_export_iterator
 from analysis.grids import VariantGrid
@@ -36,6 +36,7 @@ from analysis.models import (
     AnalysisTemplate,
     AnalysisTemplateVersion,
     AnalysisVariable,
+    CohortNode,
     GeneListNode,
     MOINode,
     NodeAlleleFrequencyFilter,
@@ -43,11 +44,14 @@ from analysis.models import (
     ZygosityNode,
 )
 from analysis.models.nodes.node_vcf_filter import NodeVCFFilter
+from analysis.models.nodes.node_version import NodeVersion
 from analysis.models.nodes.sources.sample_node import SampleNode
 from analysis.related_analyses import get_related_analysis_details_for_samples
+from analysis.tasks.auto_analysis_tasks import update_node_warnings_for_replaced_vcfs
 from analysis.templatetags.related_analyses_tags import analysis_templates_tag
 from analysis.views.views import CreateClassificationForVariantTagView
 from annotation.fake_data import get_fake_annotation_version
+from annotation.tasks.calculate_sample_stats import calculate_cohort_stats
 from genes.models import GeneList, SampleGeneList
 from library.django_utils import FakeRequest
 from library.django_utils.django_partition import temporary_db_table
@@ -67,7 +71,11 @@ from snpdb.models import (
     Tag,
     VCFFilter,
 )
-from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
+from snpdb.models.models_variant import VariantCoordinate
+from snpdb.tests.utils.vcf_testing_utils import (
+    slowly_create_test_variant,
+    slowly_create_test_variant_from_coordinate,
+)
 from snpdb.views.datatable_view import CellData
 
 
@@ -269,18 +277,23 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         node = self._extraction_node(zygosity_het=False, zygosity_hom=False)
         self.assertEqual(self._pks(node), {self.v_snv.pk, self.v_ref.pk, self.v_cnv.pk, self.v_both.pk})
 
-    def test_vcf_without_gt_has_no_zygosity_filter_but_keeps_depth(self):
-        """ A depth-only caller (TSO 500 splice variants) stores every zygosity as unknown, so the
-            node's ticked zygosities are ignored for it while its AD threshold still applies """
+    def test_vcf_without_gt_shows_reference_genotypes_only_with_ref_ticked(self):
+        """ A VCF without GT stores unknown zygosity, or HOM_REF where the importer wrote a reference genotype
+            (#2915), so ref is the one zygosity choice that applies: everything else comes through whatever
+            is ticked. Its AD threshold still applies """
         VCF.objects.filter(pk=self.snv_sample.vcf_id).update(genotype_field=None)
         self.snv_sample.vcf.refresh_from_db()
         self.assertFalse(self.snv_sample.has_genotype)
         self.assertTrue(self.snv_sample.has_depth)
 
         node = self._extraction_node(min_ad=10)  # HET + HOM_ALT
-        self.assertEqual(node._get_zygosities(self.snv_sample), [])
-        # snv: v_ref (HOM_REF, AD=45) now comes through, v_both (AD=5) is dropped by depth
-        self.assertEqual(self._pks(node), {self.v_snv.pk, self.v_ref.pk, self.v_cnv.pk, self.v_both.pk})
+        self.assertEqual(node._get_zygosities(self.snv_sample), ["E", "O", "U"])
+        # snv: v_ref (HOM_REF) is left out, v_both (AD=5) is dropped by depth and comes from the cnv caller
+        self.assertEqual(self._pks(node), {self.v_snv.pk, self.v_cnv.pk, self.v_both.pk})
+
+        node = self._extraction_node(min_ad=10, zygosity_ref=True, zygosity_het=False, zygosity_hom=False)
+        self.assertEqual(node._get_zygosities(self.snv_sample), ["R", "E", "O", "U"])
+        self.assertEqual(self._pks(node), {self.v_snv.pk, self.v_ref.pk})
 
     # ── Per sample overrides ─────────────────────────────────────────────────
 
@@ -398,6 +411,68 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         self.assertEqual(node.get_source_samples(), [self.snv_sample])
         self.assertTrue(any("archived" in w for w in node.get_warnings()))
 
+    def test_replaced_vcf_warned_on_a_sample_node(self):
+        """ #2929 - a hand picked sample keeps reading the earlier VCF, and says what replaced it """
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+
+        node = self._node(SampleSourceLevel.SAMPLE, Sample.objects.get(pk=self.cnv_sample.pk))
+        self.assertTrue(any(f"replaced by VCF '{resent.vcf}'" in w for w in node.get_warnings()))
+        self.assertNotIn(self.cnv_sample, self._extraction_node().get_source_samples())
+
+    def test_a_loaded_group_node_keeps_its_samples_until_it_reloads(self):
+        """ #2929 - a VCF re-sent after the node loaded doesn't change what an analysis someone may be working
+            from reads: the node keeps the earlier sample, says what replaced it, and switches on reload """
+        node = self._extraction_node()
+        node.load()
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+
+        node = SampleNode.objects.get(pk=node.pk)
+        self.assertEqual(node.get_source_samples(), [self.snv_sample, self.cnv_sample])
+        cohorts, _ = node.get_cohorts_and_sample_visibility()
+        self.assertNotIn(resent.vcf.cohort, cohorts)
+        warnings = " ".join(node.get_warnings())
+        self.assertIn(f"replaced by VCF '{resent.vcf}'", warnings)
+        self.assertIn(f"VCF '{resent.vcf}' arrived after this node loaded", warnings)
+
+        node.queryset_dirty = True
+        node.save()
+        node = SampleNode.objects.get(pk=node.pk)
+        self.assertEqual(node.get_source_samples(), [self.snv_sample, resent])
+        warnings = " ".join(node.get_warnings())
+        self.assertIn(f"replaced by VCF '{resent.vcf}'", warnings)
+        self.assertNotIn("arrived after this node loaded", warnings)
+
+    def test_a_replaced_vcf_warns_on_the_card_of_a_node_left_reading_it(self):
+        """ #2929 - the card draws the warnings the load wrote, and nothing reloads the node """
+        sample_node = self._node(SampleSourceLevel.SAMPLE, self.cnv_sample)
+        group_node = self._extraction_node()
+        for node in (sample_node, group_node):
+            node.load()
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+
+        update_node_warnings_for_replaced_vcfs(resent.vcf_id)
+        for node in (sample_node, group_node):
+            with self.subTest(level=node.source_level):
+                load_data = NodeVersion.objects.get(node=node, version=node.version).load_data
+                self.assertTrue(any(f"replaced by VCF '{resent.vcf}'" in w for w in load_data["warnings"]))
+
+    def test_a_second_resend_updates_the_card_of_a_node_reading_the_first_vcf(self):
+        """ #2929 - nobody reads the middle VCF, so the card of the node on the first one must still move on """
+        sample_node = self._node(SampleSourceLevel.SAMPLE, self.cnv_sample)
+        sample_node.load()
+        resent, _ = self._create_vcf_sample("cnv_resent", self.grch37, self.extraction)
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(replaced_by=resent.vcf, replaced_date=timezone.now())
+        update_node_warnings_for_replaced_vcfs(resent.vcf_id)
+        resent_again, _ = self._create_vcf_sample("cnv_resent_again", self.grch37, self.extraction)
+        VCF.objects.filter(pk=resent.vcf_id).update(replaced_by=resent_again.vcf, replaced_date=timezone.now())
+
+        update_node_warnings_for_replaced_vcfs(resent_again.vcf_id)
+        load_data = NodeVersion.objects.get(node=sample_node, version=sample_node.version).load_data
+        self.assertTrue(any(f"replaced by VCF '{resent_again.vcf}'" in w for w in load_data["warnings"]))
+
     def test_exclusions_surface_at_specimen_and_patient_level(self):
         """ The failure mode a group has that a hand picked sample doesn't - a whole arm quietly
             dropping because its VCF was archived """
@@ -457,7 +532,7 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         self.assertIsNone(node._get_cached_label_count("total"))
 
     def test_deleting_a_sample_bumps_the_group_node(self):
-        """ A group node resolves at query time, so deleting one of its samples changes its result
+        """ A group node resolves its samples through the group, so deleting one changes its result
             without touching any of its FKs """
         node = self._extraction_node()
         version = node.version
@@ -467,6 +542,16 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
         node = SampleNode.objects.get(pk=node.pk)
         self.assertGreater(node.version, version)
         self.assertEqual(node.get_source_samples(), [self.snv_sample])
+
+    def test_deleting_a_sample_bumps_specimen_and_patient_nodes(self):
+        specimen_node = self._node(SampleSourceLevel.SPECIMEN, self.specimen)
+        patient_node = self._node(SampleSourceLevel.PATIENT, self.patient)
+        versions = {node.pk: node.version for node in (specimen_node, patient_node)}
+
+        self.cnv_sample.delete()
+
+        for pk, version in versions.items():
+            self.assertGreater(SampleNode.objects.get(pk=pk).version, version)
 
     def test_cloning_keeps_per_sample_overrides(self):
         node = self._extraction_node(min_ad=20)
@@ -511,26 +596,87 @@ class TestSampleNodeLevels(SampleNodeLevelsTestCase):
 
         self.assertIsNone(node.get_patient())
         self.assertEqual(node.get_node_icon(), SampleNode.get_node_class_icon())
-        self.assertEqual([(c.text, c.title) for c in node.get_node_chips()],
+        self.assertEqual([(c.text, c.title) for c in node.get_node_chips() if not c.zygosities],
                          [("VCF", str(loose.vcf))])
 
+    @staticmethod
+    def _hierarchy_chips(node) -> list:
+        return [c for c in node.get_node_chips() if not c.zygosities]
+
     def test_chips_are_the_hierarchy_from_the_picked_object_down(self):
-        sample_chips = self._node(SampleSourceLevel.SAMPLE, self.snv_sample).get_node_chips()
+        sample_chips = self._hierarchy_chips(self._node(SampleSourceLevel.SAMPLE, self.snv_sample))
         self.assertEqual([(c.text, c.title) for c in sample_chips],
                          [("VCF", str(self.snv_sample.vcf))])
 
-        extraction_chips = self._extraction_node().get_node_chips()
+        extraction_chips = self._hierarchy_chips(self._extraction_node())
         self.assertEqual([c.text for c in extraction_chips], ["DNA"])
         vcf_chip = extraction_chips[0].children[0]
         self.assertEqual((vcf_chip.text, vcf_chip.count), ("VCF", 2))
 
-        specimen_chips = self._node(SampleSourceLevel.SPECIMEN, self.specimen).get_node_chips()
+        specimen_chips = self._hierarchy_chips(self._node(SampleSourceLevel.SPECIMEN, self.specimen))
         self.assertEqual([c.text for c in specimen_chips], [self.specimen.reference_id])
         self.assertEqual([c.text for c in specimen_chips[0].children], ["DNA", "RNA"])
 
-        patient_chips = self._node(SampleSourceLevel.PATIENT, self.patient).get_node_chips()
+        patient_chips = self._hierarchy_chips(self._node(SampleSourceLevel.PATIENT, self.patient))
         self.assertEqual([c.text for c in patient_chips],
                          [self.specimen.reference_id, self.blood_specimen.reference_id, "VCF"])
+
+    def test_zygosity_chip_draws_the_zygosities_kept(self):
+        """ Keeping every zygosity isn't filtering, so it has no chip. A group lists the samples it filters
+            differently - here a VCF without GT, whose calls are unknown zygosity or a reference genotype (#2915) """
+        def zygosity_chips(node):
+            return [c for c in node.get_node_chips() if c.zygosities]
+
+        default_chips = zygosity_chips(self._node(SampleSourceLevel.SAMPLE, self.snv_sample))
+        self.assertEqual([("HET", "HOM_ALT")], [c.zygosities for c in default_chips])
+        every = {"zygosity_ref": True, "zygosity_unk": True}
+        self.assertEqual([], zygosity_chips(self._node(SampleSourceLevel.SAMPLE, self.snv_sample, **every)))
+
+        VCF.objects.filter(pk=self.snv_sample.vcf_id).update(genotype_field=None)
+        self.snv_sample.vcf.refresh_from_db()
+        no_gt_chips = zygosity_chips(self._node(SampleSourceLevel.SAMPLE, self.snv_sample))
+        self.assertEqual([("?",)], [c.zygosities for c in no_gt_chips])
+        self.assertEqual([], zygosity_chips(self._node(SampleSourceLevel.SAMPLE, self.snv_sample, zygosity_ref=True)))
+
+        [group_chip] = zygosity_chips(self._extraction_node())
+        self.assertEqual(("HET", "HOM_ALT"), group_chip.zygosities)
+        self.assertEqual(["Zygosity HET, HOM_ALT", f"{self.snv_sample.name}: ?"],
+                         group_chip.title.split("\n"))
+
+    def test_vcf_chip_dots_tell_callers_with_the_same_sample_name_apart(self):
+        """ #2759 - every DRAGEN VCF names the sample alike, so the dots say which caller's calls a node reads.
+            Symbolic alts in a VCF with a copy number field are a CNV caller's """
+        VCF.objects.filter(pk=self.cnv_sample.vcf_id).update(copy_number_field="CN")
+        symbolic_del = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="3", position=5000, ref="N", alt="<DEL>", svlen=-2000), self.grch37)
+        self._add_genotype(self.cnv_cgc, symbolic_del, "E", ad=20, dp=40)
+        # Before stats there is nothing to say
+        self.assertEqual((), self._node(SampleSourceLevel.SAMPLE, self.cnv_sample).get_node_chips()[0].dots)
+
+        annotation_version = get_fake_annotation_version(self.grch37)
+        for sample in (self.snv_sample, self.cnv_sample):
+            calculate_cohort_stats(sample.vcf.cohort, annotation_version)
+
+        cnv_chip = self._node(SampleSourceLevel.SAMPLE, self.cnv_sample).get_node_chips()[0]
+        self.assertEqual(["Small", "CNV"], [dot.text for dot in cnv_chip.dots])
+        self.assertEqual("1 call", cnv_chip.dots[1].title)
+
+        # Two VCFs on one chip: the dots are both files', the hover says which file holds what
+        vcf_chip = self._extraction_node().get_node_chips()[0].children[0]
+        self.assertEqual(["Small", "CNV"], [dot.text for dot in vcf_chip.dots])
+        self.assertEqual({f"{self.snv_sample.vcf} - Small", f"{self.cnv_sample.vcf} - Small, CNV"},
+                         set(vcf_chip.title.split("\n")))
+
+        # A cohort spanning both callers' samples reads each one's contents from its original VCF
+        cohort = Cohort.objects.create(name="agent_cohort_2759", user=self.user, genome_build=self.grch37,
+                                       import_status=ImportStatus.SUCCESS)
+        for i, sample in enumerate((self.snv_sample, self.cnv_sample)):
+            CohortSample.objects.create(cohort=cohort, sample=sample, sort_order=i,
+                                        cohort_genotype_packed_field_index=i)
+        cohort_chip = CohortNode.objects.create(analysis=self.analysis, cohort=cohort).get_node_chips()[0]
+        self.assertEqual(2, cohort_chip.count)
+        self.assertEqual(["Small", "CNV"], [dot.text for dot in cohort_chip.dots])
+        self.assertEqual(set(vcf_chip.title.split("\n")), set(cohort_chip.title.split("\n")))
 
     def test_warning_chip_counts_what_the_group_left_out(self):
         """ Six months later, why does this node return fewer rows - because a VCF was archived """
@@ -846,7 +992,7 @@ class TestSampleNodeAnalysisVariables(SampleNodeLevelsTestCase):
         template = AnalysisTemplate.objects.create(name="specimen template", user=self.user,
                                                    analysis=analysis)
         template.new_version().activate()
-        template_run = run_analysis_template(template, self.grch37, user=self.user,
+        template_run = run_analysis_template(template, self.grch37, AnalysisTemplateRunTrigger.USER, user=self.user,
                                              specimen=self.specimen)
 
         run_node = SampleNode.objects.get(analysis=template_run.analysis)

@@ -1,4 +1,5 @@
 import logging
+import os
 from collections import Counter, defaultdict
 
 from django.contrib import messages
@@ -13,12 +14,14 @@ from annotation.models import (
 )
 from annotation.models.models_annotation_run import AnnotationPipelineVersion
 from annotation.pipelines import get_pipeline, get_runner, versioned_pipeline_types
+from annotation.pipelines.base import get_register_pipeline_version_command
 from annotation.tasks.annotate_variants import annotation_run_retry, recheck_vep_version
 from annotation.tasks.annotation_scheduler_task import (
     annotation_scheduler,
     dispatch_annotation_runs,
-    subdivide_annotation_range_lock,
+    subdivide_annotation_run_range,
 )
+from annotation.vep_plugin_backfill import enable_plugins_fix
 from library.django_utils import get_field_counts, require_superuser
 from snpdb.models import GenomeBuild, JobsControl
 from variantgrid.celery import app
@@ -78,6 +81,7 @@ def variant_annotation_runs(request):
     genome_build_field_counts = defaultdict(dict)
     genome_build_summary = defaultdict(dict)
     genome_build_summary_combined = defaultdict(dict)
+    vep_mismatch_fixes = {}
 
     if request.method == "POST":
         if "unpause-jobs" in request.POST:
@@ -190,6 +194,8 @@ def variant_annotation_runs(request):
             genome_build_summary[genome_build.pk][vav.pk] = summary_by_type
             genome_build_summary_combined[genome_build.pk][vav.pk] = combined_summary
             genome_build_field_counts[genome_build.pk][vav] = field_counts_by_type
+            if vav.vep_version_mismatch_date:
+                vep_mismatch_fixes[vav.pk] = enable_plugins_fix(vav)
 
     current_variant_annotation_versions = VariantAnnotationVersion.latest_for_all_builds()
     new_variant_annotation_versions = VariantAnnotationVersion.objects.filter(
@@ -227,19 +233,22 @@ def variant_annotation_runs(request):
     pipeline_version_panels = []
     for genome_build in GenomeBuild.builds_with_annotation():
         for pipeline_type in versioned_pipeline_types():
+            runner = get_runner(pipeline_type)
+            enabled = get_pipeline(pipeline_type).enabled
+            supported = runner.supports_genome_build(genome_build)
             pipeline_version_panels.append({
                 "genome_build": genome_build,
                 "label": VariantAnnotationPipelineType(pipeline_type).label,
-                "enabled": get_pipeline(pipeline_type).enabled,
-                "supported": get_runner(pipeline_type).supports_genome_build(genome_build),
+                "enabled": enabled,
+                "supported": supported,
+                "installed": runner.get_installed_tool_version(genome_build) if enabled and supported else None,
                 "active": AnnotationPipelineVersion.get_active(pipeline_type, genome_build),
                 "new": AnnotationPipelineVersion.get_new(pipeline_type, genome_build),
                 "historical_count": AnnotationPipelineVersion.objects.filter(
                     pipeline_type=pipeline_type, genome_build=genome_build,
                     status=AnnotationPipelineVersion.Status.HISTORICAL).count(),
                 "register_name": _register_pipeline_version_post_name(pipeline_type, genome_build),
-                "register_command": f"python3 manage.py create_new_annotation_pipeline_version "
-                                    f"--pipeline-type={pipeline_type} --genome-build={genome_build}",
+                "register_command": get_register_pipeline_version_command(pipeline_type, genome_build),
             })
 
     any_new_vav = VariantAnnotationVersion.objects.filter(
@@ -254,6 +263,7 @@ def variant_annotation_runs(request):
         "genome_build_summary_combined": dict(genome_build_summary_combined),
         "genome_build_field_counts": dict(genome_build_field_counts),
         "pipeline_type_labels": dict(VariantAnnotationPipelineType.choices),
+        "vep_mismatch_fixes": vep_mismatch_fixes,
         "current_variant_annotation_versions": current_variant_annotation_versions,
         "new_variant_annotation_versions": new_variant_annotation_versions,
         "historical_variant_annotation_versions": historical_variant_annotation_versions,
@@ -275,7 +285,10 @@ def view_annotation_run(request, annotation_run_id):
         annotation_range_lock=annotation_run.annotation_range_lock,
         pipeline_type=annotation_run.pipeline_type).exclude(pk=annotation_run.pk)
     can_retry_annotation_run = not other_annotation_runs_qs.exists()
-    can_retry_annotation_run_upload = can_retry_annotation_run and annotation_run.vcf_annotated_filename
+    # The annotated file is removed once a run imports successfully, leaving its name on the row
+    annotated_filename = annotation_run.vcf_annotated_filename
+    can_retry_annotation_run_upload = bool(can_retry_annotation_run and annotated_filename
+                                           and os.path.exists(annotated_filename))
     can_subdivide_annotation_run = False
     if arl := annotation_run.annotation_range_lock:
         can_subdivide_annotation_run = arl.can_subdivide()
@@ -295,13 +308,17 @@ def view_annotation_run(request, annotation_run_id):
 def retry_annotation_run(request, annotation_run_id, upload_only=False):
     """ Deletes - then re-tries using annotation lock """
     annotation_run = get_object_or_404(AnnotationRun, pk=annotation_run_id)
-    annotation_run = annotation_run_retry(annotation_run, upload_only=upload_only)
+    try:
+        annotation_run = annotation_run_retry(annotation_run, upload_only=upload_only)
+    except ValueError as e:
+        # #2765: the page offering this retry can be stale (import since finished, double submit)
+        messages.add_message(request, messages.ERROR, str(e), extra_tags='import-message')
+        return redirect(annotation_run)
 
     msg = 'Re-trying annotation'
     if upload_only:
         msg += " (upload only)"
-    status = messages.INFO
-    messages.add_message(request, status, msg, extra_tags='import-message')
+    messages.add_message(request, messages.INFO, msg, extra_tags='import-message')
     return redirect(annotation_run)
 
 
@@ -336,20 +353,12 @@ def subdivide_annotation_run(request, annotation_run_id):
     """ Sometimes runs fail w/out of memory etc (perhaps due to too many transcripts) - be able to subdivide """
 
     annotation_run = get_object_or_404(AnnotationRun, pk=annotation_run_id)
-    pipeline_type = annotation_run.pipeline_type
-    pipeline_version = annotation_run.pipeline_version  # #720: the halves stay on the version this run had
-    old_range_lock = annotation_run.annotation_range_lock
-    version_id = old_range_lock.version_id
-
-    # subdivide_annotation_range_lock deletes the run(s) on this lock, shrinks it to the bottom half and
-    # returns a new lock for the top half. Create a fresh CREATED run per half (each with its lock set,
-    # so no rangeless run is ever committed - #1654) and hand back to the dispatcher.
-    new_range_lock = subdivide_annotation_range_lock(old_range_lock)
-    bottom_half_run = AnnotationRun.objects.create(annotation_range_lock=old_range_lock,
-                                                   pipeline_type=pipeline_type,
-                                                   pipeline_version=pipeline_version)
-    AnnotationRun.objects.create(annotation_range_lock=new_range_lock, pipeline_type=pipeline_type,
-                                 pipeline_version=pipeline_version)
+    version_id = annotation_run.annotation_range_lock.version_id
+    try:
+        bottom_half_run = subdivide_annotation_run_range(annotation_run)
+    except ValueError as e:
+        messages.add_message(request, messages.ERROR, str(e), extra_tags='import-message')
+        return redirect(annotation_run)
     dispatch_annotation_runs.si(version_id).apply_async()
 
     # The original run was deleted by the subdivision - land on the bottom-half replacement.

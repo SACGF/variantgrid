@@ -1,6 +1,6 @@
 """
-filter_writable_for_user() is the batch form of can_write() - the grids' delete columns resolve a
-whole page through it, passing the page's pks. These check the two agree, with and without pks,
+filter_writable_for_user() is the batch form of can_write() - the grids' delete columns and read only
+flags resolve a whole page through it, passing the page's pks. These check the two agree, with and without pks,
 wherever a model overrides one of them.
 """
 from django.contrib.auth.models import Group, User
@@ -11,6 +11,7 @@ from guardian.shortcuts import assign_perm
 
 from analysis.models import Analysis, AnalysisLock, VariantTag
 from annotation.fake_data import create_fake_variants
+from genes.models.models_gene_list import GeneList
 from library.guardian_utils import assign_permission_to_user_and_groups
 from patients.models import ExternalModelManager, ExternalPK, Patient
 from snpdb.enums import ImportStatus
@@ -54,6 +55,12 @@ class FilterWritableForUserTest(TestCase):
         self.assert_agrees_with_can_write(VCF, self.vcf, self.owner, True)
         self.assert_agrees_with_can_write(VCF, self.vcf, self.other, False)
 
+    def test_inactive_user_with_permission(self):
+        """ has_perm() is False for an inactive user, so can_write() is too """
+        inactive = User.objects.create_user(username="writable_inactive", is_active=False)
+        assign_permission_to_user_and_groups(inactive, self.vcf)
+        self.assert_agrees_with_can_write(VCF, self.vcf, inactive, False)
+
     def test_sample_through_vcf(self):
         """ Sample.can_write falls back to the VCF's permission """
         self.assert_agrees_with_can_write(Sample, self.sample, self.owner, True)
@@ -86,6 +93,12 @@ class FilterWritableForUserTest(TestCase):
         AnalysisLock.objects.create(analysis=self.analysis, locked=False, user=self.owner,
                                     date=timezone.now())
         self.assert_agrees_with_can_write(Analysis, self.analysis, self.owner, True)
+
+    def test_locked_gene_list(self):
+        """ GeneList.can_write refuses a locked list even to its owner """
+        gene_list = GeneList.objects.create(name="writable locked gene list", user=self.owner, locked=True)
+        assign_permission_to_user_and_groups(self.owner, gene_list)
+        self.assert_agrees_with_can_write(GeneList, gene_list, self.owner, False)
 
     def test_patient(self):
         patient = Patient.objects.create(patient_code="writable patient")
@@ -138,8 +151,8 @@ class FilterWritableForUserTest(TestCase):
             self.assertEqual(set(page_writable.values_list("pk", flat=True)), {page_analysis.pk}, user)
 
 
-class DeleteColumnPermissionTest(TestCase):
-    """ The delete column offers a link only where the user can write the row """
+class WritePermissionColumnsTest(TestCase):
+    """ The delete column offers a link, and the name cell no read only flag, only where the user can write the row """
 
     @classmethod
     def setUpTestData(cls):
@@ -152,11 +165,17 @@ class DeleteColumnPermissionTest(TestCase):
         cls.vcf = VCF.objects.get()
         assign_perm(VCF.get_read_perm(), cls.reader, cls.vcf)
 
-    def _delete_links(self, user) -> list:
+    def _rows(self, user) -> list:
         self.client.force_login(user)
         response = self.client.get(reverse("vcfs_datatable"), {"draw": 1, "start": 0, "length": 100})
         self.assertEqual(response.status_code, 200)
-        return [row["delete"] for row in response.json()["data"]]
+        return response.json()["data"]
+
+    def _delete_links(self, user) -> list:
+        return [row["delete"] for row in self._rows(user)]
+
+    def _read_only_flags(self, user) -> list:
+        return [row["name"].get("read_only", False) for row in self._rows(user)]
 
     def test_owner_gets_delete_link(self):
         self.assertEqual(self._delete_links(self.owner),
@@ -166,3 +185,9 @@ class DeleteColumnPermissionTest(TestCase):
 
     def test_read_only_user_gets_none(self):
         self.assertEqual(self._delete_links(self.reader), [None])
+
+    def test_owner_name_not_read_only(self):
+        self.assertEqual(self._read_only_flags(self.owner), [False])
+
+    def test_read_only_user_name_flagged(self):
+        self.assertEqual(self._read_only_flags(self.reader), [True])

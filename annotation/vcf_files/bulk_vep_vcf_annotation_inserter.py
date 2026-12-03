@@ -293,7 +293,7 @@ class BulkVEPVCFAnnotationInserter:
         sv_overlap_processor = None
         sv_gene_overlap_resolver = None
         if self.annotation_run.pipeline_type == VariantAnnotationPipelineType.STRUCTURAL_VARIANT:
-            sv_overlap_processor = SVOverlapProcessor(cvf_list)
+            sv_overlap_processor = SVOverlapProcessor(cvf_list, self.annotation_run.variant_annotation_version)
             sv_gene_overlap_resolver = SVGeneOverlapResolver.for_variant_annotation_version(
                 self.annotation_run.variant_annotation_version)
         self.sv_overlap_processor = sv_overlap_processor
@@ -397,8 +397,7 @@ class BulkVEPVCFAnnotationInserter:
         all_known = vep_columns_registry.all_variant_grid_column_ids()
         ignore_columns.update(all_known - in_scope)
 
-        for c in list(ignore_columns):
-            # FIXME, why do we convery ignore_clumns to a list here? it's a set which would work fine
+        for c in list(ignore_columns):  # copy - the loop adds to ignore_columns
             if c.endswith("_id"):
                 django_column = c.rsplit("_id", 1)[0]
                 ignore_columns.add(django_column)
@@ -505,7 +504,8 @@ class BulkVEPVCFAnnotationInserter:
         columns = set(columns) - set(manual_columns)
         return self.DB_FIXED_COLUMNS + manual_columns + sorted(columns)
 
-    def vep_to_db_dict(self, vep_transcript_data: TranscriptData, model_columns: Iterable[str]) -> dict:
+    def vep_to_db_dict(self, vep_transcript_data: TranscriptData, model_columns: Iterable[str],
+                       variant_coordinate: VariantCoordinate) -> dict:
         # logging.debug("vep_to_db_dict:")
         # logging.debug(vep_transcript_data)
 
@@ -528,7 +528,7 @@ class BulkVEPVCFAnnotationInserter:
         self._pick_promoter_ai_values(raw_db_data)
 
         if self.sv_overlap_processor:
-            self.sv_overlap_processor.process(raw_db_data)
+            self.sv_overlap_processor.process(raw_db_data, variant_coordinate)
 
         db_data = {}
         for c, value in raw_db_data.items():
@@ -723,8 +723,6 @@ class BulkVEPVCFAnnotationInserter:
         self._add_hgvs_g(variant_coordinate, transcript_data)
         self._add_calculated_num_predictions(transcript_data)
         self._add_spliceai_max_ds(transcript_data)
-        if self.annotation_run.pipeline_type == VariantAnnotationPipelineType.STRUCTURAL_VARIANT:
-            self._calculate_gnomad_sv_overlap_percentage(variant_coordinate, transcript_data)
 
     @staticmethod
     def _add_spliceai_max_ds(transcript_data: TranscriptData):
@@ -754,21 +752,6 @@ class BulkVEPVCFAnnotationInserter:
         """ gnomad_non_par=True means not on pseudoautosomal region on chrX, so XY count = hemizygous """
         if transcript_data.get("gnomad_non_par"):
             transcript_data["gnomad_hemi_count"] = transcript_data.get("gnomad_xy_ac")
-
-    def _calculate_gnomad_sv_overlap_percentage(self, variant_coordinate: VariantCoordinate, transcript_data: TranscriptData):
-        SV_PC_FIELD = "gnomad_sv_overlap_percent"
-
-        # These are currently coordinates that look like eg: chr17:42853981-43253980&chr17:43048298-43898190
-        if orig_gnomad_sv_overlap_percent := transcript_data.get(SV_PC_FIELD):
-            gnomad_sv_overlap_percent_list = []
-
-            for coord in orig_gnomad_sv_overlap_percent.split(VEP_SEPARATOR):
-                chrom, start, end = parse_gnomad_coord(coord)
-                of = overlap_fraction(Range(variant_coordinate.position, variant_coordinate.end),
-                                      Range(start, end))
-                gnomad_sv_overlap_percent_list.append(int(of * 100))
-
-            transcript_data[SV_PC_FIELD] = VEP_SEPARATOR.join([str(p) for p in gnomad_sv_overlap_percent_list])
 
     @staticmethod
     def _add_calculated_maxentscan(transcript_data: TranscriptData):
@@ -895,7 +878,7 @@ class BulkVEPVCFAnnotationInserter:
                 vep_transcript_data = dict(zip(self.vep_columns, vep_transcript_columns))
                 transcript_accession = self._get_transcript_accession(vep_transcript_data)
                 gene_id = self.get_gene_id(vep_transcript_data)
-                transcript_data = self.vep_to_db_dict(vep_transcript_data, self.transcript_columns)
+                transcript_data = self.vep_to_db_dict(vep_transcript_data, self.transcript_columns, variant_coordinate)
                 transcript_data.update(self.constant_data)
                 transcript_data["variant_id"] = variant_id
                 transcript_data["gene_id"] = gene_id
@@ -915,7 +898,8 @@ class BulkVEPVCFAnnotationInserter:
 
                 representative_transcript = vep_transcript_data.get(VEPColumns.PICK, False)
                 if representative_transcript:
-                    variant_data = self.vep_to_db_dict(vep_transcript_data, self.variant_only_columns)
+                    variant_data = self.vep_to_db_dict(vep_transcript_data, self.variant_only_columns,
+                                                       variant_coordinate)
                     variant_data.update(transcript_data)
                     if conservation := self.sv_conservation.get(variant_id):
                         # pyBigWig SV conservation _max columns (#1657) - the values VEP --custom bigwig
@@ -954,11 +938,13 @@ class BulkVEPVCFAnnotationInserter:
         """ For long SVs that VEP skipped (TOO_LONG): resolve gene overlaps locally
             from the gene_annotation_release transcripts and populate
             overlapping_symbols + queue VariantGeneOverlap rows.
-            Leaves gene_id/transcript_id on the variant row null (a long SV may overlap many genes). """
+            Leaves gene_id/transcript_id on the variant row null (a long SV may overlap many genes), and a whole
+            chromosome's overlapping_symbols empty - its thousands of symbols are noise in a grid cell, and the
+            kind badge says what the row is. """
         if self.sv_gene_overlap_resolver is None:
             return
         symbols, gene_ids = self.sv_gene_overlap_resolver.get_overlaps(variant_coordinate)
-        if symbols:
+        if symbols and not variant_coordinate.is_whole_chromosome:
             variant_data["overlapping_symbols"] = ",".join(sorted(symbols))
         for gene_id in gene_ids:
             overlap = {"variant_id": variant_id, "gene_id": gene_id}
@@ -1041,21 +1027,28 @@ def empty_to_none(it):
 
 class SVOverlapProcessor:
     """
-        We use --custom (twice) rather than StructuralVariantOverlap
-        due to some issues: https://github.com/Ensembl/VEP_plugins/issues/710
-        This requires a bit of post-processing
+        gnomAD-SV is passed to VEP as --custom twice (ID and coords, as one custom can't return both -
+        https://github.com/Ensembl/ensembl-vep/issues/1645), with overlap_cutoff on the gnomAD SV's side only:
+        VEP has no two-way overlap since 116 (https://github.com/Ensembl/ensembl-vep/issues/2074). This keeps
+        the records where each SV covers at least sv_overlap_min_fraction of the other (#2589), of the same
+        type when sv_overlap_same_type, and picks the one whose frequencies the gnomad_* columns take.
     """
-    def __init__(self, cvf_list: tuple[VEPColumnDef, ...]):
+    def __init__(self, cvf_list: tuple[VEPColumnDef, ...], variant_annotation_version):
         sv_customs = {VEPCustom.GNOMAD_SV, VEPCustom.GNOMAD_SV_NAME}
         self.sv_fields = {
             vgc for c in cvf_list if c.vep_custom in sv_customs
             for vgc in c.variant_grid_columns
         }
+        self.same_type = variant_annotation_version.sv_overlap_same_type
+        self.single_value_method = variant_annotation_version.sv_overlap_single_value_method
+        # Versions from before the fraction was stored on them ran with the setting
+        self.min_fraction = variant_annotation_version.sv_overlap_min_fraction
+        if self.min_fraction is None:
+            self.min_fraction = settings.ANNOTATION_VEP_SV_OVERLAP_MIN_FRACTION
 
-    @staticmethod
-    def _get_required_substrings(variant_class: str) -> list[str]:
+    def _get_required_substrings(self, variant_class: str) -> list[str]:
         required_substrings = []  # Empty means all will go through
-        if settings.ANNOTATION_VEP_SV_OVERLAP_SAME_TYPE:
+        if self.same_type:
             # gnomad_sv_overlap_name looks like: 'gnomAD-SV_v2.1_INV_17_731&gnomAD-SV_v2.1_DEL_17_160435'
             EXPECTED_NAME = {
                 'deletion': ["DEL"],
@@ -1066,7 +1059,7 @@ class SVOverlapProcessor:
             required_substrings = EXPECTED_NAME.get(variant_class, [])
         return required_substrings
 
-    def process(self, raw_db_data: dict):
+    def process(self, raw_db_data: dict, variant_coordinate: VariantCoordinate):
         # This one should always there if any overlaps
         if 'gnomad_sv_overlap_name' not in raw_db_data:
             return
@@ -1085,6 +1078,8 @@ class SVOverlapProcessor:
             # No filtering required - all go through
             filtered_sv_records = sv_records
 
+        filtered_sv_records = self._filter_reciprocal_overlap(filtered_sv_records, variant_coordinate)
+
         if filtered_sv_records:
             chosen_record = self._pick_record(filtered_sv_records)
             # Update if not special multi-field
@@ -1102,19 +1097,34 @@ class SVOverlapProcessor:
 
         raw_db_data.update(update_fields)
 
+    def _filter_reciprocal_overlap(self, sv_records: list[dict], variant_coordinate: VariantCoordinate) -> list[dict]:
+        """ Keeps the records where our SV and the gnomAD SV each cover at least min_fraction of the other,
+            replacing gnomad_sv_overlap_percent (the coords VEP wrote, see vep_columns) with the share of our
+            SV the record covers """
+        our_range = Range(variant_coordinate.position, variant_coordinate.end)
+        kept = []
+        for r in sv_records:
+            _chrom, start, end = parse_gnomad_coord(r["gnomad_sv_overlap_coords"])
+            gnomad_range = Range(start, end)
+            our_fraction = overlap_fraction(our_range, gnomad_range)
+            if our_fraction >= self.min_fraction and overlap_fraction(gnomad_range, our_range) >= self.min_fraction:
+                r["gnomad_sv_overlap_percent"] = str(int(our_fraction * 100))
+                kept.append(r)
+        return kept
+
     def _pick_record(self, filtered_sv_records):
         if len(filtered_sv_records) == 1:
             return filtered_sv_records[0]
 
         chosen_record = None
-        if settings.ANNOTATION_VEP_SV_OVERLAP_SINGLE_VALUE_METHOD == "greatest_overlap":
+        if self.single_value_method == "greatest_overlap":
             raise NotImplementedError("greatest_overlap")
-        elif settings.ANNOTATION_VEP_SV_OVERLAP_SINGLE_VALUE_METHOD == "lowest_af":
+        elif self.single_value_method == "lowest_af":
             # VEP values are still strings here - compare as floats, as gnomAD-SV mixes '4.6e-05' and '0.006085'
             chosen_record = min(filtered_sv_records, key=lambda r: float(r["gnomad_sv_overlap_af"]))
-        elif settings.ANNOTATION_VEP_SV_OVERLAP_SINGLE_VALUE_METHOD == "exact_or_lowest_af":
+        elif self.single_value_method == "exact_or_lowest_af":
             raise NotImplementedError("exact_or_lowest_af")
         else:
-            raise ValueError(f"Unknown value for {settings.ANNOTATION_VEP_SV_OVERLAP_SINGLE_VALUE_METHOD=}")
+            raise ValueError(f"Unknown sv_overlap_single_value_method: {self.single_value_method!r}")
 
         return chosen_record

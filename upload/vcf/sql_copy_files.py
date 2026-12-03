@@ -6,11 +6,13 @@ positional and must match the writer in upload/vcf/.
 import csv
 import logging
 import os
+from collections.abc import Sequence
+from typing import Optional
 
 from django.db import connection
+from psycopg.sql import SQL, Identifier, Literal
 
 from library.django_utils.django_postgres import copy_from_file
-from library.utils import single_quote
 
 LOCI_HEADER = ['contig_id', 'position', 'ref_id']
 VARIANTS_HEADER = ['locus_id', 'alt_id', 'end', 'svlen']
@@ -19,6 +21,10 @@ COHORT_GENOTYPE_HEADER = ['collection_id', 'variant_id', "filters",
                           'samples_allele_depth', 'samples_allele_frequency', 'samples_read_depth',
                           'samples_genotype_quality', 'samples_phred_likelihood', 'samples_filters',
                           'format', 'info']
+# What a sample's call is - two rows for one variant that differ here disagree about the genotype
+COHORT_GENOTYPE_GENOTYPE_COLUMNS = ['ref_count', 'het_count', 'hom_count', 'unk_count', 'samples_zygosity',
+                                    'samples_allele_depth', 'samples_allele_frequency', 'samples_read_depth',
+                                    'samples_genotype_quality', 'samples_phred_likelihood', 'samples_filters']
 MODIFIED_IMPORTED_VARIANT_HEADER = ['import_info_id', 'variant_id', 'operation',
                                     'old_multiallelic', 'old_variant', 'old_variant_formatted',
                                     'operation_detail']
@@ -41,25 +47,25 @@ def sql_copy_csv(input_filename, table_name, columns, delimiter=',', quote=None)
 
 
 def sql_copy_csv_file(f, table_name, columns, delimiter=',', quote=None):
-    # Quote identifiers as psycopg2's copy_from() did - some columns (eg Variant.end) are reserved words
-    columns_str = ','.join(f'"{c}"' for c in columns)
+    columns_sql = SQL(',').join(Identifier(c) for c in columns)
     if quote:
         if delimiter != ',':
             msg = f"Don't know how to do this (sql_copy_csv_file sep='{delimiter}', quote='{quote}'"
             raise ValueError(msg)
-        sql = f"COPY {table_name} ({columns_str}) FROM STDIN WITH (FORMAT csv, QUOTE {single_quote(quote)})"
+        sql = SQL("COPY {} ({}) FROM STDIN WITH (FORMAT csv, QUOTE {})").format(
+            Identifier(table_name), columns_sql, Literal(quote))
     else:
-        sql = f"COPY {table_name} ({columns_str}) FROM STDIN " \
-              f"WITH (FORMAT text, DELIMITER {single_quote(delimiter)}, NULL '')"
+        sql = SQL("COPY {} ({}) FROM STDIN WITH (FORMAT text, DELIMITER {}, NULL '')").format(
+            Identifier(table_name), columns_sql, Literal(delimiter))
 
     try:
         with connection.cursor() as cursor:
-            affected = copy_from_file(cursor, sql, f)
+            affected = copy_from_file(cursor, sql.as_string(), f)
             logging.debug("copy affected %d rows", affected)
             return affected
     except Exception as e:
         logging.error(e)
-        logging.info("columns = '%s'", columns_str)
+        logging.info("columns = '%s'", columns)
         raise e
 
 
@@ -73,6 +79,47 @@ def variants_sql_copy_csv(input_filename):
 
 def cohort_genotype_sql_copy_csv(input_filename, table_name):
     return sql_copy_csv(input_filename, table_name, COHORT_GENOTYPE_HEADER)
+
+
+def genotype_conflict_detail(kept_genotype: Sequence[Optional[str]],
+                             removed_genotype: Sequence[Optional[str]]) -> Optional[str]:
+    """ The COHORT_GENOTYPE_GENOTYPE_COLUMNS where a removed duplicate row differs from the kept one
+        (values in COPY text format), or None when they are the same call """
+    differences = [f"{column}: kept {kept}, removed {removed}"
+                   for column, kept, removed in zip(COHORT_GENOTYPE_GENOTYPE_COLUMNS, kept_genotype, removed_genotype,
+                                                    strict=True)
+                   if kept != removed]
+    return "; ".join(differences) or None
+
+
+def delete_duplicate_cohort_genotypes(input_filename, table_name) -> list[tuple[int, Optional[str]]]:
+    """ The importer drops repeated variants within a batch, but two records can normalise to the same
+        variant on either side of a split file boundary, and the partition tables have no
+        unique(collection, variant) to stop the second copy. Run after each COPY has committed: whichever
+        of two overlapping batches commits last sees the other's rows here, and the lowest id is kept.
+        Returns (variant_id, genotype_conflict_detail) per removed row """
+    collection_ids = set()
+    variant_ids = []
+    with open(input_filename) as f:
+        for line in f:
+            collection_id, variant_id, _ = line.split(",", 2)  # Leading integer columns, never escaped
+            collection_ids.add(int(collection_id))
+            variant_ids.append(int(variant_id))
+
+    # As text so they compare and read the same as the importer's COPY values
+    genotype_columns = ", ".join(f"kept.{c}::text, dup.{c}::text" for c in COHORT_GENOTYPE_GENOTYPE_COLUMNS)
+    sql = f"""DELETE FROM {table_name} dup USING {table_name} kept
+        WHERE dup.collection_id = ANY(%s) AND dup.variant_id = ANY(%s)
+        AND kept.collection_id = dup.collection_id AND kept.variant_id = dup.variant_id
+        AND kept.id = (SELECT min(earliest.id) FROM {table_name} earliest
+                       WHERE earliest.collection_id = dup.collection_id AND earliest.variant_id = dup.variant_id)
+        AND kept.id < dup.id
+        RETURNING dup.variant_id, {genotype_columns}"""
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [list(collection_ids), variant_ids])
+        rows = cursor.fetchall()
+    return [(variant_id, genotype_conflict_detail(genotype[0::2], genotype[1::2]))
+            for variant_id, *genotype in rows]
 
 
 def modified_imported_variant_sql_copy_csv(input_filename):

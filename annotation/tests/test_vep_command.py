@@ -1,3 +1,5 @@
+import copy
+
 from django.conf import settings
 from django.test import TestCase
 from django.test.utils import override_settings
@@ -6,7 +8,10 @@ from annotation import vep_columns
 from annotation.enums import VariantAnnotationPipelineType
 from annotation.fake_data import get_fake_annotation_settings_dict
 from annotation.models import VariantAnnotationVersion
-from annotation.vep_annotation import get_vep_command, get_vep_skipped_variants_filename
+from annotation.vep_annotation import (
+    get_vep_command,
+    get_vep_skipped_variants_filename,
+)
 from genes.enums import AnnotationConsortium
 from snpdb.models import GenomeBuild
 
@@ -96,6 +101,16 @@ class GetVepCommandTests(TestCase):
         self.assertNotIn("--distance", cmd)
         self.assertNotIn("--gencode_primary", cmd)
         self.assertNotIn("--gencode_basic", cmd)
+
+    def test_unset_plugin_data_skipped_without_warning(self):
+        """ A deployment with no data for a plugin (dbNSFP on T2T) leaves its key None - not worth a warning """
+        annotation = copy.deepcopy(settings.ANNOTATION)
+        annotation["GRCh38"]["vep_config"]["dbnsfp"] = None
+        with override_settings(ANNOTATION=annotation), self.assertNoLogs(level="WARNING"):
+            cmd = self._cmd(AnnotationConsortium.ENSEMBL)
+        plugins = [cmd[i + 1] for i, x in enumerate(cmd) if x == "--plugin"]
+        self.assertFalse(any(p.startswith("dbNSFP") for p in plugins))
+        self.assertTrue(any(p.startswith("MaxEntScan") for p in plugins))
 
 
 def _v5_settings(vep_version: str) -> dict:
@@ -189,3 +204,34 @@ class GetVepCommandCosmicTests(TestCase):
         with override_settings(**_cosmic_settings("Cosmic_GenomeScreensMutant_Normal_v101_GRCh38.vcf.gz")):
             fields = self._cosmic_custom_fields()
         self.assertEqual(sorted(fields), ["GENOME_SCREEN_SAMPLE_COUNT", "LEGACY_ID"])
+
+
+@override_settings(**get_fake_annotation_settings_dict(columns_version=5))
+class GetVepCommandSVOverlapTests(TestCase):
+    """ #2589 - the cutoff comes from the version: VEP checks it on the gnomAD SV, SVOverlapProcessor on ours """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.grch38 = GenomeBuild.get_name_or_alias("GRCh38")
+
+    def _gnomad_sv_customs(self, vav) -> list[dict]:
+        cmd = get_vep_command("in.vcf", "out.vcf", self.grch38, AnnotationConsortium.REFSEQ,
+                              VariantAnnotationPipelineType.STRUCTURAL_VARIANT, variant_annotation_version=vav)
+        customs = [dict(p.split("=", 1) for p in cmd[i + 1].split(","))
+                   for i, x in enumerate(cmd) if x == "--custom"]
+        sv_customs = [c for c in customs if c["short_name"].startswith("gnomAD_SV")]
+        self.assertEqual(len(sv_customs), 2)
+        return sv_customs
+
+    def test_cutoff_from_version(self):
+        vav = VariantAnnotationVersion(sv_overlap_min_fraction=0.5)
+        for custom in self._gnomad_sv_customs(vav):
+            self.assertEqual(custom["overlap_cutoff"], "50")
+            self.assertNotIn("reciprocal", custom)
+
+    def test_version_without_fraction_uses_setting(self):
+        """ Versions from before the fraction was stored on them """
+        with override_settings(ANNOTATION_VEP_SV_OVERLAP_MIN_FRACTION=0.7):
+            customs = self._gnomad_sv_customs(VariantAnnotationVersion())
+        for custom in customs:
+            self.assertEqual(custom["overlap_cutoff"], "70")

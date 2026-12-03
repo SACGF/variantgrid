@@ -32,6 +32,15 @@ insertion that isn't a dup) goes to the STRUCTURAL_VARIANT pipeline from the ver
 every such rule by size. Gene-level events are Variants on a fake contig - guard
 coordinate and size code with `Variant.get_gene_level_q`.
 
+**Whole-chromosome variant** - a chromosome gained or lost (trisomy 21, monosomy X): `<DUP:CHROM>` / `<DEL:CHROM>` at
+position 1 of the chromosome's real contig, `svlen` the contig's length - 1, so one Variant per chromosome per build
+and direction. The canonicaliser turns any caller's `<DUP>` / `<DEL>` reaching to within 1 Mb of each end of the chromosome's
+euchromatin into it
+(`snpdb/whole_chromosome_variants.py`); `Variant.get_whole_chromosome_q` is the predicate. It has no HGVS and is named by
+ISCN, `+21` / `-X` (`Variant.whole_chromosome_label`, "+21 GAIN"). The copy number is the sample's, in its FORMAT fields.
+A ploidy caller's euploid chromosome is `<CNV:CHROM>` with a HOM_REF genotype ("chr21 NORMAL"): a reference call, so a
+sample tested and found euploid can be found.
+
 **Gene-level ID** - `genes/models/models_gene_level.py:GeneLevelId`, the number a gene-level Variant carries as its
 `Locus.position` and inside its alt. The HGNC id where the gene has one, otherwise a local id above 1,000,000; anything
 leaving the deployment sends `symbol_str`, never the number.
@@ -42,11 +51,18 @@ written `BCR::ABL1`) or a `genes/models/models_gene_level.py:GeneCopyNumberEvent
 segment and copy ratio are per observation, on the `CohortGenotype`.
 
 **Variant kind** - what the grids' kind badge says a row is, read off the alt: `FUSION` / `GAIN` / `LOSS` for a gene-level
-alt (`library/genomics/vcf_enums.py:GeneLevelSymbolicAlt`), `DEL` / `DUP` / `INV` / `CNV` / `INS` with the size from `svlen`
-for a symbolic one, and nothing at all for a small variant. Not VEP's `variant_class`
-(`library/genomics/vcf_enums.py:VariantClass`), which the Effect node filters on: VEP calls a 1 Mb `<DEL>` and a 1 bp
-deletion the same class, so the badge answers "is this a small variant?" where `variant_class` answers "what sort of
-change?". Drawn client side by `VariantGridFormat.variantKindBadge` in `variantgrid/static_files/default_static/js/variantgrid_formats.js`, which the variant page's locus table reuses.
+alt (`library/genomics/vcf_enums.py:GeneLevelSymbolicAlt`), `GAIN` / `LOSS` in a solid fill for a whole-chromosome variant (labelled by its ISCN in the same colour, `+21`),
+`DEL` / `DUP` / `INV` / `CNV` / `INS` with the size from `svlen` for a symbolic one, and nothing at all for a small variant. Not VEP's `variant_class`
+(`library/genomics/vcf_enums.py:VariantClass`): VEP calls a 1 Mb `<DEL>` and a 1 bp deletion the same class, so the
+badge answers "is this a small variant?" where `variant_class` answers "what sort of change?". The variant type
+filters (the All Variants grid, the All Variants and Effect nodes) read the same alt as the badge
+(`snpdb/variant_filters.py:VariantType`), never `variant_class`. Drawn client side by `VariantGridFormat.variantKindBadge` in `variantgrid/static_files/default_static/js/variantgrid_formats.js`, which the variant page's locus table reuses.
+
+**Variant contents** - what kinds of call a sample or VCF holds (`snpdb/enums/snpdb_enums.py:VariantContent`): `Small`, `CNV`, `SV`, `Chrom CN`,
+`Fusion`, `Gene CN`, `Splice`. Counted per sample when its stats are calculated, and shown as coloured chips wherever samples
+and VCFs are listed and as dots on an analysis node's VCF chip. CNV and SV are the same symbolic alts: a VCF that declares a
+copy number field is a CNV caller's, one that doesn't is an SV caller's. Where **Variant kind** says what one row is, this
+says what a whole file brings.
 
 **VariantCoordinate** - `snpdb/models/models_variant.py:VariantCoordinate`, a pydantic value object (chrom, position, ref,
 alt, svlen), the currency between HGVS, VCF and Variant. Canonicalise before lookup or insert.
@@ -74,6 +90,11 @@ Whole-database liftover is batched (`settings.LIFTOVER_BATCH_SIZE`) and fanned o
 a Sample is one sample column of it. `VCF.has_sample_columns`, `has_genotype` (GT present) and `has_depth` (AD/DP present)
 are separate facts - a depth-only caller has sample columns without a genotype. Permissions cascade from the VCF; deleting from the UI is a soft delete
 (`ImportStatus.MARKED_FOR_DELETION`) finished by a celery task. Uploads arrive through the upload app (below).
+
+**Detected sex / sex karyotype** - `snpdb/models/models_vcf.py:Sample.get_detected_sex`. A sample's sex from its DNA, to set
+against the patient record: a ploidy caller's sex karyotype (`snpdb/models/models_vcf.py:SamplePloidy`, read from a DRAGEN
+ploidy VCF's `##estimatedSexKaryotype`) for the sample or another of the same extraction, else the chrX hom/het guess
+(`snpdb/models/models_cohort_stats.py:CohortGenotypeStats.chrx_sex_guess`). Any Y is male, X alone female, so XXY is male.
 
 **Cohort / CohortSample** - `snpdb/models/models_cohort.py:Cohort`, `CohortSample`. An ordered set of Samples. Every VCF has
 an automatic cohort of all its samples; custom cohorts pick across VCFs. Membership changes go through
@@ -103,7 +124,11 @@ in one build, shared by every release that contains it (`ReleaseGeneVersion`). S
 
 **Transcript / TranscriptVersion** - `genes/models/models_gene.py:Transcript`, `TranscriptVersion`. Transcript is the
 versionless accession; TranscriptVersion (`NM_000059.4`, per build) carries the cdot exon data used for HGVS. HGVS
-resolution lives in `genes/hgvs/`, biocommons first with ClinGen fallback.
+resolution lives in `genes/hgvs/`, biocommons first with ClinGen fallback. Naming follows the nomenclature
+(hgvs-nomenclature.org): `c.`, `g.`, `n.` and `m.` descriptions are **DNA**, `p.` is **protein**, `r.` is RNA - so a
+variable that can hold any DNA description is `hgvs` or `dna_hgvs`, and `c_hgvs` only when the value is always a
+coding (`c.`) description. `c.` is not the default kind of HGVS, and a name like `all_chgvs` for a list that also
+holds `p.` is wrong.
 
 **GeneAnnotationRelease** - `genes/models/models_gene_annotation_release.py:GeneAnnotationRelease`. The GTF/cdot release a
 VEP version was built against; ties `VariantAnnotationVersion` to the gene/transcript versions it reports.

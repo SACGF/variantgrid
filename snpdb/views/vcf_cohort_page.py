@@ -14,7 +14,6 @@ from django.urls.base import reverse
 from annotation.models import AnnotationVersion
 from annotation.tasks.calculate_sample_stats import enqueue_cohort_stats_recompute
 from library.django_utils.data_archive_mixin import DataArchivedError
-from patients.enums import Sex
 from patients.models.models_phenotype import patient_phenotypes_for_samples
 from snpdb.forms import SampleChoiceForm, VCFChoiceForm
 from snpdb.models import (
@@ -30,6 +29,7 @@ from snpdb.models import (
     Trio,
 )
 from snpdb.models.models_somalier import SomalierAncestry
+from snpdb.variant_contents import get_sample_variant_contents, variant_contents_chips
 
 FAMILY_GROUP_MODELS = (Trio, Duo, Quad)
 
@@ -44,6 +44,7 @@ def sample_membership_rows(samples: list[Sample]) -> list[dict]:
             cohort_genotype_collection__cohort__vcf=F("sample__vcf"),
             cohort_genotype_collection__cohort_version=F("cohort_genotype_collection__cohort__version"))
         stats_by_sample_id = {stats.sample_id: stats for stats in stats_qs}
+    sample_variant_contents = get_sample_variant_contents(samples)
 
     rows = []
     for sample in samples:
@@ -55,7 +56,8 @@ def sample_membership_rows(samples: list[Sample]) -> list[dict]:
             "vcf_id": sample.vcf_id,
             "vcf_name": sample.vcf.name,
             "het_hom": f"{stats.het_count:,} / {stats.hom_count:,}" if stats else None,
-            "sex": (stats.chrx_sex_guess if stats else Sex.UNKNOWN).label,
+            "variant_contents": variant_contents_chips(sample_variant_contents.get(sample.pk)),
+            "sex": sample.get_detected_sex(stats)[0].label,
             "patient_id": sample.patient_id,
         })
     return rows
@@ -133,6 +135,7 @@ def _membership_editor_context(cohort: Cohort, cohort_samples: list[Sample],
         "create_genotype_url": reverse("create_cohort_genotype", kwargs={"cohort_id": cohort.pk}),
         "candidate_samples": None,
         "family_groups": _family_groups_by_sample_id(cohort),
+        "large_rebuild_samples": settings.COHORT_GENOTYPE_REBUILD_LARGE_SAMPLES,
     }
 
     candidate_samples = []

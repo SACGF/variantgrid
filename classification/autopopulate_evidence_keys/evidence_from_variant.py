@@ -30,6 +30,7 @@ from annotation.vep_plugin_display import (
     get_gnomad_sv_overlap,
     get_mmid3_mastermind_urls,
     mavedb_urn_to_urls,
+    utr_annotator_effects,
 )
 from classification.enums import SpecialEKeys, SubmissionSource
 from classification.models.evidence_key import EvidenceKey, EvidenceKeyMap
@@ -179,6 +180,50 @@ def mavedb_formatter(value):
     return ", ".join(mavedb_urn_to_urls(value).values())
 
 
+def get_multi_value_formatter(separator: str):
+    """ A column's multiple values comma separated. VEP output can't hold a comma (it writes them as '&'), so a
+        comma never appears inside one of the values """
+    def multi_value_formatter(value):
+        if value:
+            value = ", ".join(value.split(separator))
+        return value
+    return multi_value_formatter
+
+
+def _utr_annotator_effect_summary(effect: dict[str, str]) -> str:
+    """ Each effect writes its own keys (annotation/effect_filters.py): a uAUG gain or loss names the ORF in 'type',
+        a uFrameshift the ORF before and after in 'ref_type' / 'alt_type', a uSTOP gain the ORF it shortens in
+        'ref_type', and a uSTOP loss whether the lengthened ORF meets the CDS in frame ('FrameWithCDS') or ends at
+        an alternative stop before it ('AltStop') """
+    if effect_type := effect.get("type"):
+        return effect_type
+    if alt_type := effect.get("alt_type"):
+        return f"uFrameshift {effect.get('ref_type')} to {alt_type}"
+    if ref_type := effect.get("ref_type"):
+        return f"uSTOP gain in {ref_type}"
+    if "AltStop" in effect:
+        summary = "uSTOP loss"
+        if frame_with_cds := effect.get("FrameWithCDS"):
+            summary += f", {frame_with_cds} with CDS"
+        if effect.get("AltStop") == "True":
+            summary += ", alternative stop"
+        return summary
+    return ""
+
+
+def utr_annotator_annotation_formatter(value):
+    """ Each uORF effect's type and Kozak strength - what decides how damaging it is (Whiffin 2020). The rest of
+        UTRAnnotator's detail is on the variant page """
+    effect_summaries = []
+    for effect in utr_annotator_effects(value):
+        summary = _utr_annotator_effect_summary(effect)
+        if kozak_strength := effect.get("KozakStrength"):
+            summary += f" ({kozak_strength} Kozak)"
+        if summary := summary.strip():
+            effect_summaries.append(summary)
+    return ", ".join(effect_summaries) or None
+
+
 def ekey_from_vg_column_formatters():
     # Ekey options automatically split "," into lists - so need to use pipes
     clinvar_review_status_to_vcf_dict = {v: k.replace(",", "|") for k, v in ClinVarReviewStatus.VCF_MAPPINGS.items()}
@@ -199,6 +244,7 @@ def ekey_from_vg_column_formatters():
         'pfam_protein_domain': domain_to_pfam,
         "literature": pubmed_formatter,
         "sift": get_choices_formatter(SIFTPrediction.CHOICES),
+        "utr_annotator_annotation": utr_annotator_annotation_formatter,
         "variant_class": get_choices_formatter(VariantClass.choices),
     }
 
@@ -246,8 +292,13 @@ def get_evidence_fields_for_variant(genome_build: GenomeBuild, variant: Variant,
 
     evidence_transcript_columns = {}  # These need to be copied off TranscriptVersion object
     evidence_variant_columns = {}  # Copied from query
+    ekey_formatters = ekey_from_vg_column_formatters()
+    column_separators = vep_columns.separators_by_variant_grid_column()
+    withheld_columns = annotation_version.variant_annotation_version.withheld_licence_restricted_columns
     for evidence_key in evidence_keys_list:
         if variantgrid_column := evidence_key.variantgrid_column:
+            if variantgrid_column.pk in withheld_columns:
+                continue
             if variantgrid_column.annotation_level == ColumnAnnotationLevel.TRANSCRIPT_LEVEL:
                 evidence = evidence_transcript_columns
             else:
@@ -262,8 +313,9 @@ def get_evidence_fields_for_variant(genome_build: GenomeBuild, variant: Variant,
                                           'grid_column': variantgrid_column.pk,
                                           'immutable': evidence_key.immutable,
                                           'note': variantgrid_column.ekey_note}
+            if separator := column_separators.get(variantgrid_column.pk):
+                ekey_formatters.setdefault(evidence_key.key, get_multi_value_formatter(separator))
 
-    ekey_formatters = ekey_from_vg_column_formatters()
     # Populate from query 1st so can be overwritten
     if variant:
         data.update(get_evidence_fields_from_variant_query(variant, evidence_variant_columns, ekey_formatters, annotation_version))

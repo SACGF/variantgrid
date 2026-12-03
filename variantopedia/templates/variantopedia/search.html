@@ -1,4 +1,5 @@
 {% extends "uicore/page/base.html" %}
+{% load static %}
 {% load english_tags %}
 {% load crispy_forms_field %}
 {% load ui_utils %}
@@ -6,6 +7,7 @@
 {% load settings_tags %}
 {% load js_tags %}
 {% load classification_tags %}
+{% load variant_kind_tags %}
 
 
 {% block title %}Search{% endblock %}
@@ -62,47 +64,16 @@
             margin-left: 8px;
         }
     </style>
+    <script src="{% static 'js/variantopedia/search.js' %}"></script>
     <script>
-        $(document).ready(() => {
-            $('#big_search').select();
-            $('#big_search').focus(() => {
-               $('#big_search').select();
-            });
-        });
+        $(document).ready(initSearch);
     </script>
 {% endblock %}
 {% block content %}
     {% settings_value 'VARIANT_VCF_DB_PREFIX' as variant_vcf_db_prefix %}
     {% settings_value 'SEARCH_SUMMARY' as show_search_summary %}
     {% settings_value 'MAX_STRING_DISPLAY_LENGTH' as max_string_display_length %}
-    <script>
-        function updateSearchMode() {
-            let feeling_lucky = $("#feeling-lucky").is(':checked')
-            $("#search-mode").val(feeling_lucky ? "lucky" : "preview");
-            console.log("Search mode now = ");
-            console.log($("#search-mode").val());
-        }
-    </script>
-
     {% if search and search_results.results %}
-        <script>
-            function scrollToResults(category) {
-                let scrollMe = isPhoneMode() ? $('body') : $('.main-content');
-                let scrollTo = $(`#results-${category}`);
-                let scrollToOffset = scrollTo.position().top;
-
-                scrollMe.animate({scrollTop: scrollToOffset - 30}, 100, 'swing', () => {
-                    $(`.result-${category}`).animate({'background-color': '#cceecc'}, 150).animate({'background-color': 'inherit'}, 100); //.fadeOut(100).fadeIn(100);
-                });
-                return false;
-            }
-            function searchAgain() {
-                let scrollMe = isPhoneMode() ? $('body') : $('.main-content');
-                scrollMe.animate({scrollTop: 0}, 100);
-                $('#big_search').focus();
-            }
-        </script>
-
         <div class="current-record-menu-item">
             <div class="mt-2">
                 <div class="d-none d-lg-block">
@@ -186,9 +157,8 @@
                             {% with preview=search_result.preview %}
                                 {% comment %}The below anchor is used to jump to results of a certain kind{% endcomment %}
                                 <{{ preview.html_element }} {% ifchanged preview.category %}id="results-{{ preview.category|id_safe }}"{% endifchanged %}
-                                        class="list-group-item list-group-item-action list-group-item-{{ search_result.error_severity|severity_bs }} result-{{ preview.category|id_safe }}" href="{{ preview.internal_url }}"
-                                        {% comment %}used to lower opacity of mismatched search results, but got confusing when they weren't duplicates of the correct search{% endcomment %}
-                                        {% comment %}style="{% if search_result.genome_build_mismatch %}opacity:0.5{% endif %}"{% endcomment %}
+                                        class="list-group-item list-group-item-action list-group-item-{{ search_result.error_severity|severity_bs }} result-{{ preview.category|id_safe }}"
+                                        {% if preview.internal_url_post %}type="submit" form="search-result-post-{{ forloop.counter }}"{% else %}href="{{ preview.internal_url }}"{% endif %}
                                         >
                                     <div class="row d-flex align-items-center" style="color:#444">
 
@@ -229,7 +199,7 @@
                                                 </div>
                                             {% endif %}
                                             {% if not preview.is_error %}
-                                                <label class="search-identifier">{{ preview.identifier }}</label>&nbsp;{% if preview.title %}<span class="search-title">{{ preview.title }}</span>{% endif %}
+                                                <label class="search-identifier"{% if preview.identifier_tooltip %} title="{{ preview.identifier_tooltip }}"{% endif %}>{{ preview.identifier }}</label>&nbsp;{% variant_kind_badge preview.obj %}{% if preview.title %}<span class="search-title">{{ preview.title }}</span>{% endif %}
                                                 {% if preview.summary_all %}
                                                     <div class="d-block text-small text-secondary extra-summary">
                                                         {% for extra in preview.summary_all %}
@@ -254,6 +224,12 @@
                             {% endwith %}
                         {% endfor %}
                     </ul>
+                    {% comment %}Results that create something POST, from forms kept outside the list-group so its item borders join up{% endcomment %}
+                    {% for search_result in search_results.results %}
+                        {% if search_result.preview.internal_url_post %}
+                            <form id="search-result-post-{{ forloop.counter }}" method="post" action="{{ search_result.preview.internal_url }}">{% csrf_token %}</form>
+                        {% endif %}
+                    {% endfor %}
                 {% endif %}
             </div>
         {% endif %}

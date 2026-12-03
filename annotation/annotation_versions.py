@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Optional
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Window
 from django.db.models.aggregates import Count, Max, Min
@@ -29,6 +28,7 @@ from annotation.models import (
     VariantAnnotationVersion,
 )
 from annotation.vep_annotation import get_vep_variant_annotation_version_kwargs
+from annotation.vep_config import SettingRole, VAVSettingContext, VEPConfig, vav_settings_kwargs
 from library.django_utils import highest_pk
 from library.django_utils.database_utils import pg_settings, query_was_cancelled
 from snpdb.models.models_genome import GenomeBuild
@@ -38,11 +38,9 @@ from snpdb.models.models_variant import Variant
 def get_or_create_variant_annotation_version_from_current_vep(genome_build: GenomeBuild) -> tuple[VariantAnnotationVersion, bool]:
     kwargs = get_vep_variant_annotation_version_kwargs(genome_build)
     # New rows start as NEW; promotion to ACTIVE happens once tables are populated.
-    # explicit_structural_variant_min_size is a default rather than a lookup so a version made before it
-    # existed (null) still matches: it comes from the same setting as structural_variant_min_size, which is
-    # in the lookup, so changing that setting still makes a new version
+    context = VAVSettingContext.for_vep_config(VEPConfig(genome_build))
     defaults = {"status": VariantAnnotationVersion.Status.NEW,
-                "explicit_structural_variant_min_size": settings.ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE}
+                **vav_settings_kwargs(context, SettingRole.DEFAULT)}
     variant_annotation_version, created = VariantAnnotationVersion.objects.get_or_create(**kwargs, defaults=defaults)
     now = timezone.now()
     if created:
@@ -192,7 +190,7 @@ def get_range_lock_gaps_with_variants(variant_annotation_version: VariantAnnotat
 
 def _range_lock_is_dispatchable(range_lock: AnnotationRangeLock, now=None) -> bool:
     """ A range lock is mergeable only while all of its runs are still pending (#2667):
-        CREATED, un-leased, no task_id and not external. A lock with no runs yet (orphaned mid-create)
+        CREATED, un-leased, no task_id and not external. A lock with no runs (they were deleted)
         is pure metadata and safe to merge too.
 
         #1646: empty-finished runs (the count task found no variants of that pipeline type in range) are
@@ -246,6 +244,7 @@ def _reset_run_counts_after_extend(range_lock: AnnotationRangeLock):
             run.reopen_to_created()  # -> CREATED, count=None
         elif run.count is not None:
             run.count = None
+            run.max_variant_length = None
             run.save()
 
 
@@ -253,7 +252,7 @@ def merge_pending_range_locks(variant_annotation_version: VariantAnnotationVersi
     """ #2667: Greedily combine consecutive pending range locks into larger ones (capped at batch_max)
         so a freed worker picks up one efficient merged batch instead of many tiny drip-runs.
 
-        Inverse of subdivide_annotation_range_lock. Only operates on locks whose runs are all
+        Inverse of subdivide_annotation_run_range. Only operates on locks whose runs are all
         dispatchable; "adjacent" = next lock by min_variant (locks tile the space in increasing-pk
         order). Returns the number of locks absorbed (for logging/tests). """
     if batch_max is None:

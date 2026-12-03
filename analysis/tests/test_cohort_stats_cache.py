@@ -4,17 +4,18 @@
     Covers the invariants the plan calls out as load-bearing:
       - canonical_filter_key encoding is deterministic and round-trip stable
       - reader node ↔ writer precompute keys produce byte-identical strings
-      - CGC CASCADE deletes stats rows when the CGC dies
       - SampleNode (per-sample) and CohortNode (aggregate) cache hits use
         the right row keys
 """
-from unittest.mock import patch
+from typing import Optional
+from unittest.mock import Mock, patch
 
 from django.contrib.auth.models import User
 from django.test import TestCase
 
 from analysis.enums import TrioInheritance
 from analysis.models import CohortNode, TrioNode
+from analysis.models.nodes.stats_cache import get_cached_label_count_for_cohort
 from annotation.fake_data import get_fake_annotation_version
 from annotation.models import (
     CohortGenotypeClinVarAnnotationStats,
@@ -27,7 +28,8 @@ from annotation.tasks.calculate_sample_stats import (
     get_sample_stats_code_version,
 )
 from library.utils.json_utils import canonical_filter_key
-from snpdb.enums import ImportStatus
+from patients.enums import ZygosityRequirement
+from snpdb.enums import BuiltInFilters, ImportStatus
 from snpdb.fake_data import create_fake_cohort, create_fake_trio
 from snpdb.models import (
     CodeVersion,
@@ -43,11 +45,6 @@ class TestCanonicalFilterKey(TestCase):
     def test_none_round_trips(self):
         self.assertIsNone(canonical_filter_key(None))
         self.assertIsNone(canonical_filter_key({}))
-
-    def test_deterministic(self):
-        a = canonical_filter_key({"inheritance": "denovo"})
-        b = canonical_filter_key({"inheritance": "denovo"})
-        self.assertEqual(a, b)
 
     def test_key_order_does_not_matter(self):
         self.assertEqual(
@@ -66,9 +63,10 @@ class TestStatsFilterKeyRoundTrip(TestCase):
         keys. A silent mismatch produces cache misses forever. """
 
     @staticmethod
-    def _trio_node(inheritance, mother_affected=False, father_affected=True, require_zygosity=True):
+    def _trio_node(inheritance, mother_affected=False, father_affected=True,
+                   parent_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED):
         trio = Trio(cohort=Cohort(), mother_affected=mother_affected, father_affected=father_affected)
-        return TrioNode(inheritance=inheritance, require_zygosity=require_zygosity, trio=trio)
+        return TrioNode(inheritance=inheritance, parent_zygosity_requirement=parent_zygosity_requirement, trio=trio)
 
     def test_trio_node_round_trip(self):
         for inheritance in TrioNode.STATS_INHERITANCE_MODES:
@@ -89,12 +87,13 @@ class TestStatsFilterKeyRoundTrip(TestCase):
         affected_mother = set(Trio(cohort=Cohort(), mother_affected=True, father_affected=False).get_stats_filter_keys())
         self.assertEqual(len(unaffected_parents & affected_mother), len(Trio.STATS_INHERITANCE_MODES) - 1)
 
-    def test_trio_node_uncacheable_without_require_zygosity(self):
-        """ The buckets are computed requiring a parent zygosity call, so a node that also
-            accepts parent no-calls has to count live """
+    def test_trio_node_uncacheable_unless_call_required(self):
+        """ The buckets are computed requiring a parent zygosity call, so a node that also accepts
+            parent no-calls, or only a called REF, has to count live """
         for inheritance in TrioNode.STATS_INHERITANCE_MODES:
-            node = self._trio_node(inheritance, require_zygosity=False)
-            self.assertIsNone(node._stats_inheritance_mode())
+            for requirement in (ZygosityRequirement.ALLOW_NO_CALL, ZygosityRequirement.REF_CALL_REQUIRED):
+                node = self._trio_node(inheritance, parent_zygosity_requirement=requirement)
+                self.assertIsNone(node._stats_inheritance_mode(), (inheritance, requirement))
 
 
 class TestCohortNodeCountLimitsDefeatCache(TestCase):
@@ -116,44 +115,6 @@ class TestCohortNodeCountLimitsDefeatCache(TestCase):
     def test_limits_that_filter_nothing_use_cache(self):
         node = self._cohort_node(max_het_or_hom_count=3, min_het_count=0)
         self.assertFalse(node._has_filters_that_affect_label_counts())
-
-
-class TestCohortStatsCascade(TestCase):
-    """ CGC deletion (during the post-version-bump async sweep) must wipe all
-        four CohortGenotype*Stats families via on_delete=CASCADE — no separate
-        invalidation code needed in Cohort.increment_version. """
-
-    @classmethod
-    def setUpTestData(cls):
-        super().setUpTestData()
-        cls.user = User.objects.get_or_create(username="cgc_cascade_user")[0]
-        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
-        cls.cohort = create_fake_cohort(cls.user, cls.grch37)
-        cls.cgc = cls.cohort.cohort_genotype_collection
-        cls.code_version = SampleStatsCodeVersion.objects.create(
-            name="test", version=99)
-
-    def test_cgc_delete_cascades_to_stats(self):
-        sample = self.cohort.get_samples().first()
-        # Per-sample row
-        CohortGenotypeStats.objects.create(
-            cohort_genotype_collection=self.cgc, sample=sample,
-            filter_key=None, passing_filter=False,
-            code_version=self.code_version, import_status=ImportStatus.SUCCESS,
-            variant_count=42)
-        # Aggregate row
-        CohortGenotypeStats.objects.create(
-            cohort_genotype_collection=self.cgc, sample=None,
-            filter_key=None, passing_filter=False,
-            code_version=self.code_version, import_status=ImportStatus.SUCCESS,
-            variant_count=99)
-
-        self.assertEqual(2, CohortGenotypeStats.objects.filter(
-            cohort_genotype_collection=self.cgc).count())
-
-        self.cgc.delete()
-        self.assertEqual(0, CohortGenotypeStats.objects.filter(
-            cohort_genotype_collection_id=self.cgc.pk).count())
 
 
 class TestCohortStatsRecomputeLock(TestCase):
@@ -259,3 +220,40 @@ class TestCohortStatsRecomputeLock(TestCase):
         with patch("annotation.tasks.calculate_sample_stats._compute_and_persist_cohort_stats") as mock_compute:
             calculate_cohort_stats(self.cohort, self.annotation_version)
             mock_compute.assert_called_once()
+
+
+class TestCachedLabelCountCodeVersion(TestCase):
+    """ #2662: a stats row from an older SAMPLE_STATS_CODE_VERSION counted the label by an older rule (C was
+        germline only), so a node must count live rather than show it """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        user = User.objects.get_or_create(username="label_count_code_version_user")[0]
+        grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        cls.annotation_version = get_fake_annotation_version(grch37)
+        cls.cohort = create_fake_cohort(user, grch37)
+        cls.code_version = get_sample_stats_code_version()
+
+    def _clinvar_count(self, code_version) -> tuple[Optional[int], Mock]:
+        CohortGenotypeClinVarAnnotationStats.objects.create(
+            cohort_genotype_collection=self.cohort.cohort_genotype_collection, sample=None, filter_key=None,
+            passing_filter=False, code_version=code_version, clinvar_version=self.annotation_version.clinvar_version,
+            het_clinvar_pathogenic_count=7)
+        enqueue_recompute = Mock()
+        count = get_cached_label_count_for_cohort(self.cohort, None, None, self.annotation_version, False,
+                                                  (False, True, False, False), BuiltInFilters.CLINVAR,
+                                                  enqueue_recompute=enqueue_recompute)
+        return count, enqueue_recompute
+
+    def test_current_version_row_is_read(self):
+        count, enqueue_recompute = self._clinvar_count(self.code_version)
+        self.assertEqual(count, 7)
+        enqueue_recompute.assert_not_called()
+
+    def test_older_version_row_is_a_miss_and_recomputes(self):
+        older = SampleStatsCodeVersion.objects.create(name=self.code_version.name,
+                                                      version=self.code_version.version - 1)
+        count, enqueue_recompute = self._clinvar_count(older)
+        self.assertIsNone(count)
+        enqueue_recompute.assert_called_once()

@@ -3,6 +3,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator
+from itertools import batched
 from typing import Optional
 
 from analysis.grids import ExportVariantGrid
@@ -12,7 +13,7 @@ from genes.models import CanonicalTranscriptCollection
 from library.django_utils import get_model_fields
 from library.django_utils.grid_export import EXPORT_ROWS_PER_CHUNK, grid_export_csv
 from library.genomics.vcf_writer import VCFWriter
-from library.utils import StashFile, iter_fixed_chunks
+from library.utils import StashFile
 from patients.enums import Zygosity
 from snpdb.models import Sample, VariantGridColumn
 from snpdb.vcf_export_columns import COLUMN_VCF_INFO
@@ -83,7 +84,9 @@ def get_canonical_transcript_collection_filename_part(ctc: CanonicalTranscriptCo
 
 def get_node_export_basename(node: AnalysisNode) -> str:
     """ Short enough to survive Windows path limits once it lands in a downloads folder - the analysis pk,
-        node pk and version keep it unique; the node name (or class when unnamed) says what it is """
+        node pk and version keep it unique; the node name (or class when unnamed) says what it is.
+        A live-data node's rows depend on data that changes under it, so each source's version is appended
+        (eg 'vzcc1.42' for zygosity count collection 1 at data version 42) to say which state the file reflects """
     if node.name:
         label = _filename_part(node.name)
     else:
@@ -93,6 +96,9 @@ def get_node_export_basename(node: AnalysisNode) -> str:
         if len(samples) == 1:
             name_parts.append(samples[0].name)
     name_parts += [f"a{node.analysis.pk}", f"n{node.pk}", f"v{node.version}"]
+    for source_key, data_version in sorted(node.live_data_sources.items()):
+        source_label = re.sub(r"\W", "", source_key)
+        name_parts.append(f"{source_label}.{data_version}")
     return "_".join(name_parts)
 
 
@@ -179,6 +185,7 @@ COPY_NUMBER_FORMAT_DESCRIPTIONS = {
     "CN": "Copy number",
     "SM": "Linear copy ratio over the segment",
     "FC": "Fold change over the segment",
+    "NDC": "Normalized depth of coverage",
 }
 
 
@@ -355,7 +362,7 @@ def _replace_transcripts_iterator(grid, ctc: CanonicalTranscriptCollection, item
                 for item in grid.render_export_rows(transcript_items(), columns=replaced_columns)}
 
     # Loop through items and changeroo
-    for batch in iter_fixed_chunks(items, TRANSCRIPT_REPLACE_BATCH_SIZE):
+    for batch in batched(items, TRANSCRIPT_REPLACE_BATCH_SIZE):
         transcript_items_by_id = _transcript_items_by_id([item["id"] for item in batch])
         for item in batch:
             if transcript_data := transcript_items_by_id.get(item["id"]):

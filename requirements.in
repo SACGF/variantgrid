@@ -2,9 +2,8 @@ stream-zip
 more-itertools
 beautifulsoup4
 bgzip>=0.5.0
-bleach
 biopython>=1.81
-cdot>=0.2.31
+cdot>=0.2.38
 celery
 certifi>=2026.10.19  # transitive (requests): drops the compromised eMudhra emSign roots
 dataclasses-json==0.6.7  # pinned for omniimporter
@@ -20,7 +19,6 @@ django-axes[ipware]
 django_cache_memoize
 django-compressor
 django_crispy_forms
-django_datetime_utc
 django-guardian
 django-js-reverse
 django_json_widget
@@ -30,7 +28,8 @@ django-postgres-extra
 django_recaptcha>=4.0.0
 django-registration-redux
 django_termsandconditions
-djangorestframework>=3.18.0
+djangorestframework>=3.18.2  # GHSA-3547-9m27-7rxg, GHSA-33wh-fxxf-88vv, GHSA-xw6w-gcfp-cf8m
+django-rest-knox  # multiple expiring, digest-stored API tokens per user (#2800)
 drf-spectacular
 drf-spectacular-sidecar
 easy_thumbnails
@@ -46,9 +45,10 @@ Markdown
 matplotlib
 mozilla_django_oidc
 nameparser
-nltk>=3.10.0
+nh3
+nltk>=3.10.4  # WekaClassifier model-path advisory
 numpy
-oauthlib>=4.0.0
+oauthlib>=4.0.1
 openpyxl  # pandas read_excel (SA Pathology somatic xlsx import)
 pandas
 ped_parser
@@ -56,7 +56,7 @@ pillow>=13.0.0
 pronto>=2.4.7
 psycopg[binary]
 pyBigWig>=0.3.22
-pypdf>=6.15.0
+pypdf>=6.21.4  # long-runtime / memory / infinite-loop advisories
 pysam
 python_dateutil
 redis

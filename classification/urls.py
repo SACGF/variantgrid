@@ -68,6 +68,7 @@ from classification.views.exports.classification_export_formatter_redcap import 
 from classification.views.exports_grouping.classification_grouping_export_view import (
     serve_export,
     view_classification_grouping_export,
+    view_classification_grouping_export_redirect,
 )
 from classification.views.imported_allele_info_view import (
     ImportedAlleleInfoColumns,
@@ -96,6 +97,7 @@ from classification.views.views_case_report import (
     case_report_rebuild,
     view_case_report,
 )
+from classification.views.views_classification_sample import classification_sample_panel
 from classification.views.views_gene_consensus import gene_consensus_panel
 from classification.views.views_hgvs_resolution_tool import hgvs_resolution_tool
 from classification.views.views_uploaded_classifications_unmapped import (
@@ -122,6 +124,8 @@ urlpatterns = [
 
     path('groupings/export_config', view_classification_grouping_export, name='classification_grouping_export_config'),
     path('groupings/export', serve_export, name='classification_grouping_export'),
+    path('groupings/export_redirect', view_classification_grouping_export_redirect,
+         name='classification_grouping_export_redirect'),
     path('groupings/<int:classification_grouping_id>', views.view_classification_grouping_detail, name='classification_grouping_detail'),
     path('groupings/<int:classification_grouping_id>/records', views.view_classification_grouping_records_detail,
          name='classification_grouping_records_detail'),
@@ -132,6 +136,8 @@ urlpatterns = [
 
     path('classification/<int:classification_id>/gene_consensus', gene_consensus_panel,
          name='classification_gene_consensus'),
+    path('classification/<int:classification_id>/sample', classification_sample_panel,
+         name='classification_sample'),
 
     # A built case report - the case it belongs to is on the Classify & Report tab (analysis/urls.py)
     path('case_report/<int:case_report_id>', view_case_report, name='view_case_report'),
@@ -282,8 +288,8 @@ urlpatterns = [
     path('imported_allele_info/download', download_allele_info, name='imported_allele_info_download'),
 
     path('classification_graphs', views.classification_graphs, name='classification_graphs'),
+    path('classification_graphs/data/<slug:graph>', views.classification_graph_data, name='classification_graph_data'),
     path('lab_gene_classification_counts', views.lab_gene_classification_counts, name='lab_gene_classification_counts'),
-    path('clinical_significance_change_data', views.clin_sig_change_data, name='clinical_significance_change_data'),
     path('autocomplete/EvidenceKey/', views_autocomplete.EvidenceKeyAutocompleteView.as_view(), name='evidence_key_autocomplete'),
 
     path('public_info', views.view_public_info, name='classification_public_info'),

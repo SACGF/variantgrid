@@ -8,11 +8,12 @@ converter produced it.
 """
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import timedelta
 from functools import lru_cache
-from typing import Any, Literal, Optional, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, Optional, TypedDict
 
 import django.dispatch
 from django.apps import apps
@@ -28,6 +29,7 @@ from django.db.models import (
     ForeignKey,
     JSONField,
     OneToOneField,
+    QuerySet,
     TextField,
 )
 from django.urls import reverse
@@ -74,11 +76,14 @@ from snpdb.genome_build_manager import GenomeBuildManager
 from snpdb.models import Allele, GenomeBuild, GenomeBuildPatchVersion, Variant, VariantCoordinate
 from snpdb.models.models import CodeVersion, CodeVersionMixin
 
+if TYPE_CHECKING:
+    from classification.models.classification import ClassificationImport
+    from snpdb.models.models_variant import LiftoverRun
+
 """
-Now we have
 Classifications
 - have a genome_build, c.hgvs when first created
-- attempt to avoid referring to classification.allele now, instead classification.allele_info.allele
+- refer to classification.allele_info.allele rather than classification.allele
 
 ImportedAlleleInfo
 - shared between classifications that have the same genome_build, c.hgvs
@@ -260,6 +265,7 @@ class ResolvedVariantInfo(TimeStampedModel):
         self.p_hgvs = None
         self.p_hgvs_source = None
         self.p_hgvs_error = None
+        self.error = None
         self.variant = variant
         self.genomic_sort = variant.sort_string
 
@@ -600,7 +606,7 @@ class ImportedAlleleInfoValidation(TimeStampedModel):
     def should_include(validation_tags: ImportedAlleleInfoValidationTags):
         if validation_tags:
             for sub_dict in validation_tags.values():
-                for key, value in sub_dict.items():
+                for value in sub_dict.values():
                     if value == "E":
                         return False
         return True
@@ -967,24 +973,28 @@ class ImportedAlleleInfo(TimeStampedModel):
         else:
             return None
 
-    def preferred_hgvs_obj(self, genome_build: Optional[GenomeBuild] = None) -> HGVSDisplay:
+    def preferred_hgvs_obj(self, genome_build: Optional[GenomeBuild] = None) -> Optional[HGVSDisplay]:
+        """ The HGVS resolved on genome_build, else one resolved on another build, else the imported HGVS
+            (as Classification.hgvs_best) - None when there is no HGVS of any kind to show """
         if genome_build is None:
             genome_build = GenomeBuildManager.get_current_genome_build()
 
-        if preferred := self[genome_build]:
-            return HGVSDisplay(dna_hgvs=preferred.resolved_hgvs_obj, genome_build=genome_build, p_hgvs=preferred.p_hgvs)
-        else:
-            for annotated_build in GenomeBuild.builds_with_annotation_cached():
-                if alternative := self[annotated_build]:
-                    if hgvs_obj := alternative.resolved_hgvs_obj:
-                        return HGVSDisplay(
-                            dna_hgvs=hgvs_obj,
-                            is_desired_build=False,
-                            genome_build=annotated_build,
-                            p_hgvs=alternative.p_hgvs
-                        )
+        if (preferred := self[genome_build]) and (hgvs_obj := preferred.resolved_hgvs_obj):
+            return HGVSDisplay(dna_hgvs=hgvs_obj, genome_build=genome_build, p_hgvs=preferred.p_hgvs)
+        for annotated_build in GenomeBuild.builds_with_annotation_cached():
+            if alternative := self[annotated_build]:
+                if hgvs_obj := alternative.resolved_hgvs_obj:
+                    return HGVSDisplay(
+                        dna_hgvs=hgvs_obj,
+                        is_desired_build=False,
+                        genome_build=annotated_build,
+                        p_hgvs=alternative.p_hgvs
+                    )
 
-        imported_hgvs = self.imported_hgvs_obj()
+        if not (imported_hgvs := self.imported_hgvs_obj()):
+            return None
+        if matched := self.matched_without_resolved_hgvs_display(genome_build):
+            return matched
         if imported_hgvs.genome_build and imported_hgvs.genome_build != genome_build:
             imported_hgvs = HGVSDisplay(
                 dna_hgvs=imported_hgvs.dna_hgvs,
@@ -1117,8 +1127,13 @@ class ImportedAlleleInfo(TimeStampedModel):
 
     @property
     def resolved_builds(self) -> list[ResolvedVariantInfo]:
-        return list(ResolvedVariantInfo.objects.filter(allele_info=self).select_related(
-            'genome_build', 'variant__locus__contig', 'variant__locus__ref', 'variant__alt'))
+        return list(ImportedAlleleInfo.resolved_builds_qs([self.pk]))
+
+    @staticmethod
+    def resolved_builds_qs(allele_info_ids: Iterable[int]) -> QuerySet[ResolvedVariantInfo]:
+        """ resolved_builds of many allele infos in one query """
+        return ResolvedVariantInfo.objects.filter(allele_info__in=allele_info_ids).select_related(
+            'genome_build', 'variant__locus__contig', 'variant__locus__ref', 'variant__alt')
 
     def calculate_variant_coordinate(self) -> CalculatedVariantCoordinate:
         vc: Optional[VariantCoordinate] = None
@@ -1188,8 +1203,7 @@ class ImportedAlleleInfo(TimeStampedModel):
         """ returns if a valid variant_coordinate could be derived """
 
         # TODO, support variant_coordinate being provided
-        # Code used to check to see if transcript was supported here
-        # but it's better to do that in the validation step
+        # Whether the transcript is supported is checked in the validation step
         cvc = self.calculate_variant_coordinate()
         self.message = cvc.message
         self.hgvs_converter_version = cvc.hgvs_converter_version

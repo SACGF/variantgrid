@@ -1,4 +1,13 @@
-from collections.abc import Callable
+"""
+The VEP column registry: `VEP_COLUMNS`, one `VEPColumnDef` per VEP CSQ / plugin / custom output field, saying which
+VariantGridColumn(s) it fills, how its value is formatted, and which builds, pipeline types and columns / VEP /
+COSMIC / gnomAD versions it applies to. `filter_for` is the one selector the VEP command builder, the inserter and
+the annotation descriptions page share; given a `VEPConfig` it also drops defs whose plugin or custom data file the
+deployment hasn't configured. To add a column to builds already annotated, gate it on min_columns_version /
+min_vep_version at the existing version rather than bumping columns_version, or `annotation_backfill_columns` can't
+fill it.
+"""
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Optional, Union
 
@@ -1287,7 +1296,8 @@ VEP_COLUMNS: tuple[VEPColumnDef, ...] = (
     ),
 
     # ---------- UTRAnnotator (GRCh37/38, VEP >= 112, columns_version >= 5) - #2426 ----
-    _utr_annotator('5UTR_consequence', 'utr_annotator_consequence', formatter=fmt.format_dash_as_none),
+    _utr_annotator('5UTR_consequence', 'utr_annotator_consequence', formatter=fmt.format_dash_as_none,
+                   separator=fmt.VEP_SEPARATOR),
     _utr_annotator('5UTR_annotation', 'utr_annotator_annotation', formatter=fmt.format_dash_as_none,
                    separator=fmt.VEP_SEPARATOR),
     _utr_annotator('Existing_uORFs', 'utr_annotator_existing_uorfs'),
@@ -1308,7 +1318,7 @@ VEP_COLUMNS: tuple[VEPColumnDef, ...] = (
     _avi('AVI_RAW', 'avi_raw'),
 
     # ---------- AlphaGenome merged splicing (custom VCF, GRCh38, columns_version >= 5) - #2433 ----
-    # Non-commercial data, dropped by VEPConfig unless ANNOTATION_NON_COMMERCIAL_DATA_ALLOWED. Added to versions
+    # Licence-restricted data, dropped by VEPConfig on diagnostic/commercial deployments. Added to versions
     # in use like the #2426 plugins, so it shares their pin stamping and backfill
     VEPColumnDef(
         source_field='score',
@@ -1359,15 +1369,25 @@ def required_data_keys(c: VEPColumnDef) -> tuple[str, ...]:
     return ()
 
 
-def has_data_files(c: VEPColumnDef, vep_config: VEPConfig) -> bool:
-    """ True iff every required vep_config key is set (non-None) for this def's build.
-        VEPConfig.__getitem__ raises KeyError when the value is missing or None. """
-    for key in required_data_keys(c):
+def _data_keys_set(data_keys: Iterable[str], vep_config: VEPConfig) -> bool:
+    """ VEPConfig.__getitem__ raises KeyError when the value is missing or None. """
+    for key in data_keys:
         try:
             _ = vep_config[key]
         except KeyError:
             return False
     return True
+
+
+def has_data_files(c: VEPColumnDef, vep_config: VEPConfig) -> bool:
+    """ True iff every required vep_config key is set (non-None) for this def's build. """
+    return _data_keys_set(required_data_keys(c), vep_config)
+
+
+def plugin_has_data_files(vep_plugin: VEPPlugin, vep_config: VEPConfig) -> bool:
+    """ True iff every vep_config key the plugin reads is set for this build - a deployment leaves one unset
+        (None) when it has no data for it, e.g. dbNSFP on T2T. """
+    return _data_keys_set(_VEP_PLUGIN_SETTING_KEYS.get(vep_plugin, ()), vep_config)
 
 
 def plugin_applies_to_build(vep_plugin: VEPPlugin, genome_build_name: str) -> bool:
@@ -1440,6 +1460,17 @@ def for_variant_grid_column(vgc_id: str, *, vep_config: Optional[VEPConfig] = No
 
 def all_variant_grid_column_ids() -> frozenset[str]:
     return frozenset(vgc for c in VEP_COLUMNS for vgc in c.variant_grid_columns)
+
+
+def variant_grid_column_ids_for_data_keys(data_keys: Iterable[str]) -> frozenset[str]:
+    """ Columns filled from any of these vep_config data keys """
+    data_keys = set(data_keys)
+    return frozenset(
+        vgc
+        for c in VEP_COLUMNS
+        if set(required_data_keys(c)) & data_keys
+        for vgc in c.variant_grid_columns
+    )
 
 
 def separators_by_variant_grid_column() -> dict[str, str]:

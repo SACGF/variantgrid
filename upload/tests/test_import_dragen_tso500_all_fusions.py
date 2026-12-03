@@ -154,7 +154,7 @@ class TestGeneFusionVCF(GeneFusionTestCase):
         for record in self.records:
             self.assertEqual(GENE_LEVEL_CONTIG_NAME, record.CHROM)
             _ref, alt, svlen, _mod = vcf_get_ref_alt_svlen_and_modification(
-                record, ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+                GenomeBuild.grch37(), record, ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             self.assertIsNotNone(GeneLevelSymbolicAlt.parse(alt))
             self.assertEqual(0, svlen)
 

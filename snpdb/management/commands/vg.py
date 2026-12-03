@@ -3,17 +3,20 @@ manage.py vg — introspection for driving VariantGrid from an agent or a termin
 
     vg status [--json]
     vg map [models|urls|commands|tasks|signals|settings|all] [--json] [--app X] [--counts]
-    vg tests [--changed] [--base REF] [--run] [--parallel N] [--explain]
+    vg tests [--changed] [path ...] [--base REF] [--run] [--parallel N] [--explain]
     vg page <url-or-url-name> [--as USER] [--kwargs k=v ...] [--text|--html|--links|--forms|--json] [--queries]
+                                      [--js-writes-to-database [--click SELECTOR ...] [--wait MS]]
     vg page --create-user
+    vg user [USERNAME] [--session-key [--hours N]]
     vg outline <file.py> [--min-lines N] | vg outline --coverage [package ...]
     vg settings [NAME] [--diff] [--json]
     vg docs check [doc.md|dir ...] [--all-plans]
     vg css unused [file.scss ...] [--dynamic] [--rendered [--max-pages N] [--per-name N] [--as USER]]
     vg imports cycles
-    vg health [--no-ci] [--no-deprecations] [--json]
+    vg health [--no-ci] [--deprecations] [--json]
     vg deprecations [--no-runtime] [--json]
     vg inspect <kind> <id> [--depth N] [--json]
+    vg issue <number|owner/repo#number|url> [--no-body] [--no-comments] [--json]
 
 All logic lives in library/vg/; this file only parses arguments.
 """
@@ -36,8 +39,28 @@ from library.vg.docs import check_docs, render_report
 from library.vg.health import gather_health, render_health
 from library.vg.import_graph import build_import_graph, import_cycles, render_cycles
 from library.vg.inspect import KINDS, inspect, render_inspection
+from library.vg.issue import (
+    gather_issue,
+    issue_work_json,
+    origin_repo,
+    parse_issue_ref,
+    render_issue,
+)
 from library.vg.outline import outline, render_coverage, render_outline
-from library.vg.page import AgentUserMissing, create_agent_user, render_page
+from library.vg.page import (
+    AGENT_USERNAME,
+    AgentUserMissing,
+    create_agent_user,
+    render_page,
+    render_user,
+)
+from library.vg.page_js import (
+    HarnessFailed,
+    HarnessMissing,
+    WritesRefused,
+    render_js_report,
+    run_page_js,
+)
 from library.vg.repo import REPO_ROOT
 from library.vg.settings_chain import (
     names_assigned_in,
@@ -46,7 +69,7 @@ from library.vg.settings_chain import (
     trail,
 )
 from library.vg.status import gather_status, render_status
-from library.vg.test_selection import select_tests
+from library.vg.test_selection import paths_as_changed, select_tests
 
 MAP_CHOICES = [*maps.MAP_GENERATORS, "all"]
 
@@ -69,8 +92,9 @@ class Command(BaseCommand):
         map_parser.add_argument("--counts", action="store_true", help="models: add pg_class row estimates (queries)")
 
         tests_parser = subparsers.add_parser("tests", help="Select test modules for changed files")
+        tests_parser.add_argument("paths", nargs="*", help="Treat these files as the changes, instead of asking git")
         tests_parser.add_argument("--changed", action="store_true", default=True,
-                                  help="Select from git changes (default and only mode for now)")
+                                  help="Select from git changes (the default when no paths are given)")
         tests_parser.add_argument("--base", help="Git ref to diff against (default: merge-base with origin/master)")
         tests_parser.add_argument("--run", action="store_true", help="Run the selected tests with --keepdb")
         tests_parser.add_argument("--parallel", type=int, help="Pass --parallel N to the test runner")
@@ -82,12 +106,26 @@ class Command(BaseCommand):
         page_parser.add_argument("--kwargs", nargs="*", default=[], metavar="k=v", help="URL name kwargs")
         page_parser.add_argument("--queries", action="store_true", help="Report production query count and repeats")
         page_parser.add_argument("--create-user", action="store_true", help="Create the claude_agent user and exit")
+        page_parser.add_argument("--js-writes-to-database", dest="js", action="store_true",
+                                 help="Also load it in headless chromium and report JS errors, console warnings and failed requests. "
+                                      "NOT ROLLED BACK: the page and its ajax write to the database as claude_agent, like a real "
+                                      "user. Refused on production; ask first on a shared test box. Needs scripts/browser/setup.sh")
+        page_parser.add_argument("--click", action="append", default=[], metavar="SELECTOR",
+                                 help="With --js-writes-to-database: click this (a tab) after load, so its JS runs too; repeatable")
+        page_parser.add_argument("--wait", type=int, default=1500, metavar="MS", help="With --js-writes-to-database: ms to wait after network idle")
         output = page_parser.add_mutually_exclusive_group()
         output.add_argument("--text", action="store_true", help="Page as plain text")
         output.add_argument("--html", action="store_true", help="Raw HTML")
         output.add_argument("--links", action="store_true", help="Links as 'text → href'")
         output.add_argument("--forms", action="store_true", help="Forms and their fields")
         output.add_argument("--json", action="store_true", help="Everything as JSON")
+
+        user_parser = subparsers.add_parser("user", help=f"Get or create {AGENT_USERNAME} (or show an existing user): pk, "
+                                                         f"superuser, labs, and a session key for a headless browser")
+        user_parser.add_argument("username", nargs="?", default=AGENT_USERNAME,
+                                 help=f"Default {AGENT_USERNAME}, created if missing; any other user must exist")
+        user_parser.add_argument("--session-key", action="store_true", help="Also create a logged-in session and print its key")
+        user_parser.add_argument("--hours", type=int, default=48, help="Session lifetime (default 48)")
 
         outline_parser = subparsers.add_parser("outline", help="Classes/functions of a module with line numbers and doc lines")
         outline_parser.add_argument("file", nargs="*", help="Module to outline (or packages, with --coverage)")
@@ -114,7 +152,7 @@ class Command(BaseCommand):
 
         health_parser = subparsers.add_parser("health", help="Ratchet numbers: docstring coverage, dead citations, one-off commands, lint, deprecations, suite time")
         health_parser.add_argument("--no-ci", action="store_true", help="Skip the CI suite time (it asks GitHub through gh)")
-        health_parser.add_argument("--no-deprecations", action="store_true", help="Skip the deprecation scan (~25s)")
+        health_parser.add_argument("--deprecations", action="store_true", help="Also run the deprecation scan (about a minute)")
         health_parser.add_argument("--json", action="store_true")
 
         deprecations_parser = subparsers.add_parser("deprecations", help="Calls to deprecated APIs: basedpyright statically, plus warnings at import")
@@ -123,9 +161,16 @@ class Command(BaseCommand):
 
         inspect_parser = subparsers.add_parser("inspect", help="An object's whole graph by domain kind: " + ", ".join(KINDS))
         inspect_parser.add_argument("kind", choices=list(KINDS))
-        inspect_parser.add_argument("key", help="pk, or a natural key (CA id, gene symbol, transcript accession, username, lab group name)")
+        inspect_parser.add_argument("key", help="pk, or a natural key (CA id, gene symbol, transcript accession, username, lab group name); "
+                                                "upload is an UploadPipeline pk, liftover a LiftoverRun pk")
         inspect_parser.add_argument("--depth", type=int, default=2, help="How far to follow relations (default 2)")
         inspect_parser.add_argument("--json", action="store_true")
+
+        issue_parser = subparsers.add_parser("issue", help="A GitHub issue with its comments and every PR, branch, plan and commit that references it")
+        issue_parser.add_argument("ref", help="Issue number, owner/repo#number, or an issue / PR / comment URL")
+        issue_parser.add_argument("--no-body", action="store_true")
+        issue_parser.add_argument("--no-comments", action="store_true")
+        issue_parser.add_argument("--json", action="store_true")
 
         settings_parser = subparsers.add_parser("settings", help="Resolved value of a setting and every file that assigned it")
         settings_parser.add_argument("name", nargs="?", help="Setting name; omit to list the settings chain for this box")
@@ -160,8 +205,8 @@ class Command(BaseCommand):
 
     # --- tests ---
 
-    def handle_tests(self, base, run, parallel, explain, **_):
-        selection = select_tests(base=base)
+    def handle_tests(self, paths, base, run, parallel, explain, **_):
+        selection = select_tests(paths_as_changed(paths)) if paths else select_tests(base=base)
         if not selection.changed:
             self.stdout.write("No changed files.")
             return
@@ -169,6 +214,8 @@ class Command(BaseCommand):
             for label in selection.labels:
                 self.stdout.write(f"{label}  <- {', '.join(selection.reasons[label])}")
             self.stdout.write("")
+        for warning in selection.warnings:
+            self.stdout.write(f"warning: {warning}")
         if not selection.labels:
             self.stdout.write(f"{len(selection.changed)} changed file(s) select no tests.")
             return
@@ -185,7 +232,8 @@ class Command(BaseCommand):
 
     # --- page ---
 
-    def handle_page(self, url, username, kwargs, queries, create_user, text, html, links, forms, json: bool, **_):  # pylint: disable=redefined-outer-name
+    def handle_page(self, url, username, kwargs, queries, create_user, text, html, links, forms, json: bool,  # pylint: disable=redefined-outer-name
+                    js, click, wait, **_):
         if create_user:
             user, created = create_agent_user()
             self.stdout.write(f"User {user.username} {'created' if created else 'already existed'}; in all_users.")
@@ -197,9 +245,19 @@ class Command(BaseCommand):
             result = render_page(url, username=username, kwargs=url_kwargs, queries=queries)
         except (AgentUserMissing, ValueError) as e:
             raise CommandError(str(e)) from e
+        js_report = None
+        if js:
+            try:
+                js_report = run_page_js(result.url, username=username, template_names=result.templates,
+                                        wait_ms=wait, clicks=click)
+            except (HarnessMissing, HarnessFailed, WritesRefused) as e:
+                raise CommandError(str(e)) from e
 
         if json:
-            self.stdout.write(_json_dumps({k: v for k, v in asdict(result).items() if k != "html"}))
+            page = {k: v for k, v in asdict(result).items() if k != "html"}
+            if js_report:
+                page["js"] = asdict(js_report)
+            self.stdout.write(_json_dumps(page))
         elif html:
             self.stdout.write(result.html)
         elif text:
@@ -218,6 +276,17 @@ class Command(BaseCommand):
             self.stdout.write(f"queries: {result.production_queries} production ({result.total_queries} total)")
             for sql, n in result.repeated[:10]:
                 self.stdout.write(f"  x{n}: {sql[:200]}")
+        if js_report and not json:
+            self.stdout.write(render_js_report(js_report))
+            self.stdout.write("js: not rolled back - anything the page or its ajax wrote is still in the database")
+
+    # --- user ---
+
+    def handle_user(self, username, session_key, hours, **_):
+        try:
+            self.stdout.write(render_user(username, session_hours=hours if session_key else None))
+        except AgentUserMissing as e:
+            raise CommandError(f"No user '{username}': only {AGENT_USERNAME} is created by `vg user`") from e
 
     # --- outline ---
 
@@ -263,8 +332,8 @@ class Command(BaseCommand):
 
     # --- health ---
 
-    def handle_health(self, no_ci, no_deprecations, json: bool, **_):  # pylint: disable=redefined-outer-name
-        health = gather_health(ci=not no_ci, deprecations=not no_deprecations)
+    def handle_health(self, no_ci, deprecations, json: bool, **_):  # pylint: disable=redefined-outer-name
+        health = gather_health(ci=not no_ci, deprecations=deprecations)
         self.stdout.write(_json_dumps(asdict(health)) if json else render_health(health))
 
     # --- deprecations ---
@@ -285,6 +354,13 @@ class Command(BaseCommand):
         self.stdout.write(_json_dumps(inspection) if json else render_inspection(inspection))
 
     # --- settings ---
+
+    def handle_issue(self, ref, no_body, no_comments, json: bool, **_):  # pylint: disable=redefined-outer-name
+        work = gather_issue(parse_issue_ref(ref, default_repo=origin_repo()), comments=not no_comments)
+        if json:
+            self.stdout.write(issue_work_json(work))
+        else:
+            self.stdout.write(render_issue(work, body=not no_body, comments=not no_comments))
 
     def handle_settings(self, name, diff, json: bool, **_):  # pylint: disable=redefined-outer-name
         module = resolved_settings_module()

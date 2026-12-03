@@ -48,12 +48,22 @@ ANNOTATION[BUILD_GRCH38]["vep_config"].update({
     "avi": "annotation_data/GRCh38/alphagenome_variant_impact_score_snvs.tsv.gz",
     "alphagenome_splicing": "annotation_data/GRCh38/alphagenome_splicing_snvs.GRCh38.vcf.gz",
 })
+DEPLOYMENT_DIAGNOSTIC_USE = False  # research - AlphaGenome splicing's licence rules out diagnostic use
 
 GENES_DEFAULT_CANONICAL_TRANSCRIPT_COLLECTION_ID = 1  # MedEx
 DEFAULT_FROM_EMAIL = 'noreply@variantgrid.com'
 SEND_EMAILS = True
 ADMIN_EMAIL_NOTIFICATION = "david.lawrence@sa.gov.au"
 CONTACT_US_ENABLED = True
+
+DATA_PRIVACY = {
+    "hosting": "Amazon Web Services (AWS), in the Sydney, Australia region (ap-southeast-2).",
+    "backups": "The database is backed up by rolling AWS RDS snapshots, each kept for 7 days.",
+    "intended_use": "This server is intended for research samples only - please do not upload identifiable "
+                    "clinical data.",
+    "shared_data": "Public demo data, such as the NA12878 sample, is shared with every user.",
+    "outside_eu": True,
+}
 
 # variantgrid.com static overrides (e.g. vc_settings.js enables the 'public' / "3rd Party
 # Databases" share level - the gate for sharing outward to ClinVar / MatchMaker Exchange).
@@ -107,12 +117,11 @@ UPLOAD_ENABLED = True
 VIEW_DASHBOARD_TAG_STATS_GRAPH = False
 
 USER_CREATE_ORG_LABS = {
-    "unknown": "unknown",
+    "unknown": "user_group_%(username)s",
 }
 
 USER_CREATE_ORG_MESSAGE = {
-    "unknown": "Users must belong to a lab and organisation to perform classifications, and share data with others. "
-               "Because we don't know who you are yet, we've assinged you to 'Unknown'. If you want "
-               "to properly set things up, please contact david.lawrence@"
-               "sa.gov.au (using your institutional email). Thanks!",
+    "unknown": "Because we don't know who you are yet, we've put you in your own private lab, so data you upload is "
+               "visible only to you. To share data and classifications with colleagues, request your institution's "
+               "lab from your user settings page (using your institutional email).",
 }

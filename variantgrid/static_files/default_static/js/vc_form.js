@@ -946,7 +946,12 @@ const VCForm = (function() {
                 if (p_dot !== -1) {
                     p_hgvs = p_hgvs.substring(p_dot);
                 }
-                appendLabelHeading('p.HGVS', $('<span>', {text: p_hgvs}));
+                const pHgvsDisplay = abbreviatePHgvsSequences(p_hgvs);
+                const pHgvsDom = $('<span>', {text: pHgvsDisplay});
+                if (pHgvsDisplay !== p_hgvs) {
+                    pHgvsDom.attr('title', p_hgvs);
+                }
+                appendLabelHeading('p.HGVS', pHgvsDom);
             }
 
             let alleleOriginBucket = this.record.allele_origin_bucket;
@@ -1008,12 +1013,12 @@ const VCForm = (function() {
             const oncoPathTriage = this.record.triages.O;
             if (oncoPathTriage) {
                 if (oncoPathTriage.status === "F") {
-                    let label = "TBD";
+                    let label = "In-Review";
                     if (oncoPathTriage.amend_value) {
                         const eKey = eKeys.key(SpecialEKeys.CLINICAL_SIGNIFICANCE);
                         label = eKey.prettyValue(oncoPathTriage.amend_value).val;
                     }
-                    appendLabelHeading("Pending", label);
+                    appendLabelHeading("Pending", $('<span>', {class:'hover-detail', title: "This record has been triaged and the classification is planned to be updated", html: [$("<i class=\"fa-solid fa-triangle-exclamation\" style=\"opacity:0.5\"></i>"), label]}));
                 }
             }
 
@@ -1031,22 +1036,29 @@ const VCForm = (function() {
                 const clinSigTriage = this.record.triages.S;
                 if (clinSigTriage) {
                     if (clinSigTriage.status === "F") {
-                        let label = "TBD";
+                        let label = "In-Review";
                         if (clinSigTriage.amend_value) {
                             const eKey = eKeys.key(SpecialEKeys.SOMATIC_CLINICAL_SIGNIFICANCE);
                             label = eKey.prettyValue(clinSigTriage.amend_value).val;
                         }
-                        appendLabelHeading("Pending", label);
+                        appendLabelHeading("Pending", $('<span>', {class:'hover-detail', title: "This record has been triaged and the somatic clinical significance is planned to be updated", html: [$("<i class=\"fa-solid fa-triangle-exclamation\" style=\"opacity:0.5\"></i>"), label]}));
                     }
                 }
             }
 
-            if (this.record.sample_id) {
-                const href = Urls.view_sample(this.record.sample_id);
-                let sampleElement = $('<a>', {class:'hover-link', text: this.record.sample_name, href:href});
-                sampleElement = $('<span>', {html: [
-                    sampleElement,
-                ]});
+            if (this.record.sample_id || this.canReassignSample) {
+                const sampleElement = $('<span>');
+                if (this.record.sample_id) {
+                    const href = Urls.view_sample(this.record.sample_id);
+                    $('<a>', {class:'hover-link', text: this.record.sample_name, href:href}).appendTo(sampleElement);
+                } else {
+                    $('<span>', {class: 'text-muted', text: 'No sample'}).appendTo(sampleElement);
+                }
+                if (this.canReassignSample) {
+                    // opens the Change sample dialog - classification/classification_sample.js
+                    $('<button>', {type: 'button', id: 'sample-change-open', class: 'btn btn-link btn-sm p-0 ml-2 align-baseline',
+                        text: this.record.sample_id ? 'Change' : 'Assign'}).appendTo(sampleElement);
+                }
                 appendLabelHeading('Sample', sampleElement);
             }
 
@@ -1313,6 +1325,7 @@ const VCForm = (function() {
             jLinks = $(params.links);
             jShareButtons = $(params.shareButtons);
             this.userAdmin = params.userAdmin;
+            this.canReassignSample = params.canReassignSample || false;
             this.lab_record_id = params.lab_record_id;
             this.citations = params.citations;
             this.conditionResolution = params.conditionResolution;

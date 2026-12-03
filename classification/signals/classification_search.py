@@ -4,12 +4,13 @@ from typing import Optional
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Q, QuerySet
 from django.dispatch import receiver
 
 from annotation.canonical_annotation import get_canonical_c_hgvs
 from annotation.models import VariantAnnotation, VariantAnnotationVersion
 from classification.models import Classification, ClassificationModification
+from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from genes.hgvs import HGVSDisplay
 from library.preview_request import PreviewKeyValue, preview_extra_signal
 from ontology.models import OntologyTerm
@@ -77,24 +78,15 @@ def classification_search(search_input: SearchInputInstance):
 
 
 def classification_qs_to_extras(qs: QuerySet[ClassificationModification]) -> list[PreviewKeyValue]:
+    """ A count per allele origin bucket, in one grouped query """
+    bucket_counts = dict(qs.order_by().values_list("classification__allele_origin_bucket").annotate(count=Count("pk")))
     extras = []
-    if qs.exists():
-        includes_origins = []
-        for allele_origin_bucket in AlleleOriginBucket.choices:
-            if filtered_count := qs.filter(classification__allele_origin_bucket=allele_origin_bucket[0]).count():
-                label = allele_origin_bucket[1]
-                if allele_origin_bucket[0] == "U":
-                    label = "Unknown Allele Origin"  # unknown needs more context than somatic or germline
-                includes_origins.append(label)
-                pkv = PreviewKeyValue.count(Classification, filtered_count, override_label=f"{label} Classification Count")
-                pkv.dedicated_row = True
-                extras.append(pkv)
-
-        # override_label = f"Classifications ({join_with_commas_and_ampersand(includes_origins)})"
-        # pkv = PreviewKeyValue.count(Classification, qs.count(), override_label=override_label)
-        # pkv.dedicated_row = True
-        # extras.append(pkv)
-
+    for bucket, bucket_label in AlleleOriginBucket.choices:
+        if count := bucket_counts.get(bucket):
+            label = "Unknown Allele Origin" if bucket == AlleleOriginBucket.UNKNOWN else bucket_label
+            pkv = PreviewKeyValue.count(Classification, count, override_label=f"{label} Classification Count")
+            pkv.dedicated_row = True
+            extras.append(pkv)
     return extras
 
 
@@ -104,15 +96,18 @@ def _allele_preview_classifications_extra(user: User, obj: Allele, genome_build:
     hgvs_extras = []
     if cms.exists():
         extras += classification_qs_to_extras(cms)
-        column = ClassificationModification.column_name_for_build(genome_build)
-        p_column = ClassificationModification.column_name_for_build(genome_build, 'p_hgvs')
-        # provide the c.HGVS for alleles
-        c_and_p_qs = cms.order_by(column, p_column).values_list(column, p_column).distinct()
-        if c_and_p := sorted(((c_hgvs, p_hgvs) for c_hgvs, p_hgvs in c_and_p_qs if c_hgvs),
-                             key=lambda pair: (pair[0], pair[1] or "")):
-            for c_hgvs, p_hgvs in c_and_p:
-                hgvs_extras.append(PreviewKeyValue(f"{genome_build} c.HGVS", HGVSDisplay.parse(dna_hgvs=c_hgvs, p_hgvs=p_hgvs),
-                                                   dedicated_row=True))
+        # Resolved c.HGVS is only cached for some builds - elsewhere (T2T) the variant's own annotation provides it
+        if genome_build in ImportedAlleleInfo.supported_genome_builds():
+            column = ClassificationModification.column_name_for_build(genome_build)
+            p_column = ClassificationModification.column_name_for_build(genome_build, 'p_hgvs')
+            # provide the c.HGVS for alleles
+            c_and_p_qs = cms.order_by(column, p_column).values_list(column, p_column).distinct()
+            if c_and_p := sorted(((c_hgvs, p_hgvs) for c_hgvs, p_hgvs in c_and_p_qs if c_hgvs),
+                                 key=lambda pair: (pair[0], pair[1] or "")):
+                for c_hgvs, p_hgvs in c_and_p:
+                    hgvs_extras.append(PreviewKeyValue(f"{genome_build} c.HGVS",
+                                                       HGVSDisplay.parse(dna_hgvs=c_hgvs, p_hgvs=p_hgvs),
+                                                       dedicated_row=True))
 
     if not hgvs_extras:
         try:

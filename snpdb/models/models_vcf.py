@@ -1,3 +1,12 @@
+"""
+The imported VCF and its samples: `VCF` (header, which FORMAT/INFO fields carried depths, genotype, copy number,
+import status, archive state, the VCF that replaced it when a pipeline re-sent the file), `Sample`, the header's `VCFInfo` / `VCFFormat` / `VCFFilter`, `SampleFilePath`
+(BAM/CRAM), `SamplePloidy` (a ploidy caller's sex karyotype, which `Sample.detected_sex` prefers),
+per-sample stats and locus counts, and `VCFSourceSettings` (import tweaks keyed on the `source`
+header). The `has_*` properties say which genotype data the file actually had, so callers can hide filters that
+would mean nothing. Permission can be granted on a whole VCF or a single sample, so use `Sample.filter_for_user`,
+never a VCF lookup alone; both hide VCFs in a deletion state.
+"""
 import logging
 import operator
 import re
@@ -10,7 +19,7 @@ from django.contrib.auth.models import Group, User
 from django.contrib.postgres.fields.array import ArrayField
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import models
-from django.db.models import Field, Lookup
+from django.db.models import Case, Field, Lookup, When
 from django.db.models.deletion import CASCADE, SET_NULL
 from django.db.models.functions import Substr
 from django.db.models.query_utils import Q
@@ -19,6 +28,7 @@ from django.dispatch.dispatcher import receiver
 from django.shortcuts import get_object_or_404
 from django.urls.base import reverse
 from guardian.shortcuts import get_objects_for_user
+from model_utils import FieldTracker
 from model_utils.models import TimeStampedModel
 
 from library.django_utils import SortByPKMixin
@@ -33,6 +43,9 @@ from snpdb.enums import ImportStatus, SampleFileType, VariantOrigin, VCFInfoType
 from snpdb.models.models import CodeVersionMixin, LabProject
 from snpdb.models.models_genome import GenomeBuild
 from snpdb.models.models_variant import AlleleSource, Variant
+
+# One or more X then any Ys - the X0 of monosomy X is matched separately
+SEX_KARYOTYPE_PATTERN = re.compile(r"(X+)(Y*)")
 
 
 @Field.register_lookup
@@ -102,6 +115,12 @@ class VCF(GuardianPermissionsMixin, DataArchiveMixin, PreviewModelMixin):
     # Set if the async archive task raised; holds the error message. Cleared when a fresh
     # archive is queued (mark_vcf_archive_started) or once successfully archived.
     data_archive_error = models.TextField(null=True, blank=True)
+    # A pipeline re-sent this VCF's file (#2929). This VCF stays a successful import, as the record of what
+    # existing analyses and classifications read, so the replacement is a field beside the status, as
+    # data_archived_date is. Set where the re-send unlinks this VCF from its sequencing run
+    # (seqauto/upload_links.py:link_samples_and_vcfs_to_sequencing)
+    replaced_by = models.ForeignKey('self', null=True, blank=True, on_delete=SET_NULL, related_name="replaced_vcfs")
+    replaced_date = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = 'VCF'
@@ -127,6 +146,34 @@ class VCF(GuardianPermissionsMixin, DataArchiveMixin, PreviewModelMixin):
     def data_archive_failed(self) -> bool:
         """ True when the last archive attempt errored and the VCF is still un-archived. """
         return bool(self.data_archive_error) and not self.data_archived
+
+    @cached_property
+    def latest_replacement(self) -> Optional['VCF']:
+        """ The VCF at the end of the replaced_by chain - a file re-sent twice names the latest """
+        latest = None
+        vcf = self
+        seen = {self.pk}
+        while (vcf := vcf.replaced_by) and vcf.pk not in seen:
+            seen.add(vcf.pk)
+            latest = vcf
+        return latest
+
+    @staticmethod
+    def get_earlier_vcfs(vcf_ids) -> dict[int, list['VCF']]:
+        """ {vcf_id: every VCF it replaced, directly or through a chain of re-sends, newest first} - one
+            query per re-send rather than one per VCF (#2929) """
+        earlier_vcfs = {vcf_id: [] for vcf_id in vcf_ids}
+        chain_end = {vcf_id: vcf_id for vcf_id in vcf_ids}  # a replaced VCF's id -> the VCF it is listed under
+        while chain_end:
+            # replaced_by is one FK, so a chain can only loop back to a VCF it started from
+            replaced_qs = VCF.objects.filter(replaced_by__in=chain_end).exclude(pk__in=earlier_vcfs)
+            next_chain_end = {}
+            for replaced_vcf in replaced_qs.order_by("-pk"):
+                listed_under = chain_end[replaced_vcf.replaced_by_id]
+                earlier_vcfs[listed_under].append(replaced_vcf)
+                next_chain_end[replaced_vcf.pk] = listed_under
+            chain_end = next_chain_end
+        return earlier_vcfs
 
     @classmethod
     def preview_icon(cls) -> str:
@@ -384,6 +431,8 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
     patient = models.ForeignKey(Patient, null=True, blank=True, on_delete=SET_NULL)
     import_status = models.CharField(max_length=1, choices=ImportStatus.choices, default=ImportStatus.CREATED)
     variants_type = models.CharField(max_length=1, choices=VariantOrigin.choices, default=VariantOrigin.UNKNOWN)
+    # A link made after import can complete a group auto-launch (analysis.signals.signal_handlers.handle_sample_saved)
+    group_link_tracker = FieldTracker(fields=["extraction", "patient"])
 
     preview_icon_symbol = "node-icon-sample"  # SampleNode wears this too - see get_node_class_icon
 
@@ -475,12 +524,32 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
                                                    filter_key__isnull=True, passing_filter=False).first()
 
     @cached_property
+    def ploidy(self) -> Optional['SamplePloidy']:
+        """ A ploidy caller's result for this sample's DNA: its own, else the latest from another sample of the
+            same extraction - a DRAGEN ploidy VCF is a separate upload from the small variant VCF. Not from the
+            patient's other samples, whose specimens can differ (mosaicism, a tumour that has lost chrY) """
+        ploidy_qs = SamplePloidy.objects.select_related("sample")
+        if self.extraction_id:
+            ploidy_qs = ploidy_qs.filter(Q(sample=self) | Q(sample__extraction_id=self.extraction_id))
+        else:
+            ploidy_qs = ploidy_qs.filter(sample=self)
+        own_first = Case(When(sample=self, then=0), default=1)
+        return ploidy_qs.order_by(own_first, "-sample_id").first()
+
+    def get_detected_sex(self, genotype_stats: Optional['CohortGenotypeStats'] = None) -> tuple[Sex, str]:
+        """ (sex, what it was detected from): the ploidy caller's sex karyotype (@see ploidy), else the chrX
+            hom/het guess. Pass genotype_stats already fetched for a table of samples to save the lookup """
+        if (ploidy := self.ploidy) and (sex := ploidy.sex) != Sex.UNKNOWN:
+            return sex, ploidy.get_sex_detail(self)
+        if stats := genotype_stats or self.get_genotype_stats():
+            return stats.chrx_sex_guess, stats.chrx_sex_detail
+        return Sex.UNKNOWN, "No sex karyotype or chrX genotype counts for this sample"
+
+    @cached_property
     def detected_sex(self) -> Sex:
-        """ Sex we detect from the sample's chrX genotypes - UNKNOWN if we have too little data.
+        """ Sex we detect from the sample's DNA - UNKNOWN if we have too little data (@see get_detected_sex).
             Compare against patient.sex (which comes from the patient record system) """
-        if stats := self.get_genotype_stats():
-            return stats.chrx_sex_guess
-        return Sex.UNKNOWN
+        return self.get_detected_sex()[0]
 
     @property
     def patient_sex(self) -> Sex:
@@ -642,6 +711,16 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
         return queryset.filter(ored_q_filters).exclude(import_status__in=ImportStatus.DELETION_STATES)
 
     @staticmethod
+    def visible_to_user(user, samples) -> list['Sample']:
+        """ samples: a list or queryset. A queryset is filtered in the one query that evaluates it; a list
+            keeps its instances, so whatever they have cached (VCF, gene list) isn't fetched again """
+        if isinstance(samples, models.QuerySet):
+            return list(Sample.filter_for_user(user, queryset=samples))
+        sample_qs = Sample.objects.filter(pk__in=[s.pk for s in samples])
+        visible_ids = set(Sample.filter_for_user(user, queryset=sample_qs).values_list("pk", flat=True))
+        return [s for s in samples if s.pk in visible_ids]
+
+    @staticmethod
     def get_for_user(user, sample_id):
         sample = get_object_or_404(Sample.objects.select_related("vcf"), pk=sample_id)
         sample.check_can_view(user)
@@ -711,6 +790,36 @@ class SampleFilePath(models.Model):
         else:
             label = ''
         return f"{self.sample}: {label}{self.file_path}"
+
+
+class SamplePloidy(models.Model):
+    """ A ploidy caller's whole-sample result, read from its VCF's header on import (@see
+        library.genomics.ploidy_vcf_header). The sex karyotype is estimated from depth, so unlike the chrX
+        hom/het guess it works on any sample and can say XXY or X0 """
+    sample = models.OneToOneField(Sample, on_delete=CASCADE, primary_key=True)
+    sex_karyotype = models.TextField()
+    # The karyotype the caller normalised depth against, so a sex chromosome's NDC is relative to its copies here
+    reference_sex_karyotype = models.TextField(null=True, blank=True)
+    autosome_depth_of_coverage = models.FloatField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.sample}: {self.sex_karyotype}"
+
+    @property
+    def sex(self) -> Sex:
+        """ Any Y is male (XY, XXY, XYY), X alone female (XX, XXX, X0) """
+        karyotype = self.sex_karyotype.upper()
+        if karyotype in ("X0", "XO"):
+            return Sex.FEMALE
+        if m := SEX_KARYOTYPE_PATTERN.fullmatch(karyotype):
+            return Sex.MALE if m.group(2) else Sex.FEMALE
+        return Sex.UNKNOWN
+
+    def get_sex_detail(self, for_sample: Sample) -> str:
+        detail = f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
+        if self.sample_id != for_sample.pk:
+            detail += f" of sample {self.sample.name}, which shares this sample's extraction"
+        return detail
 
 
 class VCFAlleleSource(AlleleSource):

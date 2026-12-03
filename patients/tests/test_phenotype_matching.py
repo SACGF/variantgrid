@@ -31,9 +31,11 @@ from patients.phenotype_matcher import (
     get_ambiguous_acronym_denylist,
 )
 from patients.phenotype_matching import (
+    _get_process_phenotype_matcher,
     _process_text_phenotype,
     bulk_patient_phenotype_matching,
     create_phenotype_description,
+    phenotype_preview_results,
     requeue_sentences,
 )
 from patients.phenotype_tokenizer import PhenotypeTokenizer
@@ -75,7 +77,7 @@ class TestPhenotypeMatching(TestCase):
                 "aliases": aliases, "from_import": ontology_import})
 
     def create_patient_match_phenotypes(self, phenotype):
-        patient = Patient(phenotype=phenotype)
+        patient = Patient(patient_code="PHENOTYPE", phenotype=phenotype)
         patient.save(phenotype_matcher=self.phenotype_matcher)
 
         patient.process_phenotype_if_changed(phenotype_matcher=self.phenotype_matcher)
@@ -168,7 +170,7 @@ class TestPhenotypeMatching(TestCase):
     @override_settings(PATIENT_PHENOTYPE_EXCLUDE_STRING="----needs human review")
     def test_exclude_string_skips_persistence(self):
         phenotype = "Raised TSH\n----needs human review"
-        patient = Patient(phenotype=phenotype)
+        patient = Patient(patient_code="PHENOTYPE", phenotype=phenotype)
         patient.save(phenotype_matcher=self.phenotype_matcher)
         self.assertFalse(PhenotypeDescription.objects.filter(patient=patient).exists(),
                          "Exclude marker should prevent persisting matches")
@@ -177,12 +179,48 @@ class TestPhenotypeMatching(TestCase):
         """ PhenotypeMatcher loads the whole ontology so takes seconds to build - saving a patient
             shouldn't pay for that unless there are sentences we haven't already matched """
         already_matched_text = "Failure to thrive"
-        Patient(phenotype=already_matched_text).save(phenotype_matcher=self.phenotype_matcher)
+        matched = Patient(patient_code="PHENOTYPE", phenotype=already_matched_text)
+        matched.save(phenotype_matcher=self.phenotype_matcher)
 
         with mock.patch("patients.phenotype_matching.PhenotypeMatcher") as mock_matcher:
             Patient(patient_code="no phenotype").save()
-            Patient(phenotype=already_matched_text).save()
+            Patient(patient_code="PHENOTYPE", phenotype=already_matched_text).save()
             mock_matcher.assert_not_called()
+
+    def test_preview_writes_nothing_and_matches_as_saved(self):
+        """ The live preview runs on every pause in typing (#2551): new sentences are matched in memory with the
+            process matcher, matched ones read back, and both give what the saved description shows """
+        phenotype = "Raised TSH. Failure to thrive\n...\nMEN type 1"
+        model_classes = [PhenotypeDescription, TextPhenotypeSentence, TextPhenotype, TextPhenotypeMatch,
+                         PhenotypeMatchVersion]
+        counts_before = {model: model.objects.count() for model in model_classes}
+        ontology_version = OntologyVersion.latest(validate=False)
+        with mock.patch("patients.phenotype_matching._PROCESS_PHENOTYPE_MATCHER",
+                        (ontology_version.pk, self.phenotype_matcher)):
+            new_text_results = phenotype_preview_results(phenotype)
+        self.assertEqual(counts_before, {model: model.objects.count() for model in model_classes})
+        self.assertTrue(new_text_results)
+
+        saved_results = self.create_patient_match_phenotypes(phenotype)
+        self.assertEqual(new_text_results, saved_results)
+
+        with mock.patch("patients.phenotype_matching.PhenotypeMatcher") as mock_matcher:
+            self.assertEqual(phenotype_preview_results(phenotype), saved_results)
+            mock_matcher.assert_not_called()
+
+    def test_process_matcher_rebuilt_only_for_new_ontology_version(self):
+        ontology_version = OntologyVersion.latest(validate=False)
+        with (mock.patch("patients.phenotype_matching._PROCESS_PHENOTYPE_MATCHER", None),
+              mock.patch("patients.phenotype_matching.PhenotypeMatcher") as mock_matcher,
+              mock.patch("patients.phenotype_matching.OntologyVersion.latest") as mock_latest):
+            mock_latest.return_value = ontology_version
+            first = _get_process_phenotype_matcher()
+            self.assertIs(_get_process_phenotype_matcher(), first)
+            self.assertEqual(mock_matcher.call_count, 1)
+
+            mock_latest.return_value = OntologyVersion(pk=ontology_version.pk + 1)
+            _get_process_phenotype_matcher()
+            self.assertEqual(mock_matcher.call_count, 2)
 
     def test_commas(self):
         COMMA_OMIM = {
@@ -211,7 +249,7 @@ class TestPhenotypeMatching(TestCase):
             # picks up the patched denylist (the class-level matcher was built
             # in setUpTestData against the real ontology test data).
             matcher = PhenotypeMatcher()
-            patient = Patient(phenotype="Failure to thrive")
+            patient = Patient(patient_code="PHENOTYPE", phenotype="Failure to thrive")
             patient.save(phenotype_matcher=matcher)
             patient.process_phenotype_if_changed(phenotype_matcher=matcher)
 
@@ -247,7 +285,7 @@ class TestPhenotypeMatching(TestCase):
             )
 
     def _create_matched_patient(self, phenotype: str) -> Patient:
-        patient = Patient(phenotype=phenotype)
+        patient = Patient(patient_code="PHENOTYPE", phenotype=phenotype)
         patient.save(phenotype_matcher=self.phenotype_matcher)
         patient.process_phenotype_if_changed(phenotype_matcher=self.phenotype_matcher)
         return patient
@@ -379,7 +417,7 @@ class TestPhenotypeMatcherVersion(TestCase):
     def test_requeue_keeps_links_and_approvals(self):
         text = "Raised TSH"
         user = User.objects.get_or_create(username="phenotype_approver")[0]
-        patient = Patient(phenotype=text)
+        patient = Patient(patient_code="PHENOTYPE", phenotype=text)
         patient.save(phenotype_matcher=self.phenotype_matcher, phenotype_approval_user=user)
         cohort = Cohort(name="phenotype cohort", user=user, genome_build=GenomeBuild.get_name_or_alias("GRCh37"),
                         phenotype=text)
@@ -416,7 +454,7 @@ class TestPhenotypeDescriptionOwner(TestCase):
 
     def test_deleting_patient_deletes_description_but_not_shared_sentence(self):
         text = "Raised TSH"
-        patient = Patient(phenotype=text)
+        patient = Patient(patient_code="PHENOTYPE", phenotype=text)
         patient.save(phenotype_matcher=self.phenotype_matcher)
         description_pk = patient.phenotype_description.pk
 

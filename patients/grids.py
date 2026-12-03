@@ -63,8 +63,7 @@ class PatientListColumns(DatatableConfig[Patient]):
         self.rich_columns = [
             RichColumn('id', search=False, visible=False),
             RichColumn('patient_code', label='Patient', orderable=True, extra_columns=['id'],
-                       renderer=partial(_render_patient_link, patient_id_column='id'),
-                       client_renderer='TableFormat.linkUrl'),
+                       renderer=self._render_patient, client_renderer='TableFormat.linkUrl'),
             RichColumn('external_pk__code', label='External ID', orderable=True),
             RichColumn('family_code', label='Family Code', orderable=True),
             RichColumn('phenotype', orderable=True, client_renderer='TableFormat.limit',
@@ -87,6 +86,9 @@ class PatientListColumns(DatatableConfig[Patient]):
             RichColumn('id', name='delete', label='', orderable=False, search=False,
                        renderer=self.render_delete, client_renderer='TableFormat.deleteRow'),
         ]
+
+    def _render_patient(self, cell: CellData) -> JsonDataType:
+        return self.mark_read_only(_render_patient_link(cell, patient_id_column='id'), cell['id'])
 
     def get_initial_queryset(self) -> QuerySet[Patient]:
         """ Samples carry their VCF's permissions rather than their patient's, so the count/names are of the
@@ -209,7 +211,7 @@ class SpecimenColumns(DatatableConfig[Specimen]):
     def __init__(self, request: HttpRequest):
         super().__init__(request)
         self.search_box_enabled = True
-        self.download_csv_button_enabled = True
+        self.server_csv_download = True
 
         self.rich_columns = [
             RichColumn('id', visible=False),
@@ -229,7 +231,8 @@ class SpecimenColumns(DatatableConfig[Specimen]):
             RichColumn('external_pk__code', label='External ID', orderable=True),
             RichColumn('extraction_count', label='# Extractions', orderable=True, search=False,
                        css_class='num'),
-            RichColumn('measures', label='Measures', search=False, renderer=self.render_measures),
+            RichColumn('measures', label='Measures', search=False, renderer=self.render_measures,
+                       csv_rendered=True),
             RichColumn('modified', orderable=True, search=False, default_sort=SortOrder.DESC,
                        client_renderer='TableFormat.timestamp'),
         ]
@@ -254,7 +257,7 @@ class ExtractionColumns(DatatableConfig[Extraction]):
     def __init__(self, request: HttpRequest):
         super().__init__(request)
         self.search_box_enabled = True
-        self.download_csv_button_enabled = True
+        self.server_csv_download = True
 
         self.rich_columns = [
             RichColumn('id', visible=False),
@@ -315,7 +318,7 @@ def _unmatched_extraction_columns() -> list[RichColumn]:
         extraction before the extraction exists """
     return [
         RichColumn('extraction_reference', label='Claimed reference', orderable=False, search=False,
-                   renderer=_render_extraction_reference),
+                   renderer=_render_extraction_reference, csv_rendered=True),
         RichColumn('extraction_match_status', label='Status', orderable=True, search=False,
                    **RichColumn.choices_client_renderer(MatchStatus.choices)),
         RichColumn('extraction_match_error', label='Problem', orderable=False),
@@ -328,7 +331,7 @@ class UnmatchedExtractionSampleColumns(DatatableConfig[Sample]):
     def __init__(self, request: HttpRequest):
         super().__init__(request)
         self.search_box_enabled = True
-        self.download_csv_button_enabled = True
+        self.server_csv_download = True
 
         self.rich_columns = [
             RichColumn('id', visible=False),
@@ -359,7 +362,7 @@ class UnmatchedExtractionSequencingSampleColumns(DatatableConfig[SequencingSampl
     def __init__(self, request: HttpRequest):
         super().__init__(request)
         self.search_box_enabled = True
-        self.download_csv_button_enabled = True
+        self.server_csv_download = True
 
         self.rich_columns = [
             RichColumn('id', visible=False),

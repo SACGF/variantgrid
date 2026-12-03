@@ -28,7 +28,6 @@ from classification.enums import (
 from classification.models.classification_patcher import patch_fuzzy_age
 from classification.models.evidence_key import EvidenceKey, EvidenceKeyValueType, VCDataCell
 from library.utils import cautious_attempt_html_to_text, empty_to_none
-from snpdb.models import Sample
 
 if TYPE_CHECKING:
     from classification.models.classification import Classification
@@ -71,10 +70,7 @@ def match_evidence_option(options, check_value) -> Optional[dict[str, str]]:
             aliases.append(option_value)
         if option.get('label'):
             aliases.append(option.get('label'))
-        # Originally had index as a value you could submit, but this starts to get dangerous for fields
-        # that allow custom values, can't distinguish between index 3 and custom value 3
-        # if option.get('index') is not None:
-        #    aliases.append(str(option.get('index')))
+        # Index isn't accepted as a value: where custom values are allowed, index 3 and custom value 3 would clash
         elif option_value:
             aliases.append(EvidenceKey.pretty_label_from_string(option_value))
 
@@ -295,6 +291,16 @@ def normalise_evidence_cell(classification: Classification, cell: VCDataCell, so
     e_key = cell.e_key
     note = cell.note
 
+    # if we got an array of values, unwrap it first so the string cleanup below applies to a single value
+    if isinstance(value, list):
+        if not value:
+            # if the array is empty, treat that as a null value
+            value = None
+        elif e_key.value_type != EvidenceKeyValueType.MULTISELECT and len(value) == 1:
+            # if we're not a multi-select key, and we have an array with 1 value in it.
+            # use that 1 value
+            value = value[0]
+
     if isinstance(value, str):
         if '\u00a0' in value:
             value = value.replace('\u00a0', ' ')
@@ -327,32 +333,11 @@ def normalise_evidence_cell(classification: Classification, cell: VCDataCell, so
             # don't want to dirty up imported read only classifications with errors
             cell.add_validation(code=ValidationCode.MANDATORY, severity='error', message='Missing mandatory value')
 
-    # if we got an array of values
-    if isinstance(value, list):
-        if not value:
-            # if the array is empty, treat that as a null value
-            value = None
-        elif e_key.value_type != EvidenceKeyValueType.MULTISELECT and len(value) == 1:
-            # if we're not a multi-select key, and we have an array with 1 value in it.
-            # use that 1 value
-            value = value[0]
-
     # types below without a normaliser (age, date, an unmatched user) keep the cleanup above
     if value != cell.value:
         cell.value = value
 
     if value is not None:
-        # remove support for existing_variant_id
-        # variant matching is best done through allele_info stuff now
-        if e_key.key == 'existing_sample_id':
-            try:
-                classification.sample = Sample.objects.get(pk=int(value))
-                # self.requires_auto_population = True
-                return None  # clear out the value
-            except Exception:
-                cell.add_validation(code=ValidationCode.MATCHING_ERROR, severity='error',
-                                    message="Couldn't resolve Sample " + str(value) + ")")
-
         if normaliser := VALUE_TYPE_NORMALISERS.get(e_key.value_type):
             value = normaliser(cell, value)
 

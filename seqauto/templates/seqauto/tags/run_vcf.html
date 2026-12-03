@@ -30,4 +30,10 @@
     {% else %}
         {{ run_vcf.label }}: {{ run_vcf.vcf }}
     {% endif %}
+    {% for replaced_vcf in run_vcf.replaced_vcfs %}
+        <div class="ml-4 text-muted">
+            {% include "seqauto/tags/vcf_replaced_badge.html" with vcf=replaced_vcf %}
+            <a href="{% url 'view_vcf' replaced_vcf.pk %}">{{ replaced_vcf }}</a>
+        </div>
+    {% endfor %}
 </li>

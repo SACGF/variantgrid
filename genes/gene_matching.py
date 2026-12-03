@@ -11,6 +11,7 @@ import re
 from collections import defaultdict, namedtuple
 from collections.abc import Iterable
 from functools import cached_property
+from itertools import batched
 from typing import Optional
 
 from django.db import transaction
@@ -98,10 +99,12 @@ class GeneSymbolMatcher:
 
         return gene_list_gene_symbols
 
-    def set_gene_list_gene_symbols_from_text(self, gene_list, gene_text, modification_info=None) -> tuple[list[str], list[str]]:
+    def set_gene_list_gene_symbols_from_text(self, gene_list, gene_text, modification_info=None,
+                                             user=None) -> tuple[list[str], list[str]]:
         """ Makes gene_list contain the names in gene_text, leaving rows that are still named untouched.
             A row is kept if the text has its original name or its resolved symbol (an alias row shows as
-            its symbol in the text box). Returns (added_names, removed_names) """
+            its symbol in the text box). The edit is recorded in the list's history as made by user.
+            Returns (added_names, removed_names) """
         tokens = tokenize_gene_symbols(gene_text)
         names = tokens.valid
 
@@ -130,6 +133,7 @@ class GeneSymbolMatcher:
                 gene_list.set_modified_to_now()
             for ambiguous_alias in self.ambiguous_alias_warnings(kept_unmatched):
                 append_gene_list_warning(gene_list, ambiguous_alias)
+            gene_list.log_modification(user, added, removed.values())
         return added, sorted(removed.values())
 
     def ambiguous_alias_warnings(self, names: Iterable[str]) -> list[str]:
@@ -236,13 +240,12 @@ class ReleaseGeneMatcher:
 
     def match_gene_symbols(self, gene_symbols: Iterable[str]):
         """ gene_symbols must not have been matched  """
-        release_gene_symbols = [ReleaseGeneSymbol(release=self.release, gene_symbol_id=gene_symbol_id)
-                                for gene_symbol_id in gene_symbols]
-        if release_gene_symbols:
-            # Need ignore_conflicts=False so we get back PKs
-            release_gene_symbols = ReleaseGeneSymbol.objects.bulk_create(release_gene_symbols,
-                                                                         batch_size=2000, ignore_conflicts=False)
-            self.match_symbols_to_genes(release_gene_symbols)
+        # Two gene lists created at once can both find a symbol unmatched - read the rows back for their PKs
+        for chunk in batched(gene_symbols, 2000):
+            ReleaseGeneSymbol.objects.bulk_create([ReleaseGeneSymbol(release=self.release, gene_symbol_id=gene_symbol_id)
+                                                   for gene_symbol_id in chunk], ignore_conflicts=True)
+            release_gene_symbols = ReleaseGeneSymbol.objects.filter(release=self.release, gene_symbol_id__in=chunk)
+            self.match_symbols_to_genes(list(release_gene_symbols))
 
     def _match_unmatched_gene_symbol_qs(self, gene_symbol_qs):
         """ Match any matched symbols without matched genes """

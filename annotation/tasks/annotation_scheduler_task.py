@@ -7,7 +7,8 @@ from uuid import uuid4
 import celery
 from django.conf import settings
 from django.core.cache import cache
-from django.db.models import Exists, F, OuterRef, Q
+from django.db import transaction
+from django.db.models import Count, Exists, F, Max, OuterRef, Q
 from django.utils import timezone
 
 from annotation.annotation_version_querysets import get_variants_qs_for_annotation
@@ -15,7 +16,7 @@ from annotation.annotation_versions import (
     get_annotation_range_lock_and_unannotated_count,
     merge_pending_range_locks,
 )
-from annotation.celery_utils import annotation_worker_slots
+from annotation.celery_utils import worker_queue_slots
 from annotation.models import (
     AnnotationRun,
     AnnotationStatus,
@@ -24,8 +25,17 @@ from annotation.models import (
 )
 from annotation.models.models_annotation_run import AnnotationPipelineVersion, AnnotationRangeLock
 from annotation.models.models_annotation_version import AnnotationVersion
-from annotation.pipelines import PIPELINES, enabled_pipeline_types, get_runner
-from annotation.signals.manual_signals import annotation_run_discarded_signal
+from annotation.pipelines import (
+    PIPELINES,
+    enabled_pipeline_types,
+    get_pipeline,
+    get_runner,
+    worker_queue_pipeline_types,
+)
+from annotation.signals.manual_signals import (
+    annotation_run_complete_signal,
+    annotation_run_discarded_signal,
+)
 from annotation.tasks.annotate_variants import annotate_variants, import_annotation_run
 from library.constants import HOUR_SECS, MINUTE_SECS
 from library.log_utils import log_traceback, report_message
@@ -48,7 +58,7 @@ COUNT_LEASE_PREFIX = "count:"
 _LOW_DISK_REPORT_CACHE_KEY = "annotation_dispatch_low_disk_reported"
 _LOW_DISK_REPORT_TTL = HOUR_SECS
 # get_disk_usage_for_directory shells out to df, and the dispatcher runs on every run completion - so
-# cache it briefly, as annotation_worker_slots does with its celery inspect() broadcast. Free space over
+# cache it briefly, as worker_queue_slots does with its celery inspect() broadcast. Free space over
 # a minute moves by at most a fraction of one run's output, well inside the threshold's headroom.
 _DISK_USAGE_CACHE_KEY = "annotation_dump_dir_disk_usage"
 _DISK_USAGE_CACHE_TTL = MINUTE_SECS
@@ -109,42 +119,32 @@ def annotation_scheduler(status: str = None):
     if status == VariantAnnotationVersion.Status.HISTORICAL:
         raise ValueError("annotation_scheduler must not be run against HISTORICAL VariantAnnotationVersions")
 
-    LOCK_EXPIRE = 60 * 5  # 5 minutes
-    lock_id = "annotation-scheduler-lock"
-
-    # cache.add fails if the key already exists
-    acquire_lock = lambda: cache.add(lock_id, "true", LOCK_EXPIRE)
-    release_lock = lambda: cache.delete(lock_id)
-
+    # No lock of its own: scheduling_single_worker has concurrency 1, which is what serialises this with the
+    # dispatcher (and with the next scheduler kick from an upload)
     try:
-        if acquire_lock():
-            try:
-                logging.info("Got the lock for annotation scheduler (status=%s)", status)
-                for genome_build in GenomeBuild.builds_with_annotation():
-                    annotation_version = AnnotationVersion.latest(genome_build, status=status, validate=False)
-                    if annotation_version is None:
-                        continue
-                    variant_annotation_version = annotation_version.variant_annotation_version
-                    if blocker := variant_annotation_version.get_annotation_run_blocker():
-                        # #1679: runs would only fail - make no range locks. Still kick the dispatcher
-                        # below so the import lane drains.
-                        logging.warning("annotation_scheduler: skipping %s - %s", variant_annotation_version, blocker)
-                    else:
-                        while True:
-                            range_lock = _handle_variant_annotation_version(variant_annotation_version)
-                            if range_lock is None:
-                                break
-                    # #2667: scheduler only creates pending state - the dispatcher decides what launches
-                    # (capacity-limited, merging the backlog first). Kick it for this VAV. The dispatcher
-                    # also fires the #1646 count tasks, so it is the single place that keeps counts moving.
-                    dispatch_annotation_runs.si(variant_annotation_version.pk).apply_async()
-            finally:
-                logging.info("Releasing lock")
-                release_lock()
-        else:
-            logging.info("Someone else has %s", lock_id)
-    except:
+        for genome_build in GenomeBuild.builds_with_annotation():
+            annotation_version = AnnotationVersion.latest(genome_build, status=status, validate=False)
+            if annotation_version is None:
+                continue
+            variant_annotation_version = annotation_version.variant_annotation_version
+            if blocker := variant_annotation_version.get_annotation_run_blocker():
+                # #1679: runs would only fail - make no range locks. Still kick the dispatcher
+                # below so the import lane drains.
+                logging.warning("annotation_scheduler: skipping %s - %s", variant_annotation_version, blocker)
+            else:
+                pipeline_versions = _scheduled_pipeline_versions(genome_build)
+                _create_missing_runs(variant_annotation_version, pipeline_versions)
+                while True:
+                    range_lock = _handle_variant_annotation_version(variant_annotation_version, pipeline_versions)
+                    if range_lock is None:
+                        break
+            # #2667: scheduler only creates pending state - the dispatcher decides what launches
+            # (capacity-limited, merging the backlog first). Kick it for this VAV. The dispatcher
+            # also fires the #1646 count tasks, so it is the single place that keeps counts moving.
+            dispatch_annotation_runs.si(variant_annotation_version.pk).apply_async()
+    except Exception:
         log_traceback()
+        raise
 
 
 def _scheduled_pipeline_versions(
@@ -210,8 +210,9 @@ def count_annotation_runs(annotation_run_ids, lease_token):
             # selection (eg VEP's SV size cap, which a supplementary pipeline over the same variants does
             # not apply).
             runner = get_runner(annotation_run.pipeline_type)
-            count = runner.get_variants_qs(annotation_run).count()
-            update = {"count": count}
+            update = runner.get_variants_qs(annotation_run).aggregate(
+                count=Count("pk"), max_variant_length=Max(Variant.get_length_expression()))
+            count = update["count"]
             if count == 0:
                 try:
                     runner.handle_empty_dump(annotation_run)
@@ -232,6 +233,12 @@ def count_annotation_runs(annotation_run_ids, lease_token):
             if updated and count == 0:
                 logging.info("Finished empty AnnotationRun %s (%s) via count task", annotation_run_id,
                              annotation_run.pipeline_type)
+                annotation_run.refresh_from_db()
+                # Uploads waiting on this range are only re-checked from this signal (#2932)
+                annotation_run_complete_signal.send(sender=os.path.basename(__file__),
+                                                    variant_annotation_version=range_lock.version,
+                                                    pipeline_type=annotation_run.pipeline_type,
+                                                    annotation_run=annotation_run)
     finally:
         AnnotationRun.objects.filter(pk__in=annotation_run_ids, leased_by=lease_token).update(
             leased_by=None, lease_expires=None)
@@ -269,28 +276,32 @@ def _dispatch_counts(vav: VariantAnnotationVersion, now):
     count_annotation_runs.apply_async((run_ids, token))  # @UndefinedVariable
 
 
-def _handle_variant_annotation_version(variant_annotation_version):
-    # If we crash in the wrong place, we may end up with unassigned range locks (need 1 of each type)
+def _create_missing_runs(variant_annotation_version, pipeline_versions):
+    """ Create the runs missing from existing locks: how a newly enabled pipeline backfills, a versioned one
+        re-runs after its tool is upgraded (#720), and a deleted run comes back - "no run at the version we
+        schedule against" is one query covering all of them. Turning eg
+        ANNOTATION_ANNOTSV_ENABLED on, or promoting a new AnnotSV, creates its run for every existing lock.
+        Cheap: most locks hold no SVs, and the count lane finishes those without ever dispatching them.
+
+        Scans every lock of the version, so it runs once per scheduler invocation - locks the scheduler
+        makes itself get all their runs in _handle_range_lock. """
     arl_qs = AnnotationRangeLock.objects.filter(version=variant_annotation_version)
-    pipeline_versions = _scheduled_pipeline_versions(variant_annotation_version.genome_build)
-    # #720: also how a newly-enabled pipeline backfills, and how a versioned one re-runs after its tool is
-    # upgraded - "no run at the version we schedule against" is one query covering both. Turning eg
-    # ANNOTATION_ANNOTSV_ENABLED on, or promoting a new AnnotSV, creates its run for every existing lock.
-    # Cheap: most locks hold no SVs, and the count lane finishes those without ever dispatching them.
     for pipeline_type, pipeline_version in pipeline_versions.items():
-        # Look for missing any AnnotationRun for this lock
         for range_lock in arl_qs.exclude(annotationrun__pipeline_type=pipeline_type,
                                          annotationrun__pipeline_version=pipeline_version):
-            logging.warning("Assigned orphaned annotation range lock: %s, run type: %s",
+            logging.warning("Creating missing run for annotation range lock: %s, run type: %s",
                             range_lock, VariantAnnotationPipelineType(pipeline_type).label)
             _handle_range_lock(range_lock, {pipeline_type: pipeline_version})
 
+
+def _handle_variant_annotation_version(variant_annotation_version, pipeline_versions):
     range_lock, unannotated_count = get_annotation_range_lock_and_unannotated_count(variant_annotation_version,
                                                                                     settings.ANNOTATION_VEP_BATCH_MIN,
                                                                                     settings.ANNOTATION_VEP_BATCH_MAX)
     if range_lock is not None:
-        range_lock.save()
-        _handle_range_lock(range_lock, pipeline_versions)
+        with transaction.atomic():
+            range_lock.save()
+            _handle_range_lock(range_lock, pipeline_versions)
     else:
         if unannotated_count:
             logging.warning("Unannotated variants but couldn't get a lock.")
@@ -363,7 +374,7 @@ def _dispatch_sweep(priority_vav: Optional[VariantAnnotationVersion] = None):
     """ The one dispatch path, across every dispatchable version. Two properties that matter when a
         build is bulk-annotating a NEW version:
 
-        1. ONE global worker-capacity budget shared across versions (the worker pool is shared, so a
+        1. ONE global worker-capacity budget per pool shared across versions (the worker pool is shared, so a
            per-version budget over-commits - each version would see the full pool minus only its own
            in-flight, and collectively lease far more than the pool can run).
         2. Upload-only (resume) runs on EVERY version are launched before ANY full-VEP CREATED run on ANY
@@ -384,18 +395,23 @@ def _dispatch_sweep(priority_vav: Optional[VariantAnnotationVersion] = None):
         # (one batched task on db_workers, not competing with VEP).
         _dispatch_counts(vav, now)
 
-    # #1649: two independent budgets - VEP (annotation_workers) and DB import (db_workers). Quick imports
-    # drain at their own concurrency and never wait behind (or eat a slot of) VEP, and vice versa.
-    vep_slots = annotation_worker_slots()
-    vep_in_flight = sum(_lane_in_flight_qs(vav, now, _VEP_RUNNING_STATUSES).count() for vav in vavs)
-    vep_capacity = vep_slots - vep_in_flight
+    # #1649: independent budgets - the tool step (annotate_variants) on each pipeline's worker queue, and DB
+    # import (db_workers). Quick imports drain at their own concurrency and never wait behind (or eat a slot
+    # of) VEP, and vice versa; AnnotSV on its own pool never holds the VEP slots (#2841).
+    tool_lanes = []
+    for queue, pipeline_types in worker_queue_pipeline_types().items():
+        slots = worker_queue_slots(queue)
+        in_flight = sum(_lane_in_flight_qs(vav, now, _VEP_RUNNING_STATUSES, pipeline_types).count() for vav in vavs)
+        tool_lanes.append((queue, pipeline_types, slots, in_flight))
 
     upload_slots = settings.ANNOTATION_UPLOAD_WORKER_SLOTS
     upload_in_flight = sum(_lane_in_flight_qs(vav, now, _IMPORT_RUNNING_STATUSES).count() for vav in vavs)
     upload_capacity = upload_slots - upload_in_flight
 
-    logging.info("dispatch sweep: vep slots=%d in_flight=%d cap=%d | import slots=%d in_flight=%d cap=%d",
-                 vep_slots, vep_in_flight, vep_capacity, upload_slots, upload_in_flight, upload_capacity)
+    tool_summary = " | ".join(f"{queue} slots={slots} in_flight={in_flight} cap={slots - in_flight}"
+                              for queue, _, slots, in_flight in tool_lanes)
+    logging.info("dispatch sweep: %s | import slots=%d in_flight=%d cap=%d",
+                 tool_summary, upload_slots, upload_in_flight, upload_capacity)
 
     worker_id = f"dispatch:{dispatch_annotation_runs.request.id or 'sync'}"
     # Import lane first so cheap DB imports (sometimes user-awaited) launch without waiting on the VEP scan.
@@ -403,9 +419,12 @@ def _dispatch_sweep(priority_vav: Optional[VariantAnnotationVersion] = None):
         _lease_across_vavs(vavs, AnnotationStatus.ANNOTATION_COMPLETED, upload_capacity, worker_id, now)
     # #1670: checked after the import lane has been dispatched, so a low-disk pause still lets the
     # already-annotated backlog drain (and free its dumps).
-    if vep_capacity > 0 and has_free_disk_for_annotation():
-        _lease_across_vavs(_unblocked_variant_annotation_versions(vavs), AnnotationStatus.CREATED,
-                           vep_capacity, worker_id, now)
+    tool_lanes_with_capacity = [lane for lane in tool_lanes if lane[2] > lane[3]]
+    if tool_lanes_with_capacity and has_free_disk_for_annotation():
+        unblocked_vavs = _unblocked_variant_annotation_versions(vavs)
+        for _, pipeline_types, slots, in_flight in tool_lanes_with_capacity:
+            _lease_across_vavs(unblocked_vavs, AnnotationStatus.CREATED, slots - in_flight, worker_id, now,
+                               pipeline_types=pipeline_types)
 
 
 def _unblocked_variant_annotation_versions(vavs) -> list[VariantAnnotationVersion]:
@@ -421,18 +440,25 @@ def _unblocked_variant_annotation_versions(vavs) -> list[VariantAnnotationVersio
     return unblocked
 
 
-def _lease_across_vavs(vavs, status, capacity, worker_id, now) -> int:
-    """ Lease + launch up to `capacity` dispatchable runs of the given status across the versions, lowest
-        min-variant-id first within each version. Returns remaining capacity. CREATED backlog is merged
-        into bigger VEP batches when it exceeds the capacity left for it. Capacity is only consumed by a
-        lease actually won - a run another dispatcher got to first costs nothing. """
+def _lease_across_vavs(vavs, status, capacity, worker_id, now, pipeline_types=None) -> int:
+    """ Lease + launch up to `capacity` dispatchable runs of the given status (and pipeline types, for one
+        tool lane) across the versions, lowest min-variant-id first within each version. Returns remaining
+        capacity. CREATED backlog is merged into bigger VEP batches when it exceeds the capacity left for
+        it. Capacity is only consumed by a lease actually won - a run another dispatcher got to first costs
+        nothing. """
+    def runs_qs():
+        qs = _dispatchable_runs_qs(vav, now).filter(status=status)
+        if pipeline_types is not None:
+            qs = qs.filter(pipeline_type__in=pipeline_types)
+        return qs
+
     for vav in vavs:
         if capacity <= 0:
             break
-        qs = _dispatchable_runs_qs(vav, now).filter(status=status)
+        qs = runs_qs()
         if status == AnnotationStatus.CREATED and qs.count() > capacity:
             merge_pending_range_locks(vav, settings.ANNOTATION_VEP_BATCH_MAX)
-            qs = _dispatchable_runs_qs(vav, now).filter(status=status)
+            qs = runs_qs()
         launched = 0
         for annotation_run in qs.order_by("annotation_range_lock__min_variant_id"):
             if capacity <= 0:
@@ -514,17 +540,20 @@ _VEP_RUNNING_STATUSES = [AnnotationStatus.CREATED, AnnotationStatus.DUMP_STARTED
 _IMPORT_RUNNING_STATUSES = [AnnotationStatus.ANNOTATION_COMPLETED, AnnotationStatus.UPLOAD_STARTED]
 
 
-def _lane_in_flight_qs(vav: VariantAnnotationVersion, now, statuses):
+def _lane_in_flight_qs(vav: VariantAnnotationVersion, now, statuses, pipeline_types=None):
     """ Runs of the given lane currently occupying one of that lane's worker slots: a live lease or a
         held task_id, in one of the lane's running statuses. A pending (un-leased, no task_id) run is
         excluded - CREATED waiting for the VEP lane, or ANNOTATION_COMPLETED waiting for the import lane,
         holds no slot yet. A count-leased run holds no run slot either - the whole batch occupies one
         db_worker via a single count_annotation_runs task, so counting it here would starve the VEP lane
         of its entire budget for the count window. """
-    return AnnotationRun.objects.filter(
+    qs = AnnotationRun.objects.filter(
         annotation_range_lock__version=vav, external=False, status__in=statuses,
     ).filter(Q(lease_expires__gte=now) | Q(task_id__isnull=False)) \
         .exclude(leased_by__startswith=COUNT_LEASE_PREFIX)
+    if pipeline_types is not None:
+        qs = qs.filter(pipeline_type__in=pipeline_types)
+    return qs
 
 
 def _lease_and_launch_run(annotation_run: AnnotationRun, worker_id: str, now) -> bool:
@@ -547,13 +576,15 @@ def _lease_and_launch_run(annotation_run: AnnotationRun, worker_id: str, now) ->
     if dispatches - annotation_run.attempt_count >= settings.ANNOTATION_MAX_RUN_ATTEMPTS:
         logging.warning("AnnotationRun %s dispatched %d times but only executed %d - its queue may not "
                         "be getting consumed", annotation_run.pk, dispatches, annotation_run.attempt_count)
-    # #1649: launch the right lane by status. VEP lane (annotate_variants) -> annotation_workers; post-VEP
-    # import lane (import_annotation_run) -> db_workers. Both routed statically in celery_settings.py; the
-    # dispatcher just picks the task. ANNOTATION_COMPLETED only ever means 'VEP done, DB upload pending'.
+    # #1649: launch the right lane by status. Tool lane (annotate_variants) -> the pipeline's worker queue;
+    # post-VEP import lane (import_annotation_run) -> db_workers, routed statically in celery_settings.py.
+    # ANNOTATION_COMPLETED only ever means 'tool done, DB upload pending'.
     if annotation_run.status == AnnotationStatus.ANNOTATION_COMPLETED:
         import_annotation_run.apply_async((annotation_run.pk,))  # @UndefinedVariable
     else:
-        annotate_variants.apply_async((annotation_run.pk,))  # @UndefinedVariable
+        worker_queue = get_pipeline(annotation_run.pipeline_type).worker_queue
+        annotate_variants.apply_async((annotation_run.pk,), queue=worker_queue,  # @UndefinedVariable
+                                     routing_key=worker_queue)
     return True
 
 
@@ -686,25 +717,63 @@ def _reset_run_for_redispatch(annotation_run: AnnotationRun):
     annotation_run.save()  # get_status() -> CREATED, or ANNOTATION_COMPLETED for a resume-upload run
 
 
-def subdivide_annotation_range_lock(arl: AnnotationRangeLock,
-                                    minimum_size=AnnotationRangeLock.MIN_SIZE_FOR_SUBDIVISION) -> AnnotationRangeLock:
-    """ Sometimes we have an annotation run crash or timeout etc, this splits it in half so we can try again
-        With a smaller run
+def _pipeline_types_depending_on(pipeline_type) -> set[VariantAnnotationPipelineType]:
+    """ pipeline_type and every type that (transitively) needs its rows - the runs to redo after it is redone """
+    pipeline_types = {VariantAnnotationPipelineType(pipeline_type)}
+    while dependents := {pt for pt, p in PIPELINES.items()
+                         if p.depends_on in pipeline_types and pt not in pipeline_types}:
+        pipeline_types |= dependents
+    return pipeline_types
 
-        Range lock passed in becomes bottom half of original range
-        Returns new range lock for top half of original range
-    """
 
+def subdivide_annotation_run_range(annotation_run: AnnotationRun,
+                                   minimum_size=AnnotationRangeLock.MIN_SIZE_FOR_SUBDIVISION) -> AnnotationRun:
+    """ Sometimes an annotation run crashes or times out (eg too many transcripts), this splits its range
+        lock in half so it can be retried as 2 smaller runs.
+
+        The lock becomes the bottom half of its range and a new lock takes the top half. The run is replaced
+        by a fresh one per half, as are the runs of pipelines that depend on its rows (AnnotSV on an SV run).
+        The lock's other runs stay on the bottom half - a FINISHED one keeps its annotation - and each gets
+        a fresh run on the top half, which finishes empty where they already annotated it.
+
+        Returns the run replacing annotation_run on the bottom half """
+    arl = annotation_run.annotation_range_lock
     size = int(arl.max_variant_id) - int(arl.min_variant_id)
     if size < minimum_size:
         raise ValueError(f"Cannot subdivide {arl} below minimum size of {minimum_size}")
 
-    logging.info("Subdividing %s", arl)
+    replaced_pipeline_types = _pipeline_types_depending_on(annotation_run.pipeline_type)
+    with transaction.atomic():
+        arl = AnnotationRangeLock.objects.select_for_update().get(pk=arl.pk)
+        runs = list(arl.annotationrun_set.select_for_update())
+        replaced_runs = [run for run in runs if run.pipeline_type in replaced_pipeline_types]
+        kept_runs = [run for run in runs if run.pipeline_type not in replaced_pipeline_types]
+        if in_flight := [run for run in kept_runs if run.is_in_flight()]:
+            raise ValueError(f"Cannot subdivide {arl} while other runs on it are in progress: {in_flight}")
 
-    # Delete all existing annotation runs
-    res = arl.annotationrun_set.all().delete()
-    logging.info("Deleted attached annotation runs: %s", res)
+        logging.info("Subdividing %s", arl)
+        res = AnnotationRun.objects.filter(pk__in=[run.pk for run in replaced_runs]).delete()
+        logging.info("Deleted replaced annotation runs: %s", res)
 
+        new_lock = _split_range_lock(arl)
+        # A pending run's pre-count (#1646) was of the whole range
+        AnnotationRun.objects.filter(pk__in=[run.pk for run in kept_runs],
+                                     status=AnnotationStatus.CREATED).update(count=None, max_variant_length=None)
+        bottom_half_run = None
+        for run in replaced_runs:
+            new_run = AnnotationRun.objects.create(annotation_range_lock=arl, pipeline_type=run.pipeline_type,
+                                                   pipeline_version=run.pipeline_version)
+            if run.pk == annotation_run.pk:
+                bottom_half_run = new_run
+        for run in replaced_runs + kept_runs:
+            AnnotationRun.objects.create(annotation_range_lock=new_lock, pipeline_type=run.pipeline_type,
+                                         pipeline_version=run.pipeline_version)
+    return bottom_half_run
+
+
+def _split_range_lock(arl: AnnotationRangeLock) -> AnnotationRangeLock:
+    """ Shrinks arl to the bottom half of its range, returns a new lock for the top half """
+    size = int(arl.max_variant_id) - int(arl.min_variant_id)
     half_size = size / 2
     halfway_point = int(arl.min_variant_id) + half_size
     first_at_or_above_halfway = Variant.objects.filter(pk__gte=halfway_point).order_by("pk").first()

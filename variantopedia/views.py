@@ -1,3 +1,10 @@
+"""
+Variantopedia pages: the dashboard, search, the All Variants page and the variant page. `view_variant` wraps
+`variant_details_annotation_version` (the variant at one annotation version) in the site menu; its tabs - tags,
+samples, nearby variants, gene coverage, annotation history - are views here, and `variant_grid_row_detail` is the
+expanded row under any variant grid. A gene-level variant (fusion, copy number event, splice event) has a gene ID
+rather than a locus, so the page and its IGV link resolve it through the `_get_gene_*` helpers.
+"""
 from collections import defaultdict
 from datetime import timedelta
 from typing import Optional
@@ -46,11 +53,10 @@ from snpdb.search import search_data
 from snpdb.serializers import VariantAlleleSerializer
 from snpdb.utils import get_genome_build_or_404
 from snpdb.variant_filters import (
-    get_all_variant_types,
     get_all_variants_filters,
     get_default_all_variants_filters,
     get_gene_symbol_alias_strs,
-    get_variant_type_label,
+    get_variant_type_choices,
     resolve_gene_symbols,
 )
 from upload.models.models import ModifiedImportedVariant
@@ -65,7 +71,12 @@ from variantopedia.interesting_nearby import (
     get_nearby_qs,
     get_nearby_summaries,
 )
-from variantopedia.variant_types import get_size_limits, get_unsupported, get_variant_type_rows
+from variantopedia.variant_types import (
+    get_display_examples,
+    get_size_limits,
+    get_unsupported,
+    get_variant_type_rows,
+)
 
 
 def variants(request, genome_build_name=None):
@@ -86,7 +97,7 @@ def variants(request, genome_build_name=None):
     context = {
         "genome_build": genome_build,
         "standard_contigs": genome_build.standard_contigs,
-        "variant_types": [(vt, get_variant_type_label(vt)) for vt in get_all_variant_types()],
+        "variant_types": get_variant_type_choices(),
         "initial_filters": initial_filters,
         "default_contig_id": default_contig_ids[0] if default_contig_ids else None,
         "gene_symbol_form": gene_symbol_form,
@@ -347,6 +358,7 @@ def search(request):
 def variant_types(request):
     context = {
         "groups": get_variant_type_rows(),
+        "display_examples": get_display_examples(),
         "size_limits": get_size_limits(),
         "unsupported": get_unsupported(),
         "symbolic_alt_size": format_bp(settings.VARIANT_SYMBOLIC_ALT_SIZE),
@@ -488,9 +500,11 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
                                                           splice_event_variant),
         "splice_event_civic_url": splice_event.civic_url if splice_event else None,
         # Names the page and the analysis' variant details tab, which have no room for a transcript.
-        # A splice event is called by its name ("AR-V7 splice variant"), not by a c.HGVS it has none of
+        # A splice event is called by its name ("AR-V7 splice variant"), not by a c.HGVS it has none of,
+        # and a whole chromosome by its ISCN ("+21 GAIN")
         "variant_short_label": splice_event_variant.display if splice_event_variant else
-            (variant_annotation.get_short_label() if variant_annotation else hgvs_g or str(variant)),
+            (variant_annotation.get_short_label() if variant_annotation else
+             variant.whole_chromosome_label or hgvs_g or str(variant)),
         "variant_tag_stale_days": user_settings.tag_config.variant_tag_stale_days if user_settings.tag_config else None,
         "visible_fields": variant_annotation.visible_columns if variant_annotation else frozenset(),
         "vts": vts,
@@ -541,6 +555,11 @@ def nearby_variants_tab(request, variant_id, annotation_version_id):
         "distance": distance,
         "distance_str": str(distance)
     }
+    max_variant_length = settings.VARIANT_DETAILS_NEARBY_MAX_VARIANT_LENGTH
+    if max_variant_length and variant.length > max_variant_length:
+        # It would only wait out the statement timeout (a whole chromosome, a large SV)
+        context["max_variant_length"] = format_bp(max_variant_length)
+        return render(request, "variantopedia/nearby_variants_tab.html", context)
     try:
         with pg_settings(statement_timeout=settings.VARIANT_DETAILS_NEARBY_STATEMENT_TIMEOUT_SECONDS * 1000):
             context.update(get_nearby_summaries(request.user, variant, annotation_version,

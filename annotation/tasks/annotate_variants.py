@@ -18,16 +18,20 @@ from annotation.pipelines import get_runner
 from annotation.signals.manual_signals import (
     annotation_run_complete_signal,
     annotation_run_discarded_signal,
+    annotation_run_reset_signal,
 )
 from annotation.vep_annotation import (
     VEPVersionMismatchError,
     get_vep_version,
     vep_check_command_line_version_match,
 )
+from annotation.vep_command_check import vep_command_diffs
+from annotation.vep_plugin_backfill import enable_plugins_fix
 from eventlog.models import create_event
 from library.django_utils.rollbar_middleware import RollbarIgnoreException
 from library.enums.log_level import LogLevel
 from library.log_utils import get_traceback, log_traceback, report_message
+from library.utils.os_utils import kill_process_tree
 
 # #2667: kick the single-authority dispatcher by name to avoid importing annotation_scheduler_task
 # (which imports this module). Mirror of analysis _trigger_rescheduling (#346).
@@ -132,12 +136,12 @@ class AnnotationRunLeaseHeartbeat:
             cleanly - without writing results over the new owner's run. Best-effort; already-exited is a no-op. """
         with self._process_lock:
             process = self._process
-        if process is None or process.poll() is not None:
+        if process is None or process.returncode is not None:
             return
         logging.warning("Lease heartbeat: killing subprocess for reclaimed AnnotationRun %s (task %s)",
                         self.annotation_run.pk, self.task_id)
         try:
-            process.kill()
+            kill_process_tree(process)
         except Exception:
             log_traceback()
 
@@ -213,6 +217,7 @@ def reset_annotation_run_for_retry(annotation_run_id):
         state (keeping its range lock). Runs on a worker because the row-clear can take a minute or two for
         a large range; the retry request just queues this ahead of the dispatch trigger. """
     annotation_run = AnnotationRun.objects.get(pk=annotation_run_id)
+    annotation_run_reset_signal.send(sender=os.path.basename(__file__), annotation_run=annotation_run)
     annotation_run.reset_for_retry()
 
 
@@ -262,6 +267,13 @@ def annotate_variants(annotation_run_id):
                                                                   lease_heartbeat=lease_heartbeat)
         # DB upload now runs as a separate db_workers task (import_annotation_run), launched by the
         # dispatcher when this run reaches ANNOTATION_COMPLETED. #1649
+        # A run annotate() finished itself (an empty dump, or gene-level, which writes inline) never
+        # reaches the import lane, so it is complete here (#2932)
+        if annotation_run.status == AnnotationStatus.FINISHED:
+            annotation_run_complete_signal.send(sender=os.path.basename(__file__),
+                                                variant_annotation_version=annotation_run.variant_annotation_version,
+                                                pipeline_type=annotation_run.pipeline_type,
+                                                annotation_run=annotation_run)
     except Exception as e:
         tb = get_traceback()
         annotation_run.error_exception = tb
@@ -322,9 +334,16 @@ def _latch_vep_version_mismatch(vav: VariantAnnotationVersion, e: VEPVersionMism
     if vav.latch_vep_version_mismatch(str(e)):
         report_message(message=f"Annotation blocked {vav}", level='error',
                        extra_data={'output': str(e), 'error': tb})
-        create_event(None, "Annotation blocked", f"{vav}: {e}", severity=LogLevel.ERROR)
+        create_event(None, "Annotation blocked", _vep_mismatch_details(vav, e), severity=LogLevel.ERROR)
     else:
         logging.warning("AnnotationRun failed against already-blocked %s: %s", vav, e)
+
+
+def _vep_mismatch_details(vav: VariantAnnotationVersion, e: VEPVersionMismatchError) -> str:
+    details = "\n".join([f"{vav}: {e}", *vep_command_diffs(vav)])
+    if plugins_fix := enable_plugins_fix(vav):
+        details += f"\n{plugins_fix}"
+    return details
 
 
 @celery.shared_task
@@ -338,7 +357,7 @@ def recheck_vep_version(variant_annotation_version_id):
         vep_check_command_line_version_match(vav)
     except VEPVersionMismatchError as e:
         VariantAnnotationVersion.objects.filter(pk=vav.pk).update(vep_version_mismatch_reason=str(e))
-        create_event(None, "Annotation still blocked", f"{vav}: {e}", severity=LogLevel.WARNING)
+        create_event(None, "Annotation still blocked", _vep_mismatch_details(vav, e), severity=LogLevel.WARNING)
         return
 
     vav.clear_vep_version_mismatch()
@@ -386,9 +405,9 @@ def import_annotation_run(annotation_run_id):
         # A completed upload outranks any stale error - reclaim may have failed the run out while this
         # task sat queued, and get_status() tests error_exception first.
         annotation_run.error_exception = None
-        # The run is only truly complete once imported (moved here from annotate_variants). #1649
+        # The run is only truly complete once imported. #1649
         # #1670: annotation_run is carried so the cleanup receiver can reclaim this run's output now that
-        # its rows are committed. Existing receivers take **kwargs, so the extra key is transparent.
+        # its rows are committed.
         annotation_run_complete_signal.send(sender=os.path.basename(__file__),
                                             variant_annotation_version=annotation_run.annotation_range_lock.version,
                                             pipeline_type=annotation_run.pipeline_type,
@@ -484,7 +503,7 @@ def annotation_run_retry(annotation_run: AnnotationRun, upload_only=False) -> An
             reset_annotation_run_for_retry.si(annotation_run.pk),
         ]
 
-    # #1649: retry no longer launches annotate_variants inline - it hands back to the single-authority
+    # #1649: retry hands back to the single-authority
     # dispatcher (preserving lease/reclaim/attempt-cap), which launches the right lane by status.
     tasks.append(_dispatch_trigger_sig(annotation_range_lock.version_id))
     task = chain(tasks)

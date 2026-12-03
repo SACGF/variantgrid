@@ -1,9 +1,9 @@
 import logging
 import time
+from collections import Counter
 
 import ijson
 from django.core.management.base import BaseCommand
-from django.db import transaction
 from django.db.models.functions import Upper
 
 from genes.enums import AnnotationConsortium, GeneSymbolAliasSource
@@ -22,6 +22,12 @@ from genes.transcript_parts import get_cdot_transcript_id_and_version
 from library.utils import invert_dict
 from library.utils.file_utils import open_handle_gzip
 from snpdb.models.models_genome import GenomeBuild
+
+
+def is_on_known_contig(genome_build: GenomeBuild, build_data: dict) -> bool:
+    """ cdot's historical GFFs align a few RefSeq transcripts only to contigs no current assembly report has
+        (patches GRCh37.p13 retired). Nothing can map onto them, so they are skipped rather than added (#2937) """
+    return build_data["contig"] in genome_build.chrom_contig_mappings
 
 
 class GeneAnnotationImportManager:
@@ -83,7 +89,7 @@ class Command(BaseCommand):
             if cdot_version is None:
                 raise ValueError("JSON does not contain 'cdot_version' key")
             print(f"JSON uses cdot version {cdot_version}")
-            self.import_cdot_data_file(genome_build, annotation_consortium, f, cdot_version)
+            cdot_data_version = self.import_cdot_data_file(genome_build, annotation_consortium, f, cdot_version)
 
         if options["clear_obsolete"]:
             # These were really old json format (before cdot schema change)
@@ -92,11 +98,13 @@ class Command(BaseCommand):
                                                      genome_build=genome_build)
             ret = tv_qs.filter(data__genome_builds__isnull=True).delete()
             print(f"Deleted: {ret}")
+            cdot_data_version.update_transcript_stats()
 
     # How many transcript versions to hold in memory before flushing to the DB. Bounds peak RAM
     # when importing large streamed files (see import_cdot_data_file).
     CDOT_CHUNK_SIZE = 10000
-    TRANSCRIPT_VERSION_COMPARE_FIELDS = ["gene_version_id", "import_source_id", "biotype", "contig_id", "data"]
+    TRANSCRIPT_VERSION_COMPARE_FIELDS = ["gene_version_id", "import_source_id", "biotype", "contig_id", "data",
+                                         *TranscriptVersion.SPAN_FIELDS]
 
     @classmethod
     def read_cdot_version(cls, file_obj) -> str:
@@ -116,7 +124,8 @@ class Command(BaseCommand):
                               transcripts_iter=lambda: iter(cdot_data["transcripts"].items()))
 
     @classmethod
-    def import_cdot_data_file(cls, genome_build: GenomeBuild, annotation_consortium, file_obj, cdot_version):
+    def import_cdot_data_file(cls, genome_build: GenomeBuild, annotation_consortium, file_obj,
+                              cdot_version) -> CdotDataVersion:
         """ Stream genes/transcripts out of a seekable cdot JSON(.gz) file handle (binary mode) via
             ijson so we never hold the whole file in RAM. Genes are read first (transcripts link to
             them), then we seek back to the start and stream the transcripts. """
@@ -129,8 +138,11 @@ class Command(BaseCommand):
             return ijson.kvitems(file_obj, "transcripts", use_float=True)
 
         cls._import_cdot_data(genome_build, annotation_consortium, cdot_version, genes_iter, transcripts_iter)
-        CdotDataVersion.objects.update_or_create(genome_build=genome_build, annotation_consortium=annotation_consortium,
-                                                 defaults={"cdot_version": cdot_version})
+        cdot_data_version, _ = CdotDataVersion.objects.update_or_create(genome_build=genome_build,
+                                                                        annotation_consortium=annotation_consortium,
+                                                                        defaults={"cdot_version": cdot_version})
+        cdot_data_version.update_transcript_stats()
+        return cdot_data_version
 
     @classmethod
     def _import_cdot_data(cls, genome_build: GenomeBuild, annotation_consortium, cdot_version,
@@ -191,8 +203,7 @@ class Command(BaseCommand):
                 if uc_symbol not in known_uc_gene_symbols:
                     new_gene_symbols.add(symbol)
                     known_uc_gene_symbols.add(uc_symbol)
-                # A gene with no "aliases" key has no NCBI gene info in cdot, so leaves what we have
-                if (aliases := gv_data.get("aliases")) is not None:
+                if aliases := gv_data.get("aliases"):
                     aliases_by_symbol.setdefault(symbol, set()).update(a.strip() for a in aliases.split(",") if a.strip())
 
             hgnc_id = None  # Foreign Key - only set if we have it (ie not withdrawn)
@@ -235,7 +246,7 @@ class Command(BaseCommand):
         del modified_gene_summaries, summary_by_gene_id
 
         if annotation_consortium == AnnotationConsortium.REFSEQ:
-            cls._update_ncbi_gene_symbol_aliases(aliases_by_symbol, known_uc_gene_symbols)
+            cls._add_ncbi_gene_symbol_aliases(aliases_by_symbol, known_uc_gene_symbols)
         del aliases_by_symbol
 
         if new_gene_versions:
@@ -282,16 +293,21 @@ class Command(BaseCommand):
                 totals["modified_transcript_versions"] += cls._update_changed_transcript_versions(existing_transcript_versions)
                 existing_transcript_versions.clear()
 
+        unknown_contig_transcripts = Counter()
         for transcript_accession, tv_data in transcripts_iter():
             transcript_id, version = get_cdot_transcript_id_and_version(transcript_accession)
             if version is None:
                 logging.info("Warning: Skipping transcript accession '%s' w/o version", transcript_accession)
                 continue
 
+            build_data = tv_data["genome_builds"][genome_build.name]  # Should always be there as single build file
+            if not is_on_known_contig(genome_build, build_data):
+                unknown_contig_transcripts[build_data["contig"]] += 1
+                continue
+
             if transcript_id not in known_transcript_ids:
                 new_transcript_ids.add(transcript_id)
 
-            build_data = tv_data["genome_builds"][genome_build.name]  # Should always be there as single build file
             gene_accession = fix_accession(tv_data.pop("gene_version"))
             gene_version_id = gene_version_ids_by_accession[gene_accession]
             import_source = ga_import_manager.get_or_create_import_source_by_url(genome_build, annotation_consortium,
@@ -307,6 +323,7 @@ class Command(BaseCommand):
                                                    biotype=biotype,
                                                    data=tv_data,
                                                    modified_cdot_version=cdot_version)
+            transcript_version.set_span_from_data()  # bulk_create/bulk_update don't call save()
             # Keyed 'transcript_id.version' - a cdot fake transcript's accession has no version to match on
             if pk := transcript_version_ids_by_accession.get(f"{transcript_id}.{version}"):
                 transcript_version.pk = pk
@@ -318,34 +335,35 @@ class Command(BaseCommand):
                 flush_transcripts()
 
         flush_transcripts()  # Final partial batch
+        if unknown_contig_transcripts:
+            logging.warning("Skipped %d transcripts on %d contigs not in %s (eg %s)",
+                            unknown_contig_transcripts.total(), len(unknown_contig_transcripts), genome_build,
+                            ", ".join(c for c, _ in unknown_contig_transcripts.most_common(3)))
         logging.info("Created %d new transcripts, created %d transcript versions, "
                      "updated %d of %d existing transcript versions (the rest were unchanged)",
                      totals["new_transcripts"], totals["new_transcript_versions"],
                      totals["modified_transcript_versions"], totals["existing_transcript_versions"])
 
     @classmethod
-    def _update_ncbi_gene_symbol_aliases(cls, aliases_by_symbol: dict[str, set[str]], known_uc_gene_symbols: set[str]):
-        """ Sync the NCBI aliases of each symbol in the file. An alias that is a gene symbol, or already comes
-            from another source (eg HGNC), is skipped. One NCBI no longer lists is kept while a gene list matched
-            through it, as deleting it would cascade to the GeneListGeneSymbol """
+    def _add_ncbi_gene_symbol_aliases(cls, aliases_by_symbol: dict[str, set[str]], known_uc_gene_symbols: set[str]):
+        """ Add the NCBI aliases of each symbol in the file. An alias that is a gene symbol, or already comes from
+            another source (eg HGNC), is skipped.
+            Aliases are only ever added, never deleted - one NCBI no longer lists stays, as people and historical
+            records may still use it, and deleting it would cascade to the GeneListGeneSymbol rows matched through it """
         other_source_qs = GeneSymbolAlias.objects.exclude(source=GeneSymbolAliasSource.NCBI)
         other_source_uc_aliases = set(other_source_qs.annotate(uc_alias=Upper("alias")).values_list("uc_alias", flat=True))
         skip_uc_aliases = known_uc_gene_symbols | other_source_uc_aliases
-        cdot_aliases = {(alias.upper(), symbol.upper()): (alias, symbol)
-                        for symbol, aliases in aliases_by_symbol.items()
-                        for alias in aliases if alias.upper() not in skip_uc_aliases}
-
         ncbi_qs = GeneSymbolAlias.objects.filter(source=GeneSymbolAliasSource.NCBI, gene_symbol__in=aliases_by_symbol)
-        stored_pk_by_alias = {(alias.upper(), symbol.upper()): pk
-                              for pk, alias, symbol in ncbi_qs.values_list("pk", "alias", "gene_symbol_id")}
-        new_aliases = [GeneSymbolAlias(alias=alias, gene_symbol_id=symbol, source=GeneSymbolAliasSource.NCBI)
-                       for key, (alias, symbol) in cdot_aliases.items() if key not in stored_pk_by_alias]
-        removed_pks = [pk for key, pk in stored_pk_by_alias.items() if key not in cdot_aliases]
-        with transaction.atomic():
-            unused_qs = GeneSymbolAlias.objects.filter(pk__in=removed_pks, genelistgenesymbol__isnull=True)
-            num_deleted, _ = unused_qs.delete()
-            GeneSymbolAlias.objects.bulk_create(new_aliases, batch_size=cls.BATCH_SIZE, ignore_conflicts=True)
-        logging.info("NCBI gene symbol aliases: %d created, %d deleted", len(new_aliases), num_deleted)
+        stored_aliases = {(alias.upper(), symbol.upper()) for alias, symbol in ncbi_qs.values_list("alias", "gene_symbol_id")}
+
+        new_aliases = {}
+        for symbol, aliases in aliases_by_symbol.items():
+            for alias in aliases:
+                key = (alias.upper(), symbol.upper())
+                if alias.upper() not in skip_uc_aliases and key not in stored_aliases:
+                    new_aliases[key] = GeneSymbolAlias(alias=alias, gene_symbol_id=symbol, source=GeneSymbolAliasSource.NCBI)
+        GeneSymbolAlias.objects.bulk_create(new_aliases.values(), batch_size=cls.BATCH_SIZE, ignore_conflicts=True)
+        logging.info("Created %d NCBI gene symbol aliases", len(new_aliases))
 
     @classmethod
     def _update_changed_transcript_versions(cls, transcript_versions: list[TranscriptVersion]) -> int:

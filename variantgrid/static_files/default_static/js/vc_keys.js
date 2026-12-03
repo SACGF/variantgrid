@@ -186,6 +186,15 @@ const EKey = (function() {
             } else if (this.value_type === 'T') {
                 this.safeHtml(val, element);
                 element.removeClass('blank');
+            } else if (this.value_type === 'F' && EKey.SEQUENCE_ABBREVIATORS[this.key]) {
+                const display = EKey.SEQUENCE_ABBREVIATORS[this.key](val);
+                element.text(display);
+                if (display !== val) {
+                    element.attr('title', val);
+                } else {
+                    element.removeAttr('title');
+                }
+                element.removeClass('blank');
             } else if (this.value_type === 'F') {
                 element.text(val);
                 element.removeClass('blank');
@@ -236,6 +245,13 @@ const EKey = (function() {
     
 })();
 
+// Keys whose value can spell out a long sequence: shown shortened, the full value as the tooltip (#2612)
+EKey.SEQUENCE_ABBREVIATORS = {
+    c_hgvs: abbreviateHgvsSequences,
+    g_hgvs: abbreviateHgvsSequences,
+    p_hgvs: abbreviatePHgvsSequences,
+    variant_coordinate: abbreviateVariantCoordinate,
+};
 EKey.HTML_WHITE_LIST = new Set(['BR','B','I','OL','UL','LI','U','SUP','SUB','SPAN','DIV','P','STRONG','EM']);
 
 // UNSPECIFIED STRENGTH HANDLING

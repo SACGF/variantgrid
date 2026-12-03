@@ -3,22 +3,30 @@
 count - they must still get vep_skipped_reason=TOO_LONG rows, including when nothing else in range was dumped.
 """
 from datetime import timedelta
+from unittest.mock import Mock
 
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.utils import timezone
 
+from annotation.annotation_version_querysets import filter_vep_sv_max_size, is_vep_too_long
 from annotation.enums import AnnotationStatus, VariantAnnotationPipelineType, VEPSkippedReason
 from annotation.fake_data import get_fake_vep_version, retire_seeded_annotation_version
-from annotation.models import AnnotationVersion, VariantAnnotation, VariantAnnotationVersion
+from annotation.models import (
+    AnnotationVersion,
+    VariantAnnotation,
+    VariantAnnotationVersion,
+    VariantGeneOverlap,
+)
 from annotation.models.models_annotation_run import AnnotationRangeLock, AnnotationRun
 from annotation.tasks.annotation_scheduler_task import COUNT_LEASE_PREFIX, count_annotation_runs
 from annotation.transcripts_annotation_selections import VariantTranscriptSelections
 from annotation.vcf_files.bulk_vep_vcf_annotation_inserter import BulkVEPVCFAnnotationInserter
 from annotation.vcf_files.import_vcf_annotations import handle_vep_skipped
 from genes.enums import AnnotationConsortium
-from library.genomics.vcf_enums import VCFSymbolicAllele
-from snpdb.models import GenomeBuild, VariantCoordinate
+from genes.fake_data import create_fake_gene_version
+from library.genomics.vcf_enums import VariantClass, VCFSymbolicAllele
+from snpdb.models import GenomeBuild, Variant, VariantCoordinate
 from snpdb.tests.utils.vcf_testing_utils import (
     slowly_create_test_variant,
     slowly_create_test_variant_from_coordinate,
@@ -51,6 +59,9 @@ class VEPTooLongTestBase(TestCase):
         cls.snv = slowly_create_test_variant("1", 100000, 'A', 'T', cls.grch37)
         cls.long_sv = create_deletion(200000, -5 * SV_MAX_SIZE)
         cls.short_sv = create_deletion(300000, -SV_MAX_SIZE // 2)
+        chr21_gain = VariantCoordinate(chrom="21", position=1, ref="N", alt=VCFSymbolicAllele.DUP_CHROM,
+                                       svlen=48129894)
+        cls.whole_chromosome = slowly_create_test_variant_from_coordinate(chr21_gain, cls.grch37)
 
     def _sv_run(self, max_variant) -> AnnotationRun:
         lock = AnnotationRangeLock.objects.create(version=self.vav, min_variant=self.snv,
@@ -87,10 +98,93 @@ class VEPTooLongTestCase(VEPTooLongTestBase):
         # it must not be written off as UNKNOWN
         self.assertEqual(self._skipped_reasons(sv_run), {self.long_sv.pk: VEPSkippedReason.TOO_LONG})
 
-    def test_variant_page_too_long_is_a_warning(self):
-        sv_run = self._sv_run(self.long_sv)
-        VariantAnnotation.objects.create(version=self.vav, variant=self.long_sv, annotation_run=sv_run,
-                                         vep_skipped_reason=VEPSkippedReason.TOO_LONG)
-        vts = VariantTranscriptSelections(self.long_sv, self.grch37, annotation_version=self.av)
+
+class WholeChromosomeTooLongTestCase(VEPTooLongTestBase):
+    """ #2908 - VEP can't parse a whole-chromosome alt, so it is too long whatever the cap """
+
+    def test_too_long_whatever_the_cap(self):
+        qs = Variant.objects.filter(pk__in=[self.long_sv.pk, self.short_sv.pk, self.whole_chromosome.pk])
+        for sv_max_size, too_long in [(SV_MAX_SIZE, {self.long_sv, self.whole_chromosome}),
+                                      (None, {self.whole_chromosome})]:
+            with self.subTest(sv_max_size=sv_max_size):
+                self.assertEqual(too_long, set(filter_vep_sv_max_size(qs, sv_max_size, too_long=True)))
+                self.assertEqual(set(qs) - too_long, set(filter_vep_sv_max_size(qs, sv_max_size, too_long=False)))
+                self.assertEqual(too_long, {v for v in qs if is_vep_too_long(v.alt.seq, v.svlen, sv_max_size)})
+
+    def test_too_long_row_classed_as_copy_number(self):
+        sv_run = self._sv_run(self.whole_chromosome)
+        sv_run.dump_count = 1  # short_sv, which VEP annotated
+        sv_run.annotated_count = 1
+        bulk_inserter = BulkVEPVCFAnnotationInserter(sv_run, validate_columns=False, vep_skipped_only=True)
+        handle_vep_skipped(sv_run, bulk_inserter)
+
+        va = VariantAnnotation.objects.get(annotation_run=sv_run, variant=self.whole_chromosome)
+        self.assertEqual(VEPSkippedReason.ALWAYS_TOO_LONG, va.vep_skipped_reason)
+        self.assertEqual(VariantClass.COPY_NUMBER_GAIN, va.variant_class)
+
+    def test_gene_overlaps_without_symbols(self):
+        """ The genes are what gene lists join on, the thousands of symbols only noise in a grid cell """
+        sv_run = self._sv_run(self.whole_chromosome)
+        bulk_inserter = BulkVEPVCFAnnotationInserter(sv_run, validate_columns=False, vep_skipped_only=True)
+        bulk_inserter.sv_gene_overlap_resolver = Mock(get_overlaps=Mock(return_value=({"APP", "SOD1"}, [1, 2])))
+        for variant, expected_symbols in [(self.whole_chromosome, None), (self.long_sv, "APP,SOD1")]:
+            variant_data = {}
+            bulk_inserter.add_sv_gene_overlaps(variant.pk, variant.coordinate, variant_data)
+            self.assertEqual(expected_symbols, variant_data.get("overlapping_symbols"))
+        self.assertEqual(4, len(bulk_inserter.variant_gene_overlap_list))
+
+
+class VariantPageNoTranscriptMessageTestCase(VEPTooLongTestBase):
+    """ #2511: the variant page says why there is no transcript, and only calls VEP's no-gene result intergenic """
+
+    def setUp(self):
+        super().setUp()
+        self.annotation_run = self._sv_run(self.short_sv)
+
+    def _vts(self, variant, **va_kwargs) -> VariantTranscriptSelections:
+        VariantAnnotation.objects.create(version=self.vav, variant=variant, annotation_run=self.annotation_run,
+                                         **va_kwargs)
+        return VariantTranscriptSelections(variant, self.grch37, annotation_version=self.av)
+
+    def test_too_long_with_gene_overlaps(self):
+        for gene_id, symbol in [("ENSG00000000002", "ZZZ1"), ("ENSG00000000001", "AAA1")]:
+            gene_version = create_fake_gene_version(self.grch37, gene_id, symbol, AnnotationConsortium.ENSEMBL)
+            VariantGeneOverlap.objects.create(version=self.vav, annotation_run=self.annotation_run,
+                                              variant=self.long_sv, gene=gene_version.gene)
+        vts = self._vts(self.long_sv, vep_skipped_reason=VEPSkippedReason.TOO_LONG, annotsv_acmg_score=1.0)
+
         self.assertEqual(vts.error_messages, [])
-        self.assertIn("SV longer than 1 kb", " ".join(vts.warning_messages))
+        warning = " ".join(vts.warning_messages)
+        self.assertIn("SV longer than 1 kb", warning)
+        self.assertIn("simple overlap with the gene annotation release (2 genes)", warning)
+        self.assertIn("Annotated by AnnotSV", warning)
+        self.assertEqual(["AAA1", "ZZZ1"], [gv.gene_symbol_id for gv in vts.gene_overlaps])
+        self.assertIn("(2 genes)", vts.no_transcript_message)
+        self.assertNotIn("intergenic", vts.no_transcript_message)
+
+    def test_whole_chromosome(self):
+        vts = self._vts(self.whole_chromosome, vep_skipped_reason=VEPSkippedReason.ALWAYS_TOO_LONG)
+        self.assertIn("Whole chromosome - not annotated by VEP. Genes assigned by overlap (0 genes)",
+                      " ".join(vts.warning_messages))
+
+    def test_too_long_without_gene_overlaps(self):
+        vts = self._vts(self.long_sv, vep_skipped_reason=VEPSkippedReason.TOO_LONG)
+        warning = " ".join(vts.warning_messages)
+        self.assertIn("No genes in the gene annotation release overlap it", warning)
+        self.assertNotIn("AnnotSV", warning)
+        self.assertIn("No genes in the gene annotation release overlap it", vts.no_transcript_message)
+
+    def test_other_skipped_reasons(self):
+        vts = self._vts(self.snv, vep_skipped_reason=VEPSkippedReason.UNKNOWN_CONTIG)
+        self.assertTrue(vts.no_transcript_message.startswith("Not annotated by VEP (Unknown Contig),"))
+
+        vts = self._vts(self.short_sv, vep_skipped_reason=VEPSkippedReason.UNKNOWN)
+        self.assertTrue(vts.no_transcript_message.startswith("Not annotated by VEP, so has no assigned gene"))
+
+    def test_vep_annotated(self):
+        vts = self._vts(self.snv)
+        self.assertTrue(vts.no_transcript_message.startswith("Variant is intergenic"))
+
+        gene_version = create_fake_gene_version(self.grch37, "ENSG00000000003", "GENE3", AnnotationConsortium.ENSEMBL)
+        vts = self._vts(self.short_sv, gene=gene_version.gene)
+        self.assertTrue(vts.no_transcript_message.startswith("Variant has no assigned transcript"))

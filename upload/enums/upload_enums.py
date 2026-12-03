@@ -13,15 +13,17 @@ class UploadedFileTypes(models.TextChoices):
     CLINVAR = 'L', 'Clinvar'
     DRAGEN_TSO500_ALL_FUSIONS = 'F', 'DRAGEN TSO500 AllFusions'
     # The pair-level summary written beside the two arm directories - the pair's patient chain and
-    # measures, @see upload.tasks.import_dragen_tso500_combined_variant_output_task
+    # measures, @see seqauto.tasks.import_dragen_tso500_combined_variant_output_task
     DRAGEN_TSO500_COMBINED_VARIANT_OUTPUT = 'C', 'DRAGEN TSO500 Combined Variant Output'
     # Per-library QC beside the CombinedVariantOutput - one row per library per category
-    # (@see upload.tasks.import_dragen_tso500_metrics_output_task)
+    # (@see seqauto.tasks.import_dragen_tso500_metrics_output_task)
     DRAGEN_TSO500_METRICS_OUTPUT = 'Q', 'DRAGEN TSO500 Metrics Output'
     GENE_LIST = 'G', 'Gene List'
     GENE_COVERAGE = 'O', 'Gene Coverage'
     LIFTOVER = 'I', 'Liftover'
     MANUAL_VARIANT_ENTRY = 'M', 'Manual Variant Entry'
+    # Manual Variant Entry imported as a VCF with one sample, so the list can be analysed
+    MANUAL_VARIANT_ENTRY_SAMPLE = 'm', 'Manual Variant Entry - as sample'
     PED = 'P', 'Pedigree'
     PATIENT_RECORDS = 'R', 'Patient Records'
     VARIANT_CLASSIFICATIONS = 'S', 'Variant Classifications'
@@ -69,5 +71,6 @@ class UploadStepOrigin(models.TextChoices):
 class ModifiedImportedVariantOperation(models.TextChoices):
     NORMALIZATION = 'N', "Normalisation"
     RMDUP = 'R', "Removed Duplicate"
+    CONFLICTING_DUPLICATE = 'C', "Removed Duplicate - genotype differed from the kept record"
     SHARED_LOCUS = 'L', "Shared Locus - allele depths summed"
     MERGED_RECORDS = 'M', "Merged Records - multiple VCF records became one variant"

@@ -7,6 +7,37 @@ from collections.abc import Callable, Collection
 from typing import Any, Optional
 
 
+def longest_common_substring(strings: Collection[str], separators: str = "") -> str:
+    """ The longest run of characters every string contains - the first found, if several tie.
+        With separators, the run must be whole words: in every string it starts and ends at one of
+        the separators or the string's edge, so "SMP5008"/"SMP5009" share nothing rather than "SMP500" """
+    if not strings:
+        return ""
+    shortest = min(strings, key=len)
+    if separators:
+        sep = re.escape(separators)
+        word_edges = {0, len(shortest)} | {m.start() for m in re.finditer(f"[{sep}]", shortest)} \
+            | {m.end() for m in re.finditer(f"[{sep}]", shortest)}
+        starts = ends = sorted(word_edges)
+
+        def contains(s: str, candidate: str) -> bool:
+            return re.search(f"(?:^|(?<=[{sep}])){re.escape(candidate)}(?:$|(?=[{sep}]))", s) is not None
+    else:
+        starts = range(len(shortest) + 1)
+        ends = starts
+
+        def contains(s: str, candidate: str) -> bool:
+            return candidate in s
+
+    candidates = sorted(((start, end) for start in starts for end in ends if end > start),
+                        key=lambda se: (se[0] - se[1], se[0]))
+    for start, end in candidates:
+        candidate = shortest[start:end]
+        if all(contains(s, candidate) for s in strings):
+            return candidate
+    return ""
+
+
 def pretty_label(label: str) -> str:
     label = label.replace('_', ' ')
     tidied = ''
@@ -74,13 +105,6 @@ def upper(text: str) -> str:
     return text
 
 
-def single_quote(s: Any) -> str:
-    return f"'{s}'"
-
-
-def double_quote(s: Any) -> str:
-    return f'"{s}"'
-
 def format_percent(number, is_unit=False) -> str:
     if is_unit:
         number *= 100
@@ -103,15 +127,26 @@ def format_significant_digits(a_number, sig_digits=3) -> str:
     return rounded_number_str
 
 
+SPREADSHEET_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def spreadsheet_safe(value):
+    """ Text Excel would evaluate as a formula gets a leading quote (numbers like "-1.5" are left alone) """
+    if isinstance(value, str) and len(value) > 1 and value.startswith(SPREADSHEET_FORMULA_PREFIXES):
+        try:
+            float(value)
+        except ValueError:
+            return "'" + value
+    return value
+
+
 def delimited_row(data: list, delimiter: str = ',', include_new_line=True, **kwargs) -> str:
+    """ One CSV/TSV line, each value passed through spreadsheet_safe as these files are opened in spreadsheets """
     # https://docs.python.org/3/library/csv.html#csv.writer
     # If csvfile is a file object, it should be opened with newline=''
     out = io.StringIO(newline='')
-    if delimiter == '\t':
-        writer = csv.writer(out, delimiter=delimiter, **kwargs)
-    else:
-        writer = csv.writer(out, delimiter=delimiter, **kwargs)
-    writer.writerow(data)
+    writer = csv.writer(out, delimiter=delimiter, **kwargs)
+    writer.writerow([spreadsheet_safe(value) for value in data])
     text = out.getvalue()
     if not include_new_line:
         text = text.rstrip()

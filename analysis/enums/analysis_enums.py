@@ -1,8 +1,8 @@
 """
-analysis' enums: analysis and template types, NodeStatus (the load lifecycle, with LOADING / CLAIMABLE /
+analysis' enums: analysis and template types, what launched a template run, NodeStatus (the load lifecycle, with LOADING / CLAIMABLE /
 ERROR sets the scheduler reads), the inheritance modes and sample roles for Trio, Quad and Duo nodes, set
 and group operations, tag-node modes and tag locations, node error sources, the candidate search types
-and statuses, and the damage node's ALoFT and structural filter options. Stored codes: add values, never
+and statuses, and the damage node's ALoFT and PTC NMD filter options. Stored codes: add values, never
 renumber.
 """
 import operator
@@ -10,7 +10,7 @@ from functools import reduce
 
 from django.db import models
 
-from annotation.enums import ALoFTPrediction
+from annotation.enums import ALoFTPrediction, NMDEscapeStatus
 from library.utils import Constant
 from patients.enums import Zygosity
 
@@ -27,6 +27,17 @@ class AnalysisType(models.TextChoices):
 class AnalysisTemplateType(models.TextChoices):
     TEMPLATE = 'T', 'Template'
     SNAPSHOT = 'S', 'Snapshot'
+
+
+class AnalysisTemplateRunTrigger(models.TextChoices):
+    """ What launched an AnalysisTemplateRun - for admins debugging auto-launch, not shown to users """
+    USER = 'U', 'User'
+    VCF_IMPORT = 'V', 'VCF import'
+    SAMPLE_GENE_LIST = 'G', 'Sample gene list created'  # auto-launch retried once the sample's gene list arrived
+    # a group auto-launch (on a sequencing run): every SequencingSample the group has on the run has imported
+    ALL_LINKED_SEQUENCING_SAMPLES_IMPORTED = 'L', 'All linked sequencing samples imported'
+    SAMPLE = 'S', 'Sample analysis'  # the hidden per-sample analysis (sample variants tab, auto exports)
+    COHORT = 'C', 'Cohort analysis'  # the hidden per-cohort analysis (auto exports)
 
 
 class SetOperations(models.TextChoices):
@@ -55,6 +66,7 @@ class TrioInheritance(models.TextChoices):
     DENOVO = 'N', "Denovo"
     XLINKED_RECESSIVE = 'X', "X-Linked Recessive"
     ANY_AFFECTED = 'Y', 'Any Affected (variant in ≥1 affected)'
+    SHARED_BY_ALL_AFFECTED = 'S', 'Shared by all affected'
 
 
 class QuadInheritance(models.TextChoices):
@@ -66,6 +78,7 @@ class QuadInheritance(models.TextChoices):
     DENOVO = 'N', 'Denovo'
     XLINKED_RECESSIVE = 'X', 'X-Linked Recessive'
     ANY_AFFECTED = 'Y', 'Any Affected (variant in ≥1 affected)'
+    SHARED_BY_ALL_AFFECTED = 'S', 'Shared by all affected'
 
 
 class DuoInheritance(models.TextChoices):
@@ -79,6 +92,7 @@ class DuoInheritance(models.TextChoices):
     ABSENT_IN_PARENT = 'N', 'Absent in parent'
     XLINKED_RECESSIVE = 'X', 'X-Linked Recessive'
     ANY_AFFECTED = 'Y', 'Any Affected (variant in ≥1 affected)'
+    SHARED_BY_ALL_AFFECTED = 'S', 'Shared by all affected'
 
 
 class GroupOperation(models.TextChoices):
@@ -254,9 +268,28 @@ class ALoFTPredictionOptions(models.TextChoices):
     DOMINANT = ALoFTPrediction.DOMINANT, "Dominant"
 
 
-class StructuralFilter(models.TextChoices):
-    """ Whether to keep only, or drop, the rows stored as a symbolic alt with an SVLEN - SVs, CNVs
-        and the gene-level events. @see Variant.get_symbolic_q """
-    ANY = 'A', "Any"
-    ONLY = 'O', "Structural only"
-    EXCLUDE = 'E', "Exclude structural"
+class PTCNMDFilter(models.TextChoices):
+    """ DamageNode's PTC-aware NMD filter (#579, #2596) over VariantAnnotation.nmd_escape_status. There's no
+        "NMD predicted" only option: as a filter it would drop escaping frameshifts, which can still be PVS1 """
+    ESCAPING = 'E', "Escapes NMD"
+    ESCAPING_OR_PREDICTED = 'A', "Escapes NMD or NMD predicted"
+
+    @property
+    def nmd_escape_statuses(self) -> list[NMDEscapeStatus]:
+        if self == PTCNMDFilter.ESCAPING:
+            return [NMDEscapeStatus.ESCAPING]
+        return [NMDEscapeStatus.ESCAPING, NMDEscapeStatus.PREDICTED_NMD]
+
+
+class SpliceVaultOutOfFrame(models.TextChoices):
+    """ Which SpliceVault top events must be out of frame: ALL is Dawes 2023's "consistent with null outcomes" case,
+        TOP the most frequent event (annotation/effect_filters.py says why there's no "any event") """
+    ALL = 'A', "All top events out of frame"
+    TOP = 'T', "Top event out of frame"
+
+
+class UTRHighImpact(models.TextChoices):
+    """ The Martin-Geary 2025 high-impact 5' UTR rule, as published (oORF in any frame) or keeping only an oORF out
+        of frame with the CDS - an in-frame one is an N-terminal extension (Ellingford 2022) """
+    OUT_OF_FRAME = 'O', "High-impact 5' UTR, out-of-frame oORF only"
+    ANY_FRAME = 'A', "High-impact 5' UTR, any frame (Martin-Geary 2025)"

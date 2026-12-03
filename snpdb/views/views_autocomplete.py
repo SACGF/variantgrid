@@ -12,6 +12,7 @@ from django.views.decorators.vary import vary_on_cookie
 
 from library.constants import MINUTE_SECS
 from library.django_utils.autocomplete_utils import AutocompleteView
+from snpdb.cytobands import CYTOBAND_PREFIX_PATTERN
 from snpdb.enums import ImportStatus
 from snpdb.models import (
     VCF,
@@ -28,7 +29,12 @@ from snpdb.models import (
     Tag,
     Trio,
 )
-from snpdb.models.models_genome import Contig
+from snpdb.models.models_genome import Contig, Cytoband
+from snpdb.variant_contents import (
+    get_sample_variant_contents,
+    get_vcf_variant_contents,
+    label_with_variant_contents,
+)
 
 
 class GenomeBuildAutocompleteView(AutocompleteView, ABC):
@@ -118,9 +124,29 @@ class ProjectAutocompleteView(AutocompleteView):
         return Project.objects.all()
 
 
+class VariantContentsResultsMixin:
+    """ Ends each result's text with the kinds of call it holds ("... — Small, SV"): one patient's small
+        variant, CNV and SV VCFs name their sample alike, so the name can't say which is which (#2759).
+        Plain text, as a select2 result that takes HTML also renders the chosen option's name as HTML.
+        The chosen value keeps the object's own label """
+    get_variant_contents = None  # objs -> {pk: contents}
+
+    def get_results(self, context):
+        objs = context['object_list']
+        contents = self.get_variant_contents(objs)
+        return [
+            {
+                'id': self.get_result_value(obj),
+                'text': label_with_variant_contents(self.get_result_label(obj), contents.get(obj.pk)),
+                'selected_text': self.get_selected_result_label(obj),
+            } for obj in objs
+        ]
+
+
 @method_decorator([cache_page(MINUTE_SECS), vary_on_cookie], name='dispatch')
-class VCFAutocompleteView(GenomeBuildAutocompleteView):
+class VCFAutocompleteView(VariantContentsResultsMixin, GenomeBuildAutocompleteView):
     fields = ['name']
+    get_variant_contents = staticmethod(get_vcf_variant_contents)
 
     def get_user_queryset(self, user):
         qs = VCF.filter_for_user(user, True).filter(import_status=ImportStatus.SUCCESS)
@@ -129,8 +155,9 @@ class VCFAutocompleteView(GenomeBuildAutocompleteView):
 
 
 @method_decorator([cache_page(MINUTE_SECS), vary_on_cookie], name='dispatch')
-class SampleAutocompleteView(GenomeBuildAutocompleteView):
+class SampleAutocompleteView(VariantContentsResultsMixin, GenomeBuildAutocompleteView):
     fields = ['name']
+    get_variant_contents = staticmethod(get_sample_variant_contents)
 
     def get_user_queryset(self, user):
         sample_qs = Sample.filter_for_user(user, True).filter(import_status=ImportStatus.SUCCESS)
@@ -196,6 +223,31 @@ class ContigAutocompleteView(AutocompleteView):
 
     def get_result_label(self, obj):
         return obj.name
+
+
+@method_decorator(cache_page(MINUTE_SECS), name='dispatch')
+class CytobandAutocompleteView(AutocompleteView):
+    """ Searched the way bands are written: "11p1" is chromosome 11, bands starting "p1" """
+
+    def get_user_queryset(self, user):
+        genome_build_id = self.forwarded.get('genome_build_id')
+        if not genome_build_id:
+            return Cytoband.objects.none()
+        return Cytoband.objects.filter(contig__genomebuildcontig__genome_build_id=genome_build_id)
+
+    def get_queryset(self):
+        qs = self.get_user_queryset(self.request.user)
+        if self.q:
+            if not (m := CYTOBAND_PREFIX_PATTERN.fullmatch(self.q.strip())):
+                return qs.none()
+            if chrom := m.group("chrom"):
+                qs = qs.filter(contig__name__iexact=chrom)
+            if band := m.group("band"):
+                qs = qs.filter(name__istartswith=band)
+        return qs.select_related("contig").order_by(*Cytoband.GENOME_BUILD_ORDERING)
+
+    def get_result_label(self, obj):
+        return f"{obj} ({obj.coordinates_label})"
 
 
 @method_decorator(cache_page(5), name='dispatch')

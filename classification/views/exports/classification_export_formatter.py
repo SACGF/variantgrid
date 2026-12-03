@@ -15,8 +15,9 @@ from classification.views.exports.classification_export_filter import (
     AlleleData,
     ClassificationFilter,
 )
+from eventlog.notifications import NotificationBuilder
 from library.guardian_utils import bot_group, user_in_group
-from library.log_utils import NotificationBuilder, report_exc_info
+from library.log_utils import report_exc_info
 from snpdb.enums import AlleleOriginFilterDefault
 from snpdb.models import GenomeBuild
 
@@ -87,7 +88,7 @@ class ClassificationExportFormatter(ABC):
         Start generating the data and return it in a HTTP Response
         """
         if self.classification_filter.benchmarking:
-            for count, row in enumerate(self._yield_single_file()):
+            for count, _row in enumerate(self._yield_single_file()):
                 if count > 100:
                     break
             return HttpResponse("<html><body>Benchmark complete - for use with Debug Toolbar</body></html>")
@@ -285,7 +286,6 @@ class ClassificationExportFormatter(ABC):
 
     def row_generator(self) -> Iterable[list[str]]:
         for allele_data in self.classification_filter.allele_data_filtered_pre_processed(self.batch_pre_cache()):
-
             if row_limit := self.classification_filter.row_limit:
                 if self.row_count >= row_limit:
                     return None
@@ -296,6 +296,7 @@ class ClassificationExportFormatter(ABC):
             else:
                 yield rows  # could be an empty list instead of None, in which case we want to keep on going
                 # whereas None indicates end of the file
+        return None
 
     @abstractmethod
     def row(self, allele_data: AlleleData) -> list[str]:

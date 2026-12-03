@@ -4,6 +4,13 @@ body {
   font-family: "Raleway", serif;
 }
 
+body.login-bg-theme {
+  overflow-y: auto;
+}
+.login-bg-theme .main-container {
+  margin-bottom: 90px;
+}
+
 nav.navbar {
   border-bottom: 1px solid #bbb;
 }
@@ -628,30 +635,52 @@ fieldset.form-fields texta-area {
   background-color: #f6f6ff !important;
 }
 
+.unsaved-change,
+.select2-container.unsaved-change .select2-selection {
+  border-color: #ffc107 !important;
+  box-shadow: 0 0 0 0.2rem rgba(255, 193, 7, 0.35);
+}
+
+.unsaved-change-hint {
+  color: #856404;
+  font-size: 80%;
+  font-weight: bold;
+}
+
 ul.messages {
   list-style-type: none;
   width: 80%;
 }
-ul.messages li {
+ul.messages > li {
   padding: 16px;
   padding-left: 48px;
   position: relative;
 }
-ul.messages li::before {
+ul.messages > li::before {
   font-family: "Font Awesome 5 Free";
-  content: "\f00c";
   font-weight: 900;
-  color: #28a745;
   position: absolute;
   left: 16px;
   top: 16px;
 }
-
-li.error::before {
-  font-family: "Font Awesome 5 Free";
-  content: "\f00d" !important;
-  font-weight: 900 !important;
-  color: #dc3545 !important;
+ul.messages > li.success {
+  background-color: #d4edda;
+}
+ul.messages > li.success::before {
+  content: "\f00c";
+  color: #28a745;
+}
+ul.messages > li.info::before {
+  content: "\f05a";
+  color: #0c5460;
+}
+ul.messages > li.warning::before {
+  content: "\f071";
+  color: #856404;
+}
+ul.messages > li.error::before {
+  content: "\f00d";
+  color: #dc3545;
 }
 
 .info {
@@ -857,6 +886,18 @@ table.as_table td {
   font-weight: 600;
 }
 
+.rv-chrom-gain {
+  color: #1a56b8;
+}
+
+.rv-chrom-loss {
+  color: #b3261e;
+}
+
+.rv-chrom-normal {
+  color: #546e7a;
+}
+
 .rv-hgvs {
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 11px;
@@ -909,6 +950,86 @@ table.as_table td {
 .rv-kind-splice {
   background: #e0f2f1;
   color: #00695c;
+}
+
+.rv-kind-chrom-loss {
+  background: #b3261e;
+  color: #fdecea;
+}
+
+.rv-kind-chrom-gain {
+  background: #1a56b8;
+  color: #e8f0fe;
+}
+
+.rv-kind-chrom-normal {
+  background: #546e7a;
+  color: #eceff1;
+}
+
+.variant-content-small {
+  --variant-content-color: #78909c;
+}
+
+.variant-content-cnv {
+  --variant-content-color: #ad1457;
+}
+
+.variant-content-sv {
+  --variant-content-color: #a15c00;
+}
+
+.variant-content-chrom_cn {
+  --variant-content-color: #1a56b8;
+}
+
+.variant-content-fusion {
+  --variant-content-color: #5e35b1;
+}
+
+.variant-content-gene_cn {
+  --variant-content-color: #b3261e;
+}
+
+.variant-content-splice {
+  --variant-content-color: #00695c;
+}
+
+.variant-contents {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.variant-content-chip {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--variant-content-color);
+  color: white;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.variant-content-counted {
+  display: inline-flex;
+  white-space: nowrap;
+}
+.variant-content-counted .variant-content-chip {
+  border-radius: 8px 0 0 8px;
+}
+
+.variant-content-count {
+  padding: 0 6px;
+  border: 1px solid #ddd;
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+  background-color: #fafafa;
+  color: #555;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
 }
 
 table.variantgrid-datatable {
@@ -977,13 +1098,17 @@ table.variantgrid-datatable .variant_id-container {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: calc(100% - 16px);
+  width: calc(100% - 16px);
 }
 table.variantgrid-datatable .variant_id-container a.rv-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-decoration: none;
+}
+table.variantgrid-datatable .variant_id-container a.rv-igv {
+  flex: none;
+  margin-left: auto;
 }
 table.variantgrid-datatable .fusion-calls {
   padding: 0 4px;
@@ -1308,8 +1433,35 @@ table.variantgrid-datatable .sample-zygosity .zyg-filtered {
   flex: none;
 }
 table.variantgrid-datatable .grid-tags {
-  display: inline-block;
-  vertical-align: top;
+  position: relative;
+  display: flex;
+  overflow: hidden;
+}
+table.variantgrid-datatable .grid-tags > * {
+  flex: none;
+}
+table.variantgrid-datatable .grid-tags > .grid-tag {
+  display: flex;
+  flex-shrink: 1;
+  min-width: 0;
+}
+table.variantgrid-datatable .grid-tags-measuring > .grid-tag {
+  flex-shrink: 0;
+}
+table.variantgrid-datatable .grid-tags-crowded > .grid-tag {
+  max-width: var(--grid-tag-cap);
+}
+table.variantgrid-datatable :not(:hover) > .grid-tags-compact > .grid-tag {
+  width: var(--grid-tag-cap);
+}
+table.variantgrid-datatable :not(:hover) > .grid-tags-compact > .grid-tag .user-tag-colored {
+  flex: 1;
+  margin-right: 2px;
+  padding: 0;
+  font-size: 0;
+}
+table.variantgrid-datatable :not(:hover) > .grid-tags-compact > .grid-tag .grid-tag-sample-marker {
+  display: none;
 }
 table.variantgrid-datatable td.dt-tags:hover,
 table.variantgrid-datatable td.dt-tags_global:hover {
@@ -1317,9 +1469,14 @@ table.variantgrid-datatable td.dt-tags_global:hover {
 }
 table.variantgrid-datatable td.dt-tags:hover > .grid-tags,
 table.variantgrid-datatable td.dt-tags_global:hover > .grid-tags {
-  position: relative;
   z-index: 3;
+  width: max-content;
+  overflow: visible;
   background: #f8f8f8;
+}
+table.variantgrid-datatable td.dt-tags:hover > .grid-tags > .grid-tag,
+table.variantgrid-datatable td.dt-tags_global:hover > .grid-tags > .grid-tag {
+  max-width: none;
 }
 table.variantgrid-datatable .grid-tag-deletable .user-tag-colored {
   cursor: pointer;
@@ -2395,6 +2552,11 @@ ul.compact li:before {
   background-color: #C64A42;
 }
 
+.reference-list li:target {
+  background-color: #fff8c5;
+  scroll-margin-top: 20px;
+}
+
 .text-monospace {
   color: #444;
 }
@@ -2630,6 +2792,13 @@ a.nav-link.not-important.active {
    the header row (which does its own sticking) however far the grid is scrolled */
 .dt-table-container {
   position: relative;
+}
+
+/* A grid in a section of a page (the related data under a sample, patient, cohort or family) whose columns can add
+   up to more than the page width scrolls sideways in its own box, rather than the whole page scrolling (#2790).
+   A header can't stick to the page from inside that box, so these grids don't use sticky-header */
+.dt-table-container:has(> table.scroll-x-in-box) {
+  overflow-x: auto;
 }
 
 div.dataTables_processing {
@@ -3309,7 +3478,7 @@ body.dt-col-resizing {
   NON_CANCER = "N", "Non-Cancer Somatic"
   HAEMATOLOGY = "H", "Haematology"
   SOLID_TUMOR = "S", "Solid Tumour"
-  OTHER = "O", "Other" # FIXME Somatic Other
+  OTHER = "O", "Other"
   GERMLINE = "G", "Germline"
   UNKNOWN = "U", "Unknown"
    */
@@ -3395,6 +3564,9 @@ a .c-hgvs-body .c-hgvs-nomen {
   white-space: pre;
 }
 
+.c-hgvs-body {
+  word-break: normal;
+}
 .c-hgvs-body .bracket {
   margin-left: 2pt;
   margin-right: 2pt;
@@ -3416,7 +3588,6 @@ a .c-hgvs-body .c-hgvs-nomen {
 .c-hgvs-body .c-hgvs-transcript,
 .c-hgvs-body .c-hgvs-gene-symbol-b {
   white-space: nowrap;
-  word-break: normal;
 }
 .c-hgvs-body .c-hgvs-nomen {
   word-break: break-all;
@@ -3488,8 +3659,12 @@ a .c-hgvs-body .c-hgvs-nomen {
   background-color: #ddddff;
 }
 
-.cs-r, cs-dr {
+.cs-d {
   background-color: #eeeeee;
+}
+
+.cs-r {
+  background-color: #ddeeee;
 }
 
 .cs-vus,
@@ -3659,7 +3834,7 @@ table.overlap-summary .overlap-criteria {
   color: #666;
   white-space: nowrap;
 }
-.gene-consensus-group table.gene-content td {
+.gene-consensus-group .gene-content-text {
   white-space: pre-wrap;
 }
 .gene-consensus-group .gene-content-text.clamp {
@@ -3671,8 +3846,6 @@ table.overlap-summary .overlap-criteria {
   text-align: left;
 }
 
-/* Previous classifications of an allele side by side, grouped by what applying one would copy
-   (classification/tags/consensus_comparison.html) */
 .consensus-comparison table.consensus-compare th.consensus-label {
   width: 160px;
   font-weight: normal;
@@ -3686,7 +3859,6 @@ table.overlap-summary .overlap-criteria {
   min-width: 220px;
 }
 .consensus-comparison table.consensus-compare td {
-  white-space: pre-wrap;
   vertical-align: top;
 }
 .consensus-comparison table.consensus-compare tr.differences td {
@@ -3696,6 +3868,9 @@ table.overlap-summary .overlap-criteria {
   font-weight: normal;
   color: #666;
   background-color: #f7f7f7;
+}
+.consensus-comparison .gene-content-text {
+  white-space: pre-wrap;
 }
 .consensus-comparison .gene-content-text.clamp {
   max-height: 4.5em;

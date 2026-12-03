@@ -11,7 +11,7 @@ from django.db.models.query_utils import Q
 from analysis.enums import GroupOperation
 from analysis.models.nodes.analysis_node import AnalysisNode
 from analysis.models.nodes.node_audit_log_mixin import NodeAuditLogMixin
-from analysis.models.nodes.node_display import NodeIcon
+from analysis.models.nodes.node_display import NodeChip, NodeIcon
 from annotation.models.models import VariantAnnotation
 from classification.models.classification import Classification
 from library.constants import MINUTE_SECS
@@ -29,7 +29,9 @@ class PopulationNode(AnalysisNode):
     gnomad_popmax_af = models.BooleanField(default=False)
     gnomad_fafmax_faf95_max = models.BooleanField(default=False)
     gnomad_fafmax_faf99_max = models.BooleanField(default=False)
+    gnomad_ac_max = models.IntegerField(null=True, blank=True)
     gnomad_hom_alt_max = models.IntegerField(null=True, blank=True)
+    gnomad_hemi_count_max = models.IntegerField(null=True, blank=True)
     show_gnomad_filtered = models.BooleanField(default=True)
     af_1kg = models.BooleanField(default=False)
     af_uk10k = models.BooleanField(default=False)
@@ -58,12 +60,65 @@ class PopulationNode(AnalysisNode):
         except AttributeError:
             return False
 
+    # Max count field on the node -> VariantAnnotation column it caps (a variant gnomAD doesn't count is kept)
+    GNOMAD_COUNT_MAX_FIELDS = {
+        "gnomad_ac_max": "gnomad_ac",
+        "gnomad_hom_alt_max": "gnomad_hom_alt",
+        "gnomad_hemi_count_max": "gnomad_hemi_count",
+    }
+    GNOMAD_COUNT_LABELS = {
+        "gnomad_ac_max": "gnomAD allele count",
+        "gnomad_hom_alt_max": "gnomAD hom alt",
+        "gnomad_hemi_count_max": "gnomAD hemizygous",
+    }
+
+    def _gnomad_count_maxes(self) -> dict[str, int]:
+        return {field: value for field in self.GNOMAD_COUNT_MAX_FIELDS
+                if (value := getattr(self, field)) is not None}
+
     def modifies_parents(self):
         return any([self.filtering_by_population, self.use_internal_counts,
-                    self.gnomad_hom_alt_max is not None, not self.show_gnomad_filtered])
+                    self._gnomad_count_maxes(), not self.show_gnomad_filtered])
+
+    def _filters_on_gnomad(self) -> bool:
+        if self._gnomad_count_maxes():
+            return True
+        if not self.filtering_by_population:
+            return False
+        gnomad_fields = [f for f in self.population_database_fields if f.startswith("gnomad")]
+        if any(getattr(self, f) for f in gnomad_fields):
+            return True
+        return bool(self.pk) and self.populationnodegnomadpopulation_set.exists()
+
+    def get_warnings(self) -> list[str]:
+        warnings = super().get_warnings()
+        vav = self.analysis.annotation_version.variant_annotation_version
+        if vav.gnomad_lacks_ref_swaps and self._filters_on_gnomad():
+            if vav.backfilled_gnomad_ref_swaps:
+                fix = "Annotation versions using gnomAD 4.1.t2t_liftover_ref_swaps have them."
+            else:
+                fix = "This annotation version gets them once an admin has run its gnomAD backfill."
+            warnings.append(
+                f"gnomAD on {vav.genome_build} ({vav.gnomad}) is lifted over from GRCh38, which drops sites "
+                f"where the {vav.genome_build} reference carries a different allele from GRCh38. Variants there have "
+                f"no gnomAD frequency, so this node keeps them as rare - though many are common. {fix}"
+            )
+        return warnings
+
+    def _population_database_columns(self) -> list[str]:
+        """ VariantAnnotation columns the frequency cutoff is applied to """
+        columns = [field for field in self.population_database_fields if getattr(self, field)]
+        if self.pk:
+            for gnomad_pop in self.populationnodegnomadpopulation_set.all():
+                columns.append(VariantAnnotation.get_gnomad_population_field(gnomad_pop.population))
+        return columns
 
     def _has_common_variants(self) -> bool:
+        """ The common partition only holds variants above 5% in gnomAD, which ANY removes. ALL keeps one that is
+            missing or below the cutoff in another database, so it can only skip the partition with one database """
         rare_only = (self.gnomad_af or self.gnomad_popmax_af) and self.percent <= 5
+        if rare_only and self.group_operation != GroupOperation.ANY:
+            rare_only = len(self._population_database_columns()) == 1
         return not rare_only
 
     def _get_kwargs_for_parent_annotation_kwargs(self, common_variants=None, **kwargs):
@@ -96,16 +151,7 @@ class PopulationNode(AnalysisNode):
     def _get_node_q(self) -> Optional[Q]:
         and_q = []
         if self.filtering_by_population:
-            population_databases = []
-            for field in self.population_database_fields:
-                if getattr(self, field):
-                    population_databases.append(field)
-
-            for gnomad_pop in self.populationnodegnomadpopulation_set.all():
-                field = VariantAnnotation.get_gnomad_population_field(gnomad_pop.population)
-                population_databases.append(field)
-
-            if population_databases:
+            if population_databases := self._population_database_columns():
                 # The group operation is backwards from what you may expect, as the widget takes MAX
                 # but we are filtering for NULL or less than
                 # ANY - remove if frequency is above cutoff in any database (much more strict).
@@ -125,10 +171,11 @@ class PopulationNode(AnalysisNode):
 
                 and_q.append(reduce(group_operation, filters))
 
-        if self.gnomad_hom_alt_max is not None:
-            q_hom_alt_lt = Q(variantannotation__gnomad_hom_alt__lte=self.gnomad_hom_alt_max)
-            q_hom_alt_null = Q(variantannotation__gnomad_hom_alt__isnull=True)
-            and_q.append(q_hom_alt_lt | q_hom_alt_null)
+        for field, max_count in self._gnomad_count_maxes().items():
+            column = self.GNOMAD_COUNT_MAX_FIELDS[field]
+            q_lte = Q(**{f"variantannotation__{column}__lte": max_count})
+            q_null = Q(**{f"variantannotation__{column}__isnull": True})
+            and_q.append(q_lte | q_null)
 
         if not self.show_gnomad_filtered:
             q_gnomad_filtered = Q(variantannotation__gnomad_filtered=False)
@@ -231,8 +278,8 @@ class PopulationNode(AnalysisNode):
                 field = VariantAnnotation.get_gnomad_population_field(gnomad_pop.population)
                 filters.append(f'{field} <= {max_allele_frequency:g}')
 
-            if self.gnomad_hom_alt_max is not None:
-                filters.append(f"gnomad_hom_alt_max <= {self.gnomad_hom_alt_max}")
+            for field, max_count in self._gnomad_count_maxes().items():
+                filters.append(f"{self.GNOMAD_COUNT_MAX_FIELDS[field]} <= {max_count}")
 
             if not self.show_gnomad_filtered:
                 filters.append("Removing gnomAD filtered")
@@ -247,8 +294,8 @@ class PopulationNode(AnalysisNode):
         ops = []
         if self.filtering_by_population:
             ops.append(f"<= {self.percent:g}%")
-        if self.gnomad_hom_alt_max is not None:
-            ops.append(f"<= {self.gnomad_hom_alt_max} gnomad hom alt")
+        for field, max_count in self._gnomad_count_maxes().items():
+            ops.append(f"<= {max_count} {self.GNOMAD_COUNT_LABELS[field]}")
 
         if self.use_internal_counts:
             internal_filter_ops = []
@@ -267,6 +314,34 @@ class PopulationNode(AnalysisNode):
         else:
             name = ''
         return name
+
+    POPULATION_DATABASE_SHORT_LABELS = {
+        "gnomad_af": "gnomAD",
+        "gnomad_popmax_af": "gnomAD popmax",
+        "af_1kg": "1KG",
+        "af_uk10k": "UK10K",
+        "topmed_af": "TOPMed",
+        "gnomad_fafmax_faf95_max": "gnomAD FAF95",
+        "gnomad_fafmax_faf99_max": "gnomAD FAF99",
+    }
+
+    def get_node_chips(self) -> list[NodeChip]:
+        """ Which frequencies the threshold in the name is applied to """
+        chips = super().get_node_chips()
+        if self.filtering_by_population:
+            max_allele_frequency = self.percent / 100
+            for field in self.population_database_fields:
+                if getattr(self, field):
+                    chips.append(NodeChip(text=self.POPULATION_DATABASE_SHORT_LABELS[field],
+                                          title=f"{field} ≤ {max_allele_frequency:g}"))
+            if self.pk:
+                for gnomad_pop in self.populationnodegnomadpopulation_set.all():
+                    population = gnomad_pop.get_population_display()
+                    chips.append(NodeChip(text=gnomad_pop.population,
+                                          title=f"gnomAD {population} ≤ {max_allele_frequency:g}"))
+        if not self.show_gnomad_filtered:
+            chips.append(NodeChip(text="no gnomAD filtered", title="Removing variants gnomAD flags as filtered"))
+        return chips
 
     @staticmethod
     def get_help_text() -> str:
@@ -287,6 +362,38 @@ class PopulationNode(AnalysisNode):
     @classmethod
     def get_node_class_icon(cls) -> NodeIcon:
         return NodeIcon(symbol="node-icon-population")
+
+
+class PopulationNodePreset(models.Model):
+    """ A Population node editor preset (#2605). Frequency lines for PM2 are lab policy - they depend on mode of
+        inheritance, penetrance and severity, and labs revise them - so they are rows seeded by migration and edited
+        in Django admin, rather than published calibrations held in code like the Effect node's. """
+    name = models.CharField(max_length=100, unique=True)  # the dropdown option, leading with the criterion
+    description = models.TextField(blank=True)  # why these lines - shown with a summary of what the preset sets
+    sort_order = models.IntegerField(default=0)
+    enabled = models.BooleanField(default=True)
+    percent = models.FloatField(default=PopulationNode.EVERYTHING)
+    gnomad_af = models.BooleanField(default=False)
+    gnomad_popmax_af = models.BooleanField(default=False)
+    gnomad_fafmax_faf95_max = models.BooleanField(default=False, help_text="Only applied on gnomAD v4+")
+    gnomad_fafmax_faf99_max = models.BooleanField(default=False, help_text="Only applied on gnomAD v4+")
+    gnomad_ac_max = models.IntegerField(null=True, blank=True)
+    gnomad_hom_alt_max = models.IntegerField(null=True, blank=True)
+    gnomad_hemi_count_max = models.IntegerField(null=True, blank=True)
+    keep_internally_classified_pathogenic = models.BooleanField(default=True)
+
+    # The PopulationNode fields a preset sets - the gnomAD frequency lines a PM2 policy is written in. The rest of the
+    # node (zygosity, internal counts, 1kg/UK10K/TOPMed) is deliberately not a preset's to decide. Each must be
+    # declared the same way on both models; test_node_presets checks they haven't drifted.
+    NODE_FIELDS = ("percent", "gnomad_af", "gnomad_popmax_af", "gnomad_fafmax_faf95_max", "gnomad_fafmax_faf99_max",
+                   "gnomad_ac_max", "gnomad_hom_alt_max", "gnomad_hemi_count_max",
+                   "keep_internally_classified_pathogenic")
+
+    class Meta:
+        ordering = ("sort_order", "name")
+
+    def __str__(self):
+        return self.name
 
 
 class PopulationNodeGnomADPopulation(NodeAuditLogMixin, models.Model):

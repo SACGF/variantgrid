@@ -9,7 +9,11 @@ from datetime import UTC, date, datetime
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.contrib.messages import get_messages
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.test import Client, TestCase
+from django.urls import reverse
 from django.utils import timezone
 from guardian.shortcuts import assign_perm
 
@@ -35,6 +39,7 @@ from patients.models import (
     PatientRecords,
     Specimen,
 )
+from patients.models.models_patient import single_string_to_first_last_name_q
 from snpdb.enums import ImportSource
 from upload.enums import UploadedFileTypes
 from upload.models import FileUpload, UploadedPatientRecords
@@ -72,10 +77,10 @@ def _make_patient_records(user, path=_FAKE_CSV):
 
 class TestParseDateFunction(TestCase):
     def test_day_first_as_the_column_header_says(self):
-        self.assertEqual(date(2015, 7, 5), parse_date({"col": "05/07/2015"}, "col", []).date())
+        self.assertEqual(date(2015, 7, 5), parse_date({"col": "05/07/2015"}, "col", []))
 
     def test_iso_dates_are_not_read_day_first(self):
-        self.assertEqual(date(2015, 7, 5), parse_date({"col": "2015-07-05"}, "col", []).date())
+        self.assertEqual(date(2015, 7, 5), parse_date({"col": "2015-07-05"}, "col", []))
 
     def test_unparseable_date_is_a_validation_message(self):
         msgs = []
@@ -211,6 +216,14 @@ class TestProcessRecordDeceasedStateMachine(TestCase):
         self.assertEqual(initial_count, final_count,
                          "Spurious PatientModification created with no deceased info")
 
+    def test_unchanged_date_of_death_reimports_without_modification(self):
+        row = _make_row(**{PatientColumns.DATE_OF_DEATH: "2020-01-01"})
+        process_record(self.pr, record_id=1, row=row)
+        process_record(_make_patient_records(self.user), record_id=1, row=row)
+        modifications = PatientModification.objects.filter(patient=self.patient,
+                                                            description="Updated patient date of death")
+        self.assertEqual(1, modifications.count())
+
     def test_blank_deceased_columns_keep_date_of_death(self):
         Patient.objects.filter(pk=self.patient.pk).update(date_of_death=date(2020, 1, 1))
         process_record(self.pr, record_id=1, row=_make_row())
@@ -324,6 +337,41 @@ class TestProcessRecordMultiplePatientMatches(TestCase):
         self.assertIn("Matched multiple patients", message)
         for patient in Patient.objects.filter(last_name="IMPORTTESTLAST"):
             self.assertIn(f"Patient:{patient.pk}", message)
+
+
+class TestProcessRecordPatientCodeOnly(TestCase):
+    """ A row with only a patient code (no name or DOB) matches that patient, or creates one with that code """
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.user = User.objects.create_user("code_only_import_user", password="x")
+        cls.patient = Patient.objects.create(patient_code="CODEONLY1", first_name="IMPORTTESTFIRST",
+                                             last_name="IMPORTTESTLAST", _deceased=True)
+        assign_permission_to_user_and_groups(cls.user, cls.patient)
+
+    def _code_only_row(self, patient_code, **overrides):
+        return _make_row(**{PatientColumns.PATIENT_CODE: patient_code,
+                            PatientColumns.PATIENT_FIRST_NAME: None,
+                            PatientColumns.PATIENT_LAST_NAME: None,
+                            **overrides})
+
+    def test_existing_code_matches_and_updates(self):
+        pr = _make_patient_records(self.user)
+        process_record(pr, record_id=1, row=self._code_only_row("CODEONLY1", **{PatientColumns.DECEASED: "N"}))
+        record = PatientRecord.objects.get(patient_records=pr)
+        self.assertTrue(record.valid)
+        self.assertEqual(record.patient, self.patient)
+        self.patient.refresh_from_db()
+        self.assertFalse(self.patient._deceased)
+
+    def test_new_code_creates_patient(self):
+        pr = _make_patient_records(self.user)
+        process_record(pr, record_id=1, row=self._code_only_row("CODEONLY2"))
+        record = PatientRecord.objects.get(patient_records=pr)
+        self.assertTrue(record.valid)
+        self.assertEqual(record.patient.patient_code, "CODEONLY2")
+        self.assertEqual(str(record.patient), "CODEONLY2")
+        self.assertIsNone(record.patient_last_name)
 
 
 class TestProcessRecordReadOnlyPatient(TestCase):
@@ -588,6 +636,70 @@ class TestPatientFormDeceased(TestCase):
         self.assertIn("deceased", form.errors)
 
 
+class TestPatientIdentityConstraint(TestCase):
+    """ #2518 - a patient needs a patient code or last name, and blank or whitespace doesn't count """
+
+    def test_patient_without_code_or_last_name_is_not_saved(self):
+        for kwargs in [{}, {"first_name": "JANE", "date_of_birth": date(1980, 1, 1)},
+                       {"patient_code": " ", "last_name": "\t"}]:
+            with self.subTest(**kwargs), self.assertRaises(IntegrityError), transaction.atomic():
+                Patient.objects.create(**kwargs)
+
+    def test_form_reports_missing_identifier(self):
+        user = User.objects.create_user("form_identity_user", password="x")
+        form = PatientForm(data={"first_name": "JANE", "patient_code": "  ", "sex": Sex.UNKNOWN, "population": []},
+                           user=user)
+        self.assertFalse(form.is_valid())
+        self.assertEqual(["A patient needs a patient code or last name"], form.non_field_errors())
+
+
+class TestPatientCodeUnused(TestCase):
+    """ #2518 - a patient code another patient the user can see already has is refused """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.user = User.objects.create_user("form_code_user", password="x")
+        cls.existing = Patient.objects.create(patient_code="DUP-001 ", last_name="EXISTING")
+        assign_permission_to_user_and_groups(cls.user, cls.existing)
+
+    def _form(self, instance=None, **data):
+        form_data = {"last_name": "OTHER", "sex": Sex.UNKNOWN, "population": [], **data}
+        return PatientForm(data=form_data, instance=instance, user=self.user)
+
+    def test_create_with_a_visible_code_is_refused(self):
+        form = self._form(patient_code=" DUP-001")
+        self.assertFalse(form.is_valid())
+        self.assertEqual([f"Patient code 'DUP-001' is already used by Patient:{self.existing.pk}"],
+                         form.errors["patient_code"])
+
+    def test_edit_to_another_patients_code_is_refused(self):
+        patient = Patient.objects.create(patient_code="DUP-002", last_name="OTHER")
+        assign_permission_to_user_and_groups(self.user, patient)
+        self.assertFalse(self._form(instance=patient, patient_code="DUP-001").is_valid())
+
+    def test_edit_keeping_own_code_is_allowed(self):
+        form = self._form(instance=self.existing, patient_code="DUP-001", last_name="RENAMED")
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_existing_duplicate_can_still_be_saved_and_is_flagged(self):
+        """ A duplicate from before the check keeps working, and its page asks for it to be fixed """
+        duplicate = Patient.objects.create(patient_code="DUP-001", last_name="DUPLICATE")
+        assign_permission_to_user_and_groups(self.user, duplicate)
+        form = self._form(instance=duplicate, patient_code="DUP-001", last_name="RENAMED")
+        self.assertTrue(form.is_valid(), form.errors)
+
+        client = Client()
+        client.force_login(self.user)
+        response = client.get(reverse("view_patient", kwargs={"patient_id": duplicate.pk}))
+        warnings = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertTrue(any(f"shares its patient code with Patient:{self.existing.pk}" in w for w in warnings), warnings)
+
+    def test_code_of_a_patient_the_user_cannot_see_is_allowed(self):
+        Patient.objects.create(patient_code="HIDDEN-001", last_name="HIDDEN")
+        self.assertTrue(self._form(patient_code="HIDDEN-001").is_valid())
+
+
 # ---------------------------------------------------------------------------
 # Patient.code — issue #230 de-identified display label fallthrough
 # ---------------------------------------------------------------------------
@@ -641,7 +753,7 @@ class TestDeIdentifiedPatientName(TestCase):
         self.assertEqual(str(patient), "SMITH, Jane")
 
     def test_name_with_first_name_only(self):
-        patient = Patient.objects.create(first_name="BOB")
+        patient = Patient(first_name="BOB")
         self.assertEqual(patient.name, "BOB")
         self.assertEqual(patient.name_last_name_first, "BOB")
 
@@ -672,9 +784,19 @@ class TestPatientDisplayIdentityExpression(TestCase):
     def test_name_only(self):
         self._assert_agrees_with_property(Patient.objects.create(first_name="Jane", last_name="SMITH"))
 
-    def test_no_code_and_no_name(self):
-        self._assert_agrees_with_property(Patient.objects.create())
-
     def test_blank_is_not_a_value(self):
         """ A cleared form field saves as "", which Python reads as absent and a NOT NULL test does not """
         self._assert_agrees_with_property(Patient.objects.create(patient_code="", first_name="", last_name="SMITH"))
+
+
+class TestSingleStringToFirstLastNameQ(TestCase):
+    def test_title_and_last_name_only(self):
+        self.assertEqual(Q(last_name__iexact="Smith"), single_string_to_first_last_name_q("Dr Smith"))
+
+    def test_first_name_or_initial(self):
+        expected = Q(last_name__iexact="Smith") & (Q(first_name__iexact="Jo") | Q(first_name__istartswith="J"))
+        self.assertEqual(expected, single_string_to_first_last_name_q("Jo Smith"))
+
+    def test_empty_raises(self):
+        with self.assertRaises(ValueError):
+            single_string_to_first_last_name_q("")

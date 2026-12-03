@@ -1,15 +1,15 @@
 # library — agent notes
-Owns: model-free plumbing — Guardian permissions, notifications/error reporting, previews, health checks, caching
+Owns: model-free plumbing — Guardian permissions, error reporting, previews, health checks, caching
 managers, partitioning, grid filter rules/CSV export, test base classes, `library/utils/` (re-exported as `library.utils`).
 Start with: `guardian_utils.py` (DjangoPermission, group getters, assign_permission_to_user_and_groups) ·
-`django_utils/guardian_permissions_mixin.py` (GuardianPermissionsMixin) · `log_utils.py` (NotificationBuilder,
-report_exc_info) · `preview_request.py` (PreviewModelMixin, PreviewData, the preview signals) ·
+`django_utils/guardian_permissions_mixin.py` (GuardianPermissionsMixin) · `log_utils.py` (report_exc_info,
+report_message) · `preview_request.py` (PreviewModelMixin, PreviewData, the preview signals) ·
 `django_utils/unittest_utils.py` (URLTestCase, query profiling) · `django_utils/django_object_managers.py`
 Patterns here:
-- `library` sits below the apps: `.importlinter` (checked in CI by `lint-imports`) forbids it importing one. Code that
-  needs an app's models belongs in that app (`snpdb/vcf_utils.py`, `snpdb/keycloak.py`, `snpdb/views/datatable_dataframe.py`
-  are examples); the contract's `ignore_imports` lists the remaining exceptions, and an entry nothing matches fails
-  the check, so delete it when you remove the import.
+- `library` sits below the apps (Imports, below). Code that needs an app's models belongs in that app
+  (`snpdb/vcf_utils.py`, `snpdb/keycloak.py`, `snpdb/views/datatable_dataframe.py` are examples); the contract's
+  `ignore_imports` lists the remaining exceptions, and an entry nothing matches fails the check, so delete it when you
+  remove the import.
 - Timestamped models inherit `model_utils.models.TimeStampedModel` (pylint bans the `django_extensions` one). Its
   `save()` adds `modified` to any `update_fields`, so a write that must leave `modified` alone (an internal fix, an
   import run with no data change) goes through `QuerySet.update()` / `bulk_update()` - `modified` drives exports and
@@ -25,13 +25,9 @@ Patterns here:
   `get_permission_object`, and `allow_group_permission_delete` is opt-in (default False).
 - Build permission strings with `library/guardian_utils.py:DjangoPermission.perm(obj, DjangoPermission.READ|WRITE)`;
   standard groups are `library/guardian_utils.py:all_users_group` / `public_group` / `bot_group`, the system user `admin_bot`.
-- Notify humans with `library/log_utils.py:AdminNotificationBuilder` (Slack, plus superuser email when
-  `is_communication=True`) or snpdb's `LabNotificationBuilder`; add blocks with `add_header`/`add_field`/`add_markdown`
-  (Markdown, converted to HTML and Slack) and call `send()`. `library/log_utils.py:send_notification` is the raw
-  Slack hook, falls back to `report_event` (EventLog) when Slack is unconfigured, and truncates blocks at `SLACK_CHARACTER_LIMIT`.
 - Report caught exceptions with `library/log_utils.py:report_exc_info` (Rollbar + traceback) and non-fatal problems
   with `library/log_utils.py:report_message`; both find the current request via `library/request_context.py`.
-  `report_message` and `report_event` (level info) drop Rollbar messages below `ROLLBAR['min_level']` (default warning);
+  `report_message` and `eventlog/notifications.py:report_event` (level info) drop Rollbar messages below `ROLLBAR['min_level']` (default warning);
   pyrollbar has no threshold setting of its own.
 - Make a model hover-previewable and searchable by implementing `library/preview_request.py:PreviewModelMixin`
   (`preview_category`, `preview_icon`, `preview`) and returning `library/preview_request.py:PreviewData` via
@@ -40,7 +36,8 @@ Patterns here:
 - Register an app health check with `@receiver(signal=health_check_signal)` returning `library/health_check.py:HealthCheckRecentActivity`
   / `HealthCheckTotalAmount` / `HealthCheckAge` stats; uptime probes go through `library/uptime_check.py:uptime_check_signal`.
 - Wrap DB-heavy request handlers in `library/django_utils/major_operation.py:major_operation` (per-user concurrency cap
-  plus a lower `statement_timeout`), handling `TooManyMajorOperationsError`; grids use `MajorOperationViewMixin`.
+  plus a lower `statement_timeout`), handling `TooManyMajorOperationsError`; grids use `MajorOperationViewMixin`,
+  which holds the operation until a streamed response (CSV download) has been read or closed.
 - Grid column filters and FilterNode share one vocabulary: `library/django_utils/filter_rules.py:FILTER_OPERATIONS`
   and `rules_to_q`; streaming CSV downloads go through `library/django_utils/grid_export.py:grid_export_csv`.
 - `library/utils/` (the `library.utils` facade) holds plain-Python helpers; anything built on Django's ORM, models or
@@ -60,9 +57,9 @@ Gotchas:
 - `library/django_utils/django_object_managers.py:ObjectManagerCachingImmutable` caches `.get()` results
   process-wide forever and `ObjectManagerCachingRequest` per request; both are plain managers under
   `settings.UNIT_TEST`, so tests see queries production never runs (GenomeBuild, GeneSymbol, FlagType, Allele, Lab,
-  Organization, ResolvedVariantInfo). Put a caching manager only on tables never updated in place. The key is the
-  `get()` arguments only, not the queryset's filters: `X.objects.filter(a).get(b)` and every no-argument
-  `.filter(...).get()` share a key, so on these models call `X.objects.get(**lookup)` directly.
+  Organization, ResolvedVariantInfo). Put a caching manager only on tables never updated in place. Only a `get()` on the bare manager
+  queryset is cached (the key is the `get()` arguments); one after `filter()`, `values()`, `select_for_update()`,
+  `using()`, an annotation or through a related manager goes to the database, so call `X.objects.get(**lookup)`.
 - `library/guardian_utils.py:assign_permission_to_user_and_groups` imports `snpdb.models.UserSettings` inside the
   function: `library` depends on `snpdb` at runtime. Every import of an app from `library` (four inside functions,
   plus `log_utils` -> eventlog and `preview_request` -> genes/variantgrid at module level) is listed in
@@ -83,6 +80,10 @@ Gotchas:
   swapping `_meta.db_table` by hand leaves `Field.cached_col` pointing at the partition for the life of the process.
   Writes count: a `DELETE`/`UPDATE` of rows known to live in one partition still locks every partition in the tree
   if it is issued against the base table (`snpdb/tasks/cohort_genotype_tasks.py:common_variant_classified_task`).
+  Reads count too: a `SELECT` on the base table filtered to one collection locks every partition and its indexes at
+  plan time, and on a page view that runs the lock table out of shared memory - read one collection through
+  `get_queryset_with_transformer_hook` + `sql_partition_transformer`
+  (`genes/models/models_gene_coverage.py:GeneCoverageCollection.get_canonical_transcript_coverage`, #2874).
 - A model whose rows live in a partition points at its collection with `on_delete=DO_NOTHING` - dropping the partition
   in `library/django_utils/django_partition.py:RelatedModelsPartitionModel.delete_related_objects` is the delete. A
   `CASCADE` there makes Django's collector issue `DELETE FROM <base table>`, and inheritance expansion takes
@@ -90,7 +91,7 @@ Gotchas:
   relations for one no-op delete), so two concurrent VCF re-imports each holding `AccessExclusive` on the partition
   they just dropped deadlock - SACGF/variantgrid_sapath#450. `VariantZygosityCount` is the exception: nothing drops
   its partition, so its `CASCADE` is the only cleanup.
-- `library/cache.py:timed_cache` keys on `(*args, kwargs.items())` and holds results in module memory, so each celery
+- `library/cache.py:timed_cache` keys on `(*args, sorted(kwargs.items()))` and holds results in module memory, so each celery
   and web worker process has its own copy. `clear_cached_property` there and
   `library/utils/misc_utils.py:invalidate_cached_property` do the same job — use either, add no third.
 - Signal receivers under `<app>/signals/` only register when imported from the app's `ready()`;
@@ -112,3 +113,14 @@ count, duplicates and timings via `library/django_utils/unittest_utils.py:QueryP
 also writes Python stacks for matching SQL to `<file>.trace`. Under `UNIT_TEST` the cache is in-process LocMem,
 Rollbar and axes are off, and Postgres JIT is disabled. Library's own tests: `library/tests/`, `library/django_utils/tests/`.
 Deep reference: __library_readme.md · claude/research/library.md
+
+## Imports
+Imports go at the top of the file (root `AGENTS.md`, Python style). Inside a package, import a name from the module
+that defines it (`from snpdb.models.models_vcf import VCF`), not through the package `__init__` that re-exports it -
+that is the usual cause of a cycle. Importing any submodule still runs its package `__init__` first, so a module that
+an app's models import can't import anything under that `models` package. The exception is an app's enums, which live
+in an `<app>/enums/` package outside `models/` (`classification/enums/`): its `__init__` star-imports each
+`<topic>_enums.py`, so callers write `from classification.enums import ShareLevel`. An enums module imports only
+`library`, Django and other enums packages, never an app's `models`. `scripts/vg imports cycles` (which follows those
+`__init__` imports) and `lint-imports` (`.importlinter`: `library` never imports an app, and app models import only
+the apps below them - `snpdb` < `genes` < `annotation` < `classification` < `analysis`) both gate CI.

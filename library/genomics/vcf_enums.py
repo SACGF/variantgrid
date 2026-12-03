@@ -1,7 +1,7 @@
 """
 VCF-level constants that both the importer and the writers share: column positions (VCFColumns),
-the symbolic alts (VCFSymbolicAllele, and GeneLevelSymbolicAlt for gene-level events on the fake
-contig), header constants, and VariantClass (Ensembl's VARIANT_CLASS terms).
+the symbolic alts (VCFSymbolicAllele with the whole-chromosome WHOLE_CHROMOSOME_ALTS, and
+GeneLevelSymbolicAlt for gene-level events on the fake contig), header constants, and VariantClass (Ensembl's VARIANT_CLASS terms).
 """
 import re
 from typing import Optional
@@ -29,6 +29,14 @@ class VCFSymbolicAllele:
     DUP = "<DUP>"
     INS = "<INS>"
     INV = "<INV>"
+    # A whole chromosome gained or lost (aneuploidy), or measured at the expected copy number - our own subtypes
+    # of the spec's DUP/DEL/CNV, @see snpdb.whole_chromosome_variants
+    DUP_CHROM = "<DUP:CHROM>"
+    DEL_CHROM = "<DEL:CHROM>"
+    CNV_CHROM = "<CNV:CHROM>"
+
+
+WHOLE_CHROMOSOME_ALTS = (VCFSymbolicAllele.DUP_CHROM, VCFSymbolicAllele.DEL_CHROM, VCFSymbolicAllele.CNV_CHROM)
 
 
 class GeneIdNamespace(models.TextChoices):
@@ -126,11 +134,12 @@ class VCFConstant:
     ALT_DEPTH_FIELD = "AO"  # FreeBayes - Alternate allele observation count
     REF_DEPTH_FIELD = "RO"  # FreeBayes - Reference allele observation count
     # The FORMAT (or, for a single-sample VCF, INFO) keys a caller writes copy number under, best
-    # first: CN is an integer copy number, SM a linear copy ratio (DRAGEN), FC a fold change (Pisces)
-    COPY_NUMBER_FIELDS = ("CN", "SM", "FC")
+    # first: CN is an integer copy number, SM a linear copy ratio (DRAGEN), FC a fold change (Pisces),
+    # NDC DRAGEN's ploidy caller's depth over the chromosome against its expected ploidy (1.5 for a trisomy)
+    COPY_NUMBER_FIELDS = ("CN", "SM", "FC", "NDC")
     # Which of those is a ratio against the normal rather than an absolute count. They are different
     # quantities, so a classification stores each under its own evidence key (copy_number / fold_change)
-    COPY_NUMBER_FIELD_IS_RATIO = {"CN": False, "SM": True, "FC": True}
+    COPY_NUMBER_FIELD_IS_RATIO = {"CN": False, "SM": True, "FC": True, "NDC": True}
 
 
 class VariantClass(models.TextChoices):
@@ -192,64 +201,6 @@ class VariantClass(models.TextChoices):
     # Nor for a splice event reported as a junction rather than a variant in a splice site -
     # SO:0001568. @see genes.gene_splice
     SPLICING_VARIANT = 'SP', "splicing_variant"
-
-
-# Presentation grouping for variant type filters - every VariantClass belongs to exactly one group.
-# A new VEP class is an enum member plus a line here.
-VARIANT_CLASS_GROUPS = {
-    "SNV": [
-        VariantClass.SNV,
-    ],
-    "Indel": [
-        VariantClass.INSERTION,
-        VariantClass.DELETION,
-        VariantClass.INDEL,
-        VariantClass.SUBSTITUTION,
-        VariantClass.COMPLEX_SUBSTITUTION,
-        VariantClass.SEQUENCE_ALTERATION,
-    ],
-    "Copy number": [
-        VariantClass.COPY_NUMBER_GAIN,
-        VariantClass.COPY_NUMBER_LOSS,
-        VariantClass.COPY_NUMBER_VARIATION,
-        VariantClass.DUPLICATION,
-        VariantClass.TANDEM_DUPLICATION,
-    ],
-    "Rearrangement": [
-        VariantClass.INVERSION,
-        VariantClass.TRANSLOCATION,
-        VariantClass.INTERCHROMOSOMAL_TRANSLOCATION,
-        VariantClass.INTRACHROMOSOMAL_TRANSLOCATION,
-        VariantClass.CHROMOSOME_BREAKPOINT,
-        VariantClass.INTERCHROMOSOMAL_BREAKPOINT,
-        VariantClass.INTRACHROMOSOMAL_BREAKPOINT,
-        VariantClass.COMPLEX_STRUCTURAL_ALTERATION,
-        VariantClass.LOSS_OF_HETEROZYGOSITY,
-    ],
-    "Fusion": [
-        VariantClass.GENE_FUSION,
-    ],
-    "Splicing": [
-        VariantClass.SPLICING_VARIANT,
-    ],
-    "Other": [
-        VariantClass.ALU_INSERTION,
-        VariantClass.HERV_INSERTION,
-        VariantClass.LINE1_INSERTION,
-        VariantClass.SVA_INSERTION,
-        VariantClass.MOBILE_ELEMENT_INSERTION,
-        VariantClass.MOBILE_ELEMENT_DELETION,
-        VariantClass.ALU_DELETION,
-        VariantClass.HERV_DELETION,
-        VariantClass.LINE1_DELETION,
-        VariantClass.SVA_DELETION,
-        VariantClass.NOVEL_SEQUENCE_INSERTION,
-        VariantClass.TANDEM_REPEAT,
-        VariantClass.SHORT_TANDEM_REPEAT_VARIATION,
-        VariantClass.GENETIC_MARKER,
-        VariantClass.PROBE,
-    ],
-}
 
 
 INFO_LIFTOVER_SWAPPED_REF_ALT = "VG_LIFTOVER_SWAPPED_REF_ALT"

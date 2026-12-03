@@ -67,6 +67,7 @@ from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
 
 STANDARD = VariantAnnotationPipelineType.STANDARD
 STRUCTURAL = VariantAnnotationPipelineType.STRUCTURAL_VARIANT
+ANNOTSV = VariantAnnotationPipelineType.ANNOTSV
 
 
 @override_settings(**get_fake_annotation_settings_dict(columns_version=2))
@@ -118,7 +119,7 @@ class AnnotationDispatchTestCase(TestCase):
             import_annotation_run.apply_async (import lane) mock is stored on self.import_launch and the
             count_annotation_runs kick mock on self.count_kick. """
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.object(annotation_scheduler_task, "annotation_worker_slots",
+            stack.enter_context(mock.patch.object(annotation_scheduler_task, "worker_queue_slots",
                                                   return_value=slots))
             launch = stack.enter_context(mock.patch.object(annotate_variants, "apply_async"))
             self.import_launch = stack.enter_context(mock.patch.object(import_annotation_run, "apply_async"))
@@ -175,7 +176,7 @@ class AnnotationDispatchTestCase(TestCase):
         self.assertIn(self.vav.pk, dispatchable_pks)  # ACTIVE still swept
 
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.object(annotation_scheduler_task, "annotation_worker_slots",
+            stack.enter_context(mock.patch.object(annotation_scheduler_task, "worker_queue_slots",
                                                   return_value=2))
             launch = stack.enter_context(mock.patch.object(annotate_variants, "apply_async"))
             stack.enter_context(mock.patch.object(count_annotation_runs, "apply_async"))
@@ -183,7 +184,7 @@ class AnnotationDispatchTestCase(TestCase):
                                                   "merge_pending_range_locks", return_value=0))
             dispatch_annotation_runs()  # no arg -> beat sweep over all dispatchable versions
 
-        launch.assert_any_call((new_run.pk,))
+        launch.assert_any_call((new_run.pk,), queue="annotation_workers", routing_key="annotation_workers")
         new_run.refresh_from_db()
         self.assertEqual(new_run.dispatch_count, 1)
         self.assertIsNotNone(new_run.lease_expires)
@@ -213,7 +214,7 @@ class AnnotationDispatchTestCase(TestCase):
         self.assertEqual(upload_run.status, AnnotationStatus.ANNOTATION_COMPLETED)
 
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.object(annotation_scheduler_task, "annotation_worker_slots",
+            stack.enter_context(mock.patch.object(annotation_scheduler_task, "worker_queue_slots",
                                                   return_value=1))  # one VEP slot
             launch = stack.enter_context(mock.patch.object(annotate_variants, "apply_async"))
             import_launch = stack.enter_context(mock.patch.object(import_annotation_run, "apply_async"))
@@ -254,19 +255,20 @@ class AnnotationDispatchTestCase(TestCase):
 
     def test_merge_only_fires_when_backlog_exceeds_capacity(self):
         for i in range(3):
-            self._make_lock(i, i, count=100)  # 3 dispatchable runs
-        # capacity >= dispatchable -> no merge
-        with mock.patch.object(annotation_scheduler_task, "merge_pending_range_locks") as merge:
-            self._dispatch(slots=10)
-        merge.assert_not_called()
+            self._make_lock(i, i, count=100)  # 3 adjacent dispatchable runs that a merge would combine
+        launch = self._dispatch(slots=10)
+        self.assertEqual(launch.call_count, 3)
+        self.assertEqual(AnnotationRangeLock.objects.filter(version=self.vav).count(), 3)
 
     def test_merge_fires_when_backlog_exceeds_capacity(self):
         for i in range(3):
-            self._make_lock(i, i, count=100)  # 3 dispatchable runs
-        with mock.patch.object(annotation_scheduler_task, "merge_pending_range_locks",
-                               return_value=0) as merge:
-            self._dispatch(slots=1)
-        merge.assert_called_once()
+            self._make_lock(i, i, count=100)
+        launch = self._dispatch(slots=1)
+        self.assertEqual(launch.call_count, 1)
+        (survivor,) = AnnotationRangeLock.objects.filter(version=self.vav)
+        self.assertEqual(survivor.count, 300)
+        self.assertEqual(survivor.min_variant_id, self.variants[0].pk)
+        self.assertEqual(survivor.max_variant_id, self.variants[2].pk)
 
     # ------------------------------------------------------------------ merge mechanics
     def test_merge_combines_adjacent_pending_locks(self):
@@ -341,6 +343,27 @@ class AnnotationDispatchTestCase(TestCase):
         self.assertEqual(run.status, AnnotationStatus.ERROR)
         self.assertIsNone(run.lease_expires)
         self.assertFalse(run.is_dispatchable())
+
+    @override_settings(ANNOTATION_ANNOTSV_WORKER_QUEUE="heavy_workers")
+    def test_annotsv_dispatches_on_its_own_queue_and_budget(self):
+        # #2841: AnnotSV runs take heavy_workers slots, never annotation_workers ones
+        for i in range(3):
+            lock = self._make_lock(i, i, count=100, pipeline_types=(STANDARD, STRUCTURAL, ANNOTSV))
+            lock.annotationrun_set.filter(pipeline_type=STRUCTURAL).update(status=AnnotationStatus.FINISHED)
+        slots = {"annotation_workers": 3, "heavy_workers": 1}
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(annotation_scheduler_task, "worker_queue_slots",
+                                                  side_effect=slots.__getitem__))
+            launch = stack.enter_context(mock.patch.object(annotate_variants, "apply_async"))
+            stack.enter_context(mock.patch.object(count_annotation_runs, "apply_async"))
+            stack.enter_context(mock.patch.object(annotation_scheduler_task,
+                                                  "merge_pending_range_locks", return_value=0))
+            dispatch_annotation_runs(self.vav.pk)
+
+        launched = {c.args[0][0]: c.kwargs["queue"] for c in launch.call_args_list}
+        pipeline_types = dict(AnnotationRun.objects.filter(pk__in=launched).values_list("pk", "pipeline_type"))
+        queues_by_type = sorted((pipeline_types[pk], queue) for pk, queue in launched.items())
+        self.assertEqual(queues_by_type, [(ANNOTSV, "heavy_workers")] + [(STANDARD, "annotation_workers")] * 3)
 
     def test_dispatch_reclaims_then_relaunches(self):
         lock = self._make_lock(0, 0, count=100)
@@ -432,8 +455,8 @@ class AnnotationDispatchTestCase(TestCase):
         self.assertEqual(sv_run.leased_by, "worker")  # not ours to clear
 
     def test_count_task_skips_run_with_no_range_lock(self):
-        # #1647: the lock can be cleared after the task is kicked (reset_annotation_states, or a
-        # retry-created run awaiting its lock). The count task must skip it rather than crash.
+        # #1647: the lock can be cleared after the task is kicked (reset_annotation_states). The count
+        # task must skip it rather than crash.
         run = self._make_lock(0, 0, count=100, pipeline_types=(STRUCTURAL,),
                               counted=False).annotationrun_set.first()
         AnnotationRun.objects.filter(pk=run.pk).update(annotation_range_lock=None)
@@ -562,6 +585,22 @@ class AnnotationDispatchTestCase(TestCase):
         self.assertIsNone(sv_run.count)
         self.assertIsNone(std_run.count)  # stale count nulled for re-count
 
+    def test_absorb_removes_cascaded_empty_run_dump(self):
+        # An empty-finished run still names its (empty) dump. The cascade from the absorbed lock deletes
+        # the lock before the run's post_delete, so the run's output paths must be named in pre_delete.
+        survivor = self._make_lock(0, 0, count=100)
+        absorbed = self._make_lock(1, 1, count=100, pipeline_types=(STANDARD, STRUCTURAL))
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            sv_run = absorbed.annotationrun_set.get(pipeline_type=STRUCTURAL)
+            self._count_run(sv_run)
+            sv_run.refresh_from_db()
+            sv_run.vcf_dump_filename = os.path.join(tmp_dir, f"dump_{sv_run.pk}.vcf")
+            sv_run.save()
+            open(sv_run.vcf_dump_filename, "w", encoding="utf-8").close()
+            _absorb_range_lock(survivor, absorbed)
+            self.assertFalse(os.path.exists(sv_run.vcf_dump_filename))
+        self.assertFalse(AnnotationRangeLock.objects.filter(pk=absorbed.pk).exists())
+
     # ================================================================== #1646 Part 2: resume upload-only
     def _make_past_vep_run(self, lo_idx=0, annotated_filename="/tmp/fake.vep_annotated.vcf.gz", vav=None):
         """ A run that has completed VEP (annotated VCF present) but not yet uploaded. """
@@ -641,6 +680,25 @@ class AnnotationDispatchTestCase(TestCase):
         dump_mock.assert_called_once()   # VEP ran
         import_mock.assert_not_called()  # upload deferred to the import lane
         signal.send.assert_not_called()  # not complete until imported
+
+    def test_annotate_variants_empty_dump_signals(self):
+        # #2932: a dump that finds nothing finishes the run in the VEP lane - it never reaches the import
+        # lane, so this is where uploads waiting on it hear it is complete
+        run = self._make_lock(0, 0, count=100).annotationrun_set.first()
+
+        def empty_dump(annotation_run, lease_heartbeat=None):
+            annotation_run.dump_start = annotation_run.dump_end = timezone.now()
+            annotation_run.dump_count = 0
+            annotation_run.save_if_owner(annotation_run.task_id)
+
+        with mock.patch.object(VEPRunner, "annotate", side_effect=empty_dump), \
+             mock.patch.object(VariantAnnotationVersion, "get_annotation_run_blocker", return_value=None), \
+             mock.patch("annotation.tasks.annotate_variants.annotation_run_complete_signal") as signal, \
+             mock.patch("annotation.tasks.annotate_variants._trigger_dispatch"):
+            annotate_variants.apply((run.pk,)).get()
+        run.refresh_from_db()
+        self.assertEqual(run.status, AnnotationStatus.FINISHED)
+        signal.send.assert_called_once()
 
     def test_import_annotation_run_imports_and_signals(self):
         # #1649: import_annotation_run bulk-loads the annotated VCF and sends the complete signal once.
@@ -964,14 +1022,17 @@ class AnnotationDispatchTestCase(TestCase):
         self.assertIsNone(blocked_created.lease_expires)
 
     def test_scheduler_makes_no_range_locks_for_blocked_vav(self):
+        """ The class's variants are unannotated, so the same scheduler run makes a lock once unblocked """
         self.vav.latch_vep_version_mismatch("mismatch")
-        with mock.patch.object(annotation_scheduler_task, "_handle_variant_annotation_version",
-                               return_value=None) as handle, \
-                mock.patch.object(dispatch_annotation_runs, "si") as dispatch_kick:
+        with mock.patch.object(dispatch_annotation_runs, "si") as dispatch_kick:
             annotation_scheduler_task.annotation_scheduler()
-        handled_pks = {c.args[0].pk for c in handle.call_args_list}
-        self.assertNotIn(self.vav.pk, handled_pks)
+        self.assertFalse(AnnotationRangeLock.objects.filter(version=self.vav).exists())
         dispatch_kick.assert_any_call(self.vav.pk)  # import lane still drains
+
+        self.vav.clear_vep_version_mismatch()
+        with mock.patch.object(dispatch_annotation_runs, "si"):
+            annotation_scheduler_task.annotation_scheduler()
+        self.assertTrue(AnnotationRangeLock.objects.filter(version=self.vav).exists())
 
     def _annotate_with_vep_mismatch(self, annotation_run, report_message):
         with mock.patch.object(vep_pipeline, "vep_check_command_line_version_match",

@@ -8,7 +8,13 @@ from django.test.utils import override_settings
 
 from annotation.annotation_run_files import get_annotsv_dir, write_qs_to_vcf
 from annotation.annotation_versions import get_annotation_range_lock_and_unannotated_count
-from annotation.annotsv_annotation import get_annotsv_command, get_annotsv_tsv_filename
+from annotation.annotsv_annotation import (
+    ANNOTSV_FORK_FIXES,
+    get_annotsv_command,
+    get_annotsv_fork_fixes_installed,
+    get_annotsv_tsv_filename,
+    is_annotsv_fork_installed,
+)
 from annotation.annotsv_columns import ANNOTSV_COLUMNS, all_variant_grid_column_ids
 from annotation.fake_data import (
     get_fake_annotation_settings_dict,
@@ -36,6 +42,7 @@ from annotation.vep_annotation import (
     vep_dict_to_variant_annotation_version_kwargs,
 )
 from genes.enums import AnnotationConsortium
+from library.utils.os_utils import CmdOutput
 from snpdb.grids import render_annotsv_pathogenic_overlaps
 from snpdb.models import Variant, VariantGridColumn
 from snpdb.models.models_genome import GenomeBuild
@@ -219,6 +226,34 @@ class TestGetAnnotsvCommand(TestCase):
         self.assertEqual(cmd[tx_idx + 1], "ENSEMBL")
 
 
+class TestAnnotsvForkInstalled(TestCase):
+    """ #2841: the fork keeps upstream's -version, so it is told apart by its Tcl sources, found the way the AnnotSV
+        launcher finds them. """
+    def _install(self, install_dir: str, tcl_dir_name: str, fixed: set[str]):
+        os.makedirs(os.path.join(install_dir, "bin"))
+        tcl_dir = os.path.join(install_dir, "share", tcl_dir_name, "AnnotSV")
+        os.makedirs(tcl_dir)
+        for tcl_filename, marker in ANNOTSV_FORK_FIXES.items():
+            with open(os.path.join(tcl_dir, tcl_filename), "w", encoding="utf-8") as f:
+                f.write(marker if tcl_filename in fixed else "proc stock {} {")
+        return os.path.join(install_dir, "bin", "AnnotSV")
+
+    def test_fork_and_stock(self):
+        all_fixes = set(ANNOTSV_FORK_FIXES)
+        older_fork = {"AnnotSV-regulatoryelements.tcl"}
+        for tcl_dir_name in ["tcl8.6", "tcl"]:
+            for fixed, expected in [(all_fixes, True), (older_fork, False), (set(), False)]:
+                with self.subTest(tcl_dir_name=tcl_dir_name, fixed=fixed), tempfile.TemporaryDirectory() as d:
+                    annotsv_bin = self._install(d, tcl_dir_name, fixed)
+                    with override_settings(ANNOTATION_ANNOTSV_BIN=annotsv_bin):
+                        self.assertEqual(get_annotsv_fork_fixes_installed(), fixed)
+                        self.assertEqual(is_annotsv_fork_installed(), expected)
+
+    def test_not_installed(self):
+        with override_settings(ANNOTATION_ANNOTSV_BIN="/nonexistent/AnnotSV/bin/AnnotSV"):
+            self.assertFalse(is_annotsv_fork_installed())
+
+
 @override_settings(
     ANNOTATION_ANNOTSV_BIN="/fake/AnnotSV",
     ANNOTATION_ANNOTSV_ANNOTATIONS_DIR="/fake/anno",
@@ -262,7 +297,7 @@ class TestRunAnnotsvSubprocessMocked(TestCase):
             svinput = cmd[cmd.index("-SVinputFile") + 1]
             with open(get_annotsv_tsv_filename(svinput, output_dir), "w", encoding="utf-8") as f:
                 f.write("AnnotSV_ID\n")
-            return 0, "ok", ""
+            return CmdOutput(return_code=0, std_out="ok", std_err="")
 
         with tempfile.TemporaryDirectory() as dump_dir:
             with override_settings(ANNOTATION_VCF_DUMP_DIR=dump_dir), \

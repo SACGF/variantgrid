@@ -4,29 +4,42 @@ import requests
 from cdot.data_release import _get_version_from_tag_name, get_latest_data_release_tag_name
 from django.conf import settings
 
-from annotation.vep_annotation import VEPConfig, get_vep_plugin_files, get_vep_plugin_url
+from annotation.vep_annotation import (
+    VEPConfig,
+    get_vep_plugin_files,
+    get_vep_plugin_url,
+    is_variantgrid_vep_plugin,
+)
 from genes.models import CdotDataVersion, TranscriptVersion
 from snpdb.models import GenomeBuild
 from snpdb.models.models_somalier import SomalierConfig
 
-_VARIANTGRID_DOWNLOAD_BASE_DIR = "http://variantgrid.com/download/annotation"
+_VARIANTGRID_DOWNLOAD_BASE_DIR = "https://variantgrid.com/download/annotation"
 
 
 def _get_fix_instructions(filename) -> str:
-    # Anchor at ANNOTATION_BASE_DIR (not the narrower VEP subdir) so files outside
-    # /data/annotation/VEP - eg reference_fasta in fasta/, liftover chains - map to a real URL
+    """'cd <dir>;wget <url>' for a file variantgrid.com hosts, anchored at ANNOTATION_BASE_DIR (not the narrower VEP
+    subdir) so reference_fasta in fasta/ and the liftover chains map to a real URL. A file outside it ships with the
+    repo (the cytobands under VARIANTGRID_REPO_REFERENCE_DIR), so the fix is a checkout, not a download."""
+    if not filename.startswith(settings.ANNOTATION_BASE_DIR):
+        return f"git checkout -- {os.path.relpath(filename, settings.BASE_DIR)}"
     dirname = os.path.dirname(filename)
     vg_path = filename.replace(settings.ANNOTATION_BASE_DIR, _VARIANTGRID_DOWNLOAD_BASE_DIR)
-    fix_instructions = f"cd {dirname};wget {vg_path}"
-    return fix_instructions
+    return f"cd {dirname};wget {vg_path}"
 
 
-def annotation_data_exists(flat=False, include_tbi_for_gz=False) -> dict:
+def annotation_data_exists(flat=False, include_tbi_for_gz=False, include_csi=False) -> dict:
+    """Per build (or flat as '<build>/<key>'), each annotation file as {"valid": exists, "fix": "cd ..;wget .."}.
+
+    include_csi adds a '<key>_csi' entry, marked "optional": True, beside every .tbi: a fine-binned CSI index that
+    htslib prefers over the .tbi and that makes VEP's custom/plugin lookups several times faster (#2499). It is
+    optional because variantgrid.com only hosts one for the files it builds, and a deployment runs correctly on the
+    .tbi alone; annotation/annotation_data/generate_annotation/build_tabix_csi.sh builds the rest locally."""
     all_build_data = {}
     # We can sometimes use files twice, only report once
     unique_filenames = set()
     active_builds = list(GenomeBuild.builds_with_annotation())
-    active_build_names = set(str(gb) for gb in active_builds)
+    active_build_names = {str(gb) for gb in active_builds}
 
     for genome_build in active_builds:
         check_files = {}
@@ -65,18 +78,25 @@ def annotation_data_exists(flat=False, include_tbi_for_gz=False) -> dict:
 
             unique_filenames.add(base_filename)
             files = {base_key: base_filename}
-            tbi_for_gz = (include_tbi_for_gz and base_filename.endswith((".gz", ".bgz"))
-                          and base_filename.startswith(settings.ANNOTATION_VEP_BASE_DIR))
-            if ".vcf" in base_filename or tbi_for_gz:
+            vep_gz = (base_filename.endswith((".gz", ".bgz"))
+                      and base_filename.startswith(settings.ANNOTATION_VEP_BASE_DIR))
+            optional_keys = set()
+            if ".vcf" in base_filename or (include_tbi_for_gz and vep_gz):
                 files[f"{base_key}_tbi"] = base_filename + ".tbi"
+            if include_csi and (".vcf" in base_filename or vep_gz):
+                files[f"{base_key}_csi"] = base_filename + ".csi"
+                optional_keys.add(f"{base_key}_csi")
 
             for key, filename in files.items():
                 file_data[key] = {
                     "valid": os.path.exists(filename),
                     "fix": _get_fix_instructions(filename),
                 }
+                if key in optional_keys:
+                    file_data[key]["optional"] = True
 
-        # A plugin can be newer than the VEP_plugins checkout (AVI.pm, #2426), so comes from Ensembl rather than us
+        # A plugin can be newer than the VEP_plugins checkout (AVI.pm, #2426), so comes from Ensembl rather than us.
+        # Our own plugins are "refresh": the hosted copy is authoritative and replaces whatever is installed
         for plugin_name, filename in get_vep_plugin_files(genome_build).items():
             if filename in unique_filenames:
                 continue
@@ -85,6 +105,8 @@ def annotation_data_exists(flat=False, include_tbi_for_gz=False) -> dict:
                 "valid": os.path.exists(filename),
                 "fix": f"cd {os.path.dirname(filename)};wget {get_vep_plugin_url(plugin_name)}",
             }
+            if is_variantgrid_vep_plugin(plugin_name):
+                file_data[f"plugin_{plugin_name}"]["refresh"] = True
         all_build_data[genome_build.name] = file_data
 
     if flat:

@@ -1,3 +1,4 @@
+{% load static %}
 {% load js_tags %}
 {% load ui_help %}
 {% load tag_config_tags %}
@@ -11,6 +12,8 @@
 {% settings_value 'VARIANT_SHOW_CANONICAL_HGVS' as variant_show_canonical_hgvs %}
 
 {% render_tag_styles_and_formatter %}
+<script src="{% static 'js/variantopedia/variant_transcript_plugins.js' %}"></script>
+<script src="{% static 'js/variantopedia/variant_details_transcript.js' %}"></script>
 <script type="text/javascript">
 
 // Starts from the tag config, the checkbox above the tags grid flips it for this page only
@@ -208,9 +211,10 @@ function transcriptFunc(transcriptId, data) {
     $.each(data, (name, value) => {
         applyValue(name, value);
     });
-    const hasMaxEntScan = ["maxentscan_ref", "maxentscan_alt", "maxentscan_diff"].some(name => data[name] != null);
+    const hasMaxEntScan = ["maxentscan_ref", "maxentscan_alt", "maxentscan_diff"].some(name => data?.[name] != null);
     $("#maxentscan_values", transcriptInfoTable).toggle(hasMaxEntScan);
     $("#maxentscan_none", transcriptInfoTable).toggle(!hasMaxEntScan);
+    applyTranscriptPluginRows(data);
 
     formatField($("#cosmic_id"), VariantGridFormat.cosmicLink);
     formatField($("#cosmic_legacy_id"), VariantGridFormat.cosmicLink);
@@ -314,7 +318,10 @@ function populateVariantAllele(data) {
         });
         $("#variant_coordinate").append(link);
     }
-    $("#variant-canonical-c-hgvs").text(data.link_data.canonical_c_hgvs || "-");
+    const canonicalCHgvs = data.link_data.canonical_c_hgvs;
+    const canonicalCHgvsDisplay = abbreviateHgvsSequences(canonicalCHgvs);
+    $("#variant-canonical-c-hgvs").text(canonicalCHgvsDisplay || "-")
+        .attr("title", canonicalCHgvsDisplay !== canonicalCHgvs ? canonicalCHgvs : null);
 
     let clinGenId = $("#clingen-allele-id");
     clinGenId.empty(); // clear loading
@@ -495,7 +502,7 @@ function applyVariantValues() {
 
     {% include "variantopedia/variant_details/transcript.html" %}
 
-    {% if variant_annotation.annotation_run.pipeline_type == 'C' %}
+    {% if variant_annotation.annotation_run.pipeline_type == 'C' and not variant_annotation.vep_skipped_reason %}
     <div id="sv-annotation-help-info" class="container">
         {% page_help page_id="variantdetails/sv_annotation_help" title="Structural Variant Annotation Differences" %}
     </div>

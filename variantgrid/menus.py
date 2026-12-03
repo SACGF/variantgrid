@@ -9,6 +9,8 @@ from django.conf import settings
 
 from uicore.menus import Menu, MenuItem, is_url_visible
 
+HELP_ICON = "fas fa-question-circle"  # reference pages that explain rules or data rather than holding records
+
 
 def _seqauto_disabled() -> bool:
     return not settings.SEQAUTO_ENABLED
@@ -54,9 +56,9 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('specimens', pages=('view_specimen',)),
         MenuItem('extractions', pages=('view_extraction', 'unmatched_extractions')),
         MenuItem('pedigrees', pages=('view_pedigree', 'view_ped_file')),
+        MenuItem('duos', pages=('view_duo',)),
         MenuItem('trios', pages=('view_trio', 'trio_karyomapping')),
         MenuItem('quads', pages=('view_quad',)),
-        MenuItem('duos', pages=('view_duo',)),
         MenuItem('patient_imports', pages=('view_patient_import', 'view_patient_record',
                                            'import_patient_records_details')),
     )),
@@ -98,9 +100,11 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('labs'),
         MenuItem('classification_graphs', title="Graphs / Stats"),
         MenuItem('classification_export', title="Export", pages=('classification_export_redirect',)),
-        MenuItem('classification_grouping_export_config', title="Export NEW"),
+        MenuItem('classification_grouping_export_config', title="Export NEW",
+                 pages=('classification_grouping_export_redirect',)),
         MenuItem('classification_upload_unmapped', title="Upload",
                  pages=('classification_upload_unmapped_lab', 'classification_upload_unmapped_status')),
+        MenuItem('evidence_keys', title="Evidence Keys", icon=HELP_ICON, condition=lambda: settings.CLASSIFICATION_MENU_LINK_TO_EVIDENCE_KEYS),
     ), pages=('create_classification_for_variant', 'create_classification_for_variant_tag',
               'create_classification_from_hgvs', 'internal_lab_download', 'lab_gene_classification_counts')),
     Menu('genes', 'Genes', 'gene_lists', items=(
@@ -109,6 +113,7 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('gene_grid', pages=('passed_gene_grid',)),
         MenuItem('gene_lists', pages=('view_gene_list',)),
         MenuItem('gene_wiki'),
+        MenuItem('gene_symbol_matching', title="Symbol Matching", icon=HELP_ICON),
     ), pages=('view_gene', 'view_gene_symbol', 'view_gene_symbol_genome_build', 'view_transcript',
               'view_transcript_version')),
     Menu('variants', 'Variants', 'variant_tags', items=(
@@ -117,16 +122,16 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('manual_variant_entry', title="Enter Variants", pages=('watch_manual_variant_entry',)),
         MenuItem('variants', pages=('genome_build_variants',)),
         MenuItem('variant_wiki', title="Variant Wiki", pages=('genome_build_variant_wiki',)),
-        MenuItem('variant_types', title="Variant Types"),
+        MenuItem('variant_types', title="Variant Types", icon=HELP_ICON),
     ), pages=('view_allele', 'view_allele_compact', 'view_variant', 'view_variant_genome_build',
               'view_variant_annotation_history', 'nearby_variants_annotation_version')),
-    Menu('annotation', 'Annotation', 'annotation', items=(
-        MenuItem('annotation'),
+    Menu('annotation', 'Annotation', 'view_annotation_descriptions', items=(
         MenuItem('variant_annotation_runs', title="Pipeline Runs", admin_only=True, pages=('view_annotation_run',)),
-        MenuItem('view_annotation_descriptions', title="Descriptions",
-                 pages=('view_annotation_descriptions_genome_build',)),
-        MenuItem('pathogenicity_thresholds', title="Pathogenicity Thresholds"),
+        MenuItem('annotation', title="Status"),
         MenuItem('annotation_versions', title="Versions"),
+        MenuItem('view_annotation_descriptions', title="Descriptions", icon=HELP_ICON,
+                 pages=('view_annotation_descriptions_genome_build',)),
+        MenuItem('pathogenicity_thresholds', title="Pathogenicity Thresholds", icon=HELP_ICON),
     ), pages=('view_citation',)),
     # Reached from the username in the navbar rather than the top bar
     Menu('settings', 'Settings', None, footer_template="uicore/menus/logout.html", items=(
@@ -135,6 +140,7 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('api_request_log', title="API Log", admin_only=True,
                  condition=lambda: bool(settings.INTEGRATION_API_TRACKING)),
         MenuItem('email_log', title="Email Log", admin_only=True, pages=('email_detail',)),
+        MenuItem('api_tokens_admin', title="All API Tokens", admin_only=True),
         MenuItem('keycloak_admin', title="Keycloak", admin_only=True),
         MenuItem('server_status', admin_only=True),
         MenuItem(LIFTOVER.url_name, title=LIFTOVER.title, admin_only=True, pages=LIFTOVER.pages,
@@ -146,6 +152,7 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('sequencing_software_versions', title="Sequencing / Software Versions", admin_only=True,
                  pages=SEQUENCING_SOFTWARE_VERSIONS_PAGES, condition=_seqauto_disabled),
         MenuItem('view_user_settings', title="User Settings"),
+        MenuItem('api_tokens', title="API Tokens", pages=('api_token_detail',)),
         MenuItem('changelog'),
         MenuItem('version'),
     ), pages=('view_user', 'view_group', 'view_lab', 'view_organization', 'manual_migrations')),

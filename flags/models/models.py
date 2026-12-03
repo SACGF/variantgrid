@@ -1,7 +1,7 @@
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
-from functools import cached_property, reduce, total_ordering
+from functools import cached_property, reduce
 from operator import __and__
 from typing import Any, Optional, TypeVar, Union
 
@@ -24,7 +24,6 @@ from library.utils import ChoicesEnum
 flag_collection_extra_info_signal = django.dispatch.Signal()  # args: "flag_infos", "user"
 
 
-@total_ordering
 class FlagPermissionLevel(str, ChoicesEnum):
     NO_PERM = '0'
     USERS = 'U'
@@ -44,8 +43,18 @@ class FlagPermissionLevel(str, ChoicesEnum):
             return 4
         return 0
 
+    # str defines every comparison (by letter), so all four are overridden to compare by level
     def __lt__(self, other):
         return self.level < other.level
+
+    def __le__(self, other):
+        return self.level <= other.level
+
+    def __gt__(self, other):
+        return self.level > other.level
+
+    def __ge__(self, other):
+        return self.level >= other.level
 
 
 class FlagResolution(TimeStampedModel, ModelUtilsMixin):
@@ -117,6 +126,9 @@ class FlagType(TimeStampedModel, ModelUtilsMixin):
         if not res:
             res = self.resolution_for_status(FlagStatus.CLOSED)
         return res
+
+    def has_resolution(self, resolution: FlagResolution) -> bool:
+        return FlagTypeResolution.objects.filter(flag_type=self, resolution=resolution).exists()
 
 
 class FlagTypeResolution(TimeStampedModel):
@@ -515,6 +527,15 @@ class FlagCollection(models.Model, GuardianPermissionsMixin):
             required_level = flag_type.raise_permission_enum
             if current_level < required_level:
                 raise PermissionError("Insufficient permissions to raise this flag type")
+            if flag_type.only_one and self.flag_set.filter(flag_type=flag_type).exists():
+                raise ValueError(f"Only one {flag_type} flag per collection, update the existing one")
+            if resolution is not None:
+                if not flag_type.has_resolution(resolution):
+                    raise ValueError(f"Resolution {resolution.pk} not available for {flag_type}")
+                if resolution.status != FlagStatus.OPEN and current_level < flag_type.permission_enum:
+                    raise PermissionError("Insufficient permissions to raise this flag already resolved")
+            if not flag_type.comments_enabled:
+                comment = None
 
         if resolution is None:
             resolution = flag_type.default_resolution()
@@ -530,9 +551,6 @@ class FlagCollection(models.Model, GuardianPermissionsMixin):
         flag.flag_action(comment=comment, user=user, resolution=resolution, permission_check=False, first_comment=True)
 
         return flag
-
-    # note that unseen flag activity is no longer supported (well was never really supported, can look at supporting
-    # it properly one day)
 
 
 def fetch_flag_infos(flag_collections: list[FlagCollection], flags: Iterable[Flag], user: User = None) -> FlagInfos:

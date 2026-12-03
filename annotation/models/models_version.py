@@ -13,6 +13,7 @@ from typing import Optional
 
 from django.apps import apps
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import OuterRef, Q, QuerySet, Subquery
 from django.db.models.deletion import CASCADE
@@ -38,8 +39,8 @@ from annotation.pathogenicity_predictions import (
     pred_pathogenic_funcs,
     raw_score_pathogenic_funcs,
 )
-from annotation.vep_columns import visible_columns_for
-from annotation.vep_config import VEPConfig
+from annotation.vep_columns import variant_grid_column_ids_for_data_keys, visible_columns_for
+from annotation.vep_config import VEPConfig, withheld_licence_restricted_keys
 from genes.enums import AnnotationConsortium
 from genes.models import (
     GeneAnnotationRelease,
@@ -137,7 +138,7 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
     gencode = models.TextField(blank=True, null=True)  # 37/38 only
     gencode_subset = models.TextField(
         null=True, blank=True, choices=GencodeSubset.choices,
-    )  # None = full Ensembl set; ignored on RefSeq VAVs
+    )  # None = full Ensembl set; ignored on RefSeq VAVs (vep_config.VAV_SETTINGS)
     genebuild = models.TextField()
     gnomad = models.TextField(blank=True, null=True)  # 37/38 only
     refseq = models.TextField(blank=True)
@@ -149,7 +150,7 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
     open_targets = models.TextField(blank=True, null=True)  # release parsed from Open Targets filename
     popeve = models.TextField(blank=True, null=True)  # GRCh38 only - date string parsed from popEVE filename
     spliceai = models.TextField(blank=True, null=True)
-    distance = models.IntegerField(default=5000)  # VEP --distance parameter
+    distance = models.IntegerField(default=5000)  # VEP --distance (vep_config.VAV_SETTINGS)
 
     # --- remaining VEP command line component pins (#462) ------------------
     # Data files and settings that go into the VEP command line but aren't reported in the ##VEP=
@@ -157,35 +158,43 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
     # basename, so installing different data registers as a change - as does removing it, which
     # drops that data's columns. All derived by vep_config.vep_component_version_kwargs().
     # NULL on versions created before #462 other than the ones migration 0161 backfilled.
-    alphagenome_splicing = models.TextField(null=True, blank=True)  # non-commercial custom VCF - GRCh38 only
+    alphagenome_splicing = models.TextField(null=True, blank=True)  # licence-restricted custom VCF - GRCh38 only
     avi = models.TextField(null=True, blank=True)  # AlphaGenome Variant Impact scores - GRCh38 + VEP >= 116 only
     conservation = models.TextField(null=True, blank=True)  # phastCons/phyloP bigwig basenames
     dbscsnv = models.TextField(null=True, blank=True)
     eve = models.TextField(null=True, blank=True)  # GRCh38 + VEP >= 116 only
     fasta = models.TextField(null=True, blank=True)  # whatever _get_vep_fasta passes to --fasta
     gnomad_sv = models.TextField(null=True, blank=True)
+    gnomad_sv_name = models.TextField(null=True, blank=True)
     mastermind = models.TextField(null=True, blank=True)
     maxentscan = models.TextField(null=True, blank=True)
     promoter_ai = models.TextField(null=True, blank=True)  # GRCh38 + VEP >= 116 only
     protvar = models.TextField(null=True, blank=True)
     repeat_masker = models.TextField(null=True, blank=True)
+    spliceai_indel = models.TextField(null=True, blank=True)
     splicevault = models.TextField(null=True, blank=True)  # converted to RefSeq for RefSeq builds - GRCh37/38 only
     topmed = models.TextField(null=True, blank=True)
     transcript_blocklist = models.TextField(null=True, blank=True)  # --transcript_filter
     uk10k = models.TextField(null=True, blank=True)
     utr_annotator = models.TextField(null=True, blank=True)  # UTRAnnotator uORF file - GRCh37/38 only
 
-    pick_order = models.TextField(null=True, blank=True)  # ANNOTATION_VEP_PICK_ORDER
     sift_enabled = models.BooleanField(null=True)  # vep_config "sift" - whether we pass --sift b
-    sv_max_size = models.IntegerField(null=True, blank=True)  # ANNOTATION_VEP_SV_MAX_SIZE
-    # ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE - a symbolic del/dup/inv shorter than this went to the STANDARD
-    # pipeline (@see annotation.annotation_pipeline_routing)
+
+    # --- settings recorded on the version (vep_config.VAV_SETTINGS) ------------
+    # The table says which setting each comes from and what changing it does to a version in use: a PIN halts it
+    # (above), a SNAPSHOT is read off the version instead of settings so a new version gets made, a DEFAULT is only
+    # stamped at creation. Null on versions made before the field existed.
+    pick_order = models.TextField(null=True, blank=True)
+    vep_args = models.TextField(null=True, blank=True)
+    sv_max_size = models.IntegerField(null=True, blank=True)
     structural_variant_min_size = models.IntegerField()
-    # ANNOTATION_STRUCTURAL_VARIANT_MIN_SIZE - an explicit (sequence) variant whose ref or alt is at least this long
-    # goes to the STRUCTURAL_VARIANT pipeline. Null (versions made before #1708) routes them all to STANDARD
     explicit_structural_variant_min_size = models.IntegerField(null=True, blank=True)
-    sv_overlap_min_fraction = models.FloatField(null=True, blank=True)  # gnomAD SV overlap_cutoff
-    vep_args = models.TextField(null=True, blank=True)  # ANNOTATION_VEP_ARGS, space joined
+    sv_overlap_min_fraction = models.FloatField(null=True, blank=True)
+    sv_overlap_same_type = models.BooleanField(default=True)
+    sv_overlap_single_value_method = models.TextField(default="lowest_af")
+    min_pathogenic_rankscore = models.FloatField(null=True, blank=True)
+    # pipeline type -> the normalised VEP command its first run used (annotation/vep_command_check.py)
+    vep_commands = models.JSONField(null=True, blank=True)
 
     # Strategy used to map RefSeq <-> Ensembl transcripts when picking dbNSFP
     # per-transcript scores at insert time. Populated on RefSeq pipelines for
@@ -214,7 +223,7 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
     # annotation/vcf_files/bulk_vep_vcf_annotation_inserter.py:_add_pathogenicity_prediction_counts
     backfilled_damage_counts = models.BooleanField(default=True)
 
-    # #579 - DamageNode.ptc_nmd_escaping filters on nmd_escape_status, which is null on
+    # #579 - DamageNode.ptc_nmd filters on nmd_escape_status, which is null on
     # rows annotated before the PTC calculation existed. Source:
     # annotation/vcf_files/bulk_vep_vcf_annotation_inserter.py:_add_calculated_ptc
     backfilled_ptc = models.BooleanField(default=True)
@@ -231,6 +240,27 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
     # annotation/vep_plugin_backfill.py:stamp_plugin_pins sets it False on the NEW/ACTIVE versions one applies to.
     backfilled_utr_avi_splicevault = models.BooleanField(default=True)
 
+    # #2499 - Ensembl's UTRAnnotator reported one of a variant's 5' UTR effects chosen by Perl hash order, so a
+    # variant with two effects (a uAUG gain that also frameshifts a uORF) lost one at random. Our copy of the plugin
+    # reports all of them: utr_annotator_consequence / utr_annotator_annotation of variants annotated by the old
+    # plugin are re-imported from one UTRAnnotator-only VEP pass over variants that have a consequence
+    # (annotation/vep_plugin_backfill.py:backfill_steps). The migration sets it False on the NEW/ACTIVE versions
+    # that ran the old plugin.
+    backfilled_utr_effects = models.BooleanField(default=True)
+
+    # #2426 - the backfills above imported UTRAnnotator and SpliceVault into VariantAnnotation only, leaving the
+    # transcript rows of variants annotated before the switch-on null, while the variant page's transcript switcher
+    # and evidence key autopopulate read those transcript-level columns off the transcript rows. One UTRAnnotator +
+    # SpliceVault pass over every variant imports each CSQ entry to its transcript row
+    # (annotation/vep_plugin_backfill.py:backfill_commands). The migration sets it False on the NEW/ACTIVE versions
+    # that ran either plugin.
+    backfilled_utr_splicevault_transcripts = models.BooleanField(default=True)
+
+    # #2788 - gnomAD 4.1.t2t_liftover had no record where CHM13's reference allele differs from GRCh38's. The migration
+    # moves the ACTIVE T2T version onto 4.1.t2t_liftover_ref_swaps when settings do and sets this False, as variants
+    # annotated before then have no gnomAD values there until one_off_backfill_t2t_gnomad_ref_swaps fills them.
+    backfilled_gnomad_ref_swaps = models.BooleanField(default=True)
+
     class Meta:
         constraints = [
             models.UniqueConstraint(
@@ -240,11 +270,21 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
             ),
         ]
 
+    GNOMAD_VERSIONS_LACKING_REF_SWAPS = {"4.1.t2t_liftover"}
+
     @property
     def gnomad_major_version(self) -> int:
         # Pre-migration GRCh37 versions stored the VEP-style "r2.1"
         major = self.gnomad.split(".", maxsplit=1)[0]
         return int(major.removeprefix("r"))
+
+    @property
+    def gnomad_lacks_ref_swaps(self) -> bool:
+        """ gnomAD's own T2T liftover ("4.1.t2t_liftover") drops sites where CHM13's reference allele differs from
+            GRCh38's, so variants there have no gnomAD frequency. "4.1.t2t_liftover_ref_swaps" adds them back
+            (annotation/annotation_data/generate_annotation/gnomad_t2t_ref_swaps.sh, #2788), to variants annotated
+            once the version is on it and to the rest once backfilled_gnomad_ref_swaps """
+        return self.gnomad in self.GNOMAD_VERSIONS_LACKING_REF_SWAPS or not self.backfilled_gnomad_ref_swaps
 
     @property
     def uses_raw_spliceai(self) -> bool:
@@ -299,6 +339,23 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
             pk__in=Subquery(latest_qs.values('pk')[:1]),
             genome_build__in=GenomeBuild.builds_with_annotation()
         )
+
+    def get_gene_annotation_release_consortium_error(self) -> Optional[str]:
+        """ VariantGeneOverlap / transcript annotation store the consortium VEP ran with, while gene lists
+            resolve symbols through gene_annotation_release - a release from the other consortium gives
+            gene ids that never match, so every gene list filter returns nothing (#2598) """
+        if release := self.gene_annotation_release:
+            if release.annotation_consortium != self.annotation_consortium:
+                return (f"VariantAnnotationVersion {self.pk} is {self.get_annotation_consortium_display()} but "
+                        f"its GeneAnnotationRelease '{release}' is {release.get_annotation_consortium_display()}. "
+                        f"Install the matching release with 'python3 manage.py "
+                        f"import_cdot_gene_annotation_release --genome-build={self.genome_build_id} --force'")
+        return None
+
+    def clean(self):
+        super().clean()
+        if consortium_error := self.get_gene_annotation_release_consortium_error():
+            raise ValidationError({"gene_annotation_release": consortium_error})
 
     def get_gene_annotation_promote_blocker(self) -> Optional[str]:
         """ Reason gene annotation prevents promoting this VAV to ACTIVE, or None if OK. Activating a VAV whose
@@ -396,7 +453,7 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
                 'polyphen2_hvar_pred_most_damaging': lambda d: d in Polyphen2Prediction.get_damage_or_greater_levels(),
             }
         if self.columns_version >= 2:
-            pathogenic_rankscore = settings.ANNOTATION_MIN_PATHOGENIC_RANKSCORE
+            pathogenic_rankscore = self.pathogenic_rankscore
             version_columns = visible_columns_for(columns_version=self.columns_version)
             return {t.rankscore_field: lambda d: float(d) >= pathogenic_rankscore
                     for t in TOOLS if t.rankscore_field in version_columns}
@@ -418,27 +475,14 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
             return (f"Count of {raw_columns} reaching their PP3-supporting threshold "
                     "(Pejaver 2022 / Bergquist 2024 ClinGen calibration; see annotation/pathogenicity_predictions.py).")
         rankscore_columns = ", ".join(self.get_rankscore_pathogenic_prediction_funcs())
-        return f"Count of {rankscore_columns} that exceed {settings.ANNOTATION_MIN_PATHOGENIC_RANKSCORE}"
+        return f"Count of {rankscore_columns} that exceed {self.pathogenic_rankscore}"
 
-    @cached_property
-    def _vep_config(self) -> dict:
-        return self.genome_build.settings["vep_config"]
-
-    @cached_property
-    def has_phastcons_30_way_mammalian(self) -> bool:
-        return self._vep_config.get("phastcons30way")
-
-    @cached_property
-    def has_phylop_30_way_mammalian(self) -> bool:
-        return self._vep_config.get("phylop30way")
-
-    @cached_property
-    def has_phastcons_46_way_mammalian(self) -> bool:
-        return self._vep_config.get("phastcons46way")
-
-    @cached_property
-    def has_phylop_46_way_mammalian(self) -> bool:
-        return self._vep_config.get("phylop46way")
+    @property
+    def pathogenic_rankscore(self) -> float:
+        """ Rankscore counted as a pathogenic prediction - only pinned where it was counted at import """
+        if self.min_pathogenic_rankscore is not None:
+            return self.min_pathogenic_rankscore
+        return settings.ANNOTATION_MIN_PATHOGENIC_RANKSCORE
 
     def get_visible_columns(self, pipeline_type: Optional[VariantAnnotationPipelineType] = None) -> frozenset[str]:
         """ VariantGrid columns this version populates, off the same VEP_COLUMNS table that controls what
@@ -451,13 +495,18 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
             vep_version=self.vep,
             cosmic_version=self.cosmic,
             gnomad4_minor_version=self.gnomad,
-        )
+        ) - self.withheld_licence_restricted_columns
 
     @cached_property
     def visible_columns(self) -> frozenset[str]:
         """ Columns populated by any pipeline on this version - what filter nodes can offer, as they
             work off the version rather than an individual annotation run. """
         return self.get_visible_columns()
+
+    @cached_property
+    def withheld_licence_restricted_columns(self) -> frozenset[str]:
+        """ Licence-restricted data columns this version can't offer (vep_config.withheld_licence_restricted_keys) """
+        return variant_grid_column_ids_for_data_keys(withheld_licence_restricted_keys(self))
 
     @cached_property
     def vep_gene_set_versions(self) -> VepGeneSetVersions:

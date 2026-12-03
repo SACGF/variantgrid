@@ -26,7 +26,6 @@ from typing import (
 )
 
 import django.dispatch
-from datetimeutc.fields import DateTimeUTCField
 from dateutil.tz import gettz
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -99,10 +98,12 @@ from flags.models.models import (
     FlagTypeContext,
 )
 from genes.hgvs import HGVSComponents, HGVSDisplay, HGVSMatcher
+from genes.hgvs.hgvs_converter import HGVSNoRepresentationException
 from genes.models import Gene, GeneSymbol, NoTranscript
 from genes.models.models_gene import AmbiguousGeneSymbolAlias
 from library.cache import clear_cached_property
 from library.django_utils.guardian_permissions_mixin import GuardianPermissionsMixin
+from library.django_utils.model_fields import UTCTimestampField
 from library.guardian_utils import clear_permissions
 from library.log_utils import report_exc_info
 from library.preview_request import PreviewData, PreviewKeyValue, PreviewModelMixin
@@ -275,12 +276,6 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
 
     sample = models.ForeignKey(Sample, null=True, blank=True, on_delete=SET_NULL)
     """ The sample (if any) this classification is linked to """
-
-    # classification_import = models.ForeignKey(ClassificationImport, null=True, on_delete=CASCADE)
-    """
-    provide a value here to later match this record to a variant
-    classification_import has been removed and moved to allele_info
-    """
 
     user = models.ForeignKey(User, on_delete=PROTECT)
     """ The owner of the classification, is somewhat redundant to the evidence_key classified_by, not heavily used """
@@ -463,6 +458,13 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
     def can_create_via_web_form(user: User):
         can_create = settings.CLASSIFICATION_WEB_FORM_CREATE
         return can_create and (user.is_superuser or settings.CLASSIFICATION_WEB_FORM_CREATE_BY_NON_ADMIN)
+
+    def can_reassign_sample(self, user: User) -> bool:
+        """ Moving a record to another sample re-writes its sample-derived evidence, so it is for the head of
+            the (internal) owning lab. Needs a variant, which the genotype fields come from """
+        if not self.variant_id:
+            return False
+        return user.is_superuser or (not self.lab.external and self.lab.is_head(user))
 
     @property
     def variant_coordinate(self):
@@ -1295,8 +1297,9 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
             records = lpv.classificationmodificationsyncrecord_set.filter(success=True)
         return records
 
-    def current_state_validation(self, user: User) -> ValidationMerger:
-        if self.id:
+    def current_state_validation(self, user: User, refresh: bool = True) -> ValidationMerger:
+        """ refresh=False when the record was just loaded (an export) - reloading drops its prefetched relations """
+        if refresh and self.id:
             self.refresh_from_db()
         validations_received = classification_current_state_signal.send(sender=Classification, record=self, user=user)
         multi_errors = ValidationMerger.union_send_responses(validations_received)
@@ -1537,6 +1540,9 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
                 # Transcript missing/invalid in our DB — data issue, not a bug. See #1478.
                 logging.warning("Could not generate c.HGVS for variant %s (%s, transcript %s): %s",
                                 variant, genome_build.name, transcript_id, nt)
+            except HGVSNoRepresentationException:
+                # gene-level variants have no HGVS - display falls back to the submitted HGVS (#2553)
+                pass
             except Exception:
                 # can't map between builds
                 report_exc_info(extra_data={
@@ -1597,8 +1603,8 @@ class ClassificationModification(GuardianPermissionsMixin, EvidenceMixin, CodeVe
 
     classification = models.ForeignKey(Classification, on_delete=CASCADE)
     user = models.ForeignKey(User, on_delete=PROTECT)  # One who did last change, may not be classification.user
-    created = DateTimeUTCField(db_index=True, auto_now_add=True)
-    modified = DateTimeUTCField(auto_now=True)
+    created = UTCTimestampField(db_index=True, auto_now_add=True)
+    modified = UTCTimestampField(auto_now=True)
     source = models.TextField(null=False)
 
     @property

@@ -9,6 +9,19 @@
 	font-weight: 600;
 }
 
+// A whole chromosome's ISCN ("+21"), in the colour of the GAIN / LOSS badge beside it
+.rv-chrom-gain {
+	color: #1a56b8;
+}
+
+.rv-chrom-loss {
+	color: #b3261e;
+}
+
+.rv-chrom-normal {
+	color: #546e7a;
+}
+
 .rv-hgvs {
 	font-family: ui-monospace, Menlo, Consolas, monospace;
 	font-size: 11px;
@@ -64,6 +77,73 @@
 .rv-kind-splice {
 	background: #e0f2f1;
 	color: #00695c;
+}
+
+// A whole chromosome gained or lost - the dup/del colours reversed, so it stands out from a focal SV
+.rv-kind-chrom-loss {
+	background: #b3261e;
+	color: #fdecea;
+}
+
+.rv-kind-chrom-gain {
+	background: #1a56b8;
+	color: #e8f0fe;
+}
+
+.rv-kind-chrom-normal {
+	background: #546e7a;
+	color: #eceff1;
+}
+
+// What kinds of call a VCF or sample holds (snpdb VariantContent, #2759): a chip per kind on the VCF and
+// sample pages and grids, and the dots on an analysis node's VCF chip (analysis_nodes.css). A kind the kind
+// badge above also shows wears that badge's text colour; small variants have no badge, so stay neutral, and
+// CNV - gains and losses together - takes a colour no badge uses
+.variant-content-small { --variant-content-color: #78909c; }
+.variant-content-cnv { --variant-content-color: #ad1457; }
+.variant-content-sv { --variant-content-color: #a15c00; }
+.variant-content-chrom_cn { --variant-content-color: #1a56b8; }
+.variant-content-fusion { --variant-content-color: #5e35b1; }
+.variant-content-gene_cn { --variant-content-color: #b3261e; }
+.variant-content-splice { --variant-content-color: #00695c; }
+
+.variant-contents {
+	display: inline-flex;
+	flex-wrap: wrap;
+	gap: 3px;
+	vertical-align: middle;
+}
+
+.variant-content-chip {
+	padding: 0 6px;
+	border-radius: 8px;
+	background: var(--variant-content-color);
+	color: white;
+	font-size: 11px;
+	line-height: 16px;
+	white-space: nowrap;
+}
+
+// The count joins the end of the chip as a plain box, as the tag counts' .summary-count does
+.variant-content-counted {
+	display: inline-flex;
+	white-space: nowrap;
+
+	.variant-content-chip {
+		border-radius: 8px 0 0 8px;
+	}
+}
+
+.variant-content-count {
+	padding: 0 6px;
+	border: 1px solid #ddd;
+	border-left: none;
+	border-radius: 0 8px 8px 0;
+	background-color: #fafafa;
+	color: #555;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 14px;
 }
 
 table.variantgrid-datatable {
@@ -157,13 +237,19 @@ table.variantgrid-datatable {
 		align-items: center;
 		gap: 4px;
 		min-width: 0;
-		max-width: calc(100% - 16px);  // the arrow's width + margin
+		width: calc(100% - 16px);  // the arrow's width + margin; full width so the IGV icon lines up on the right
 
 		a.rv-label {
 			overflow: hidden;
 			text-overflow: ellipsis;
 			white-space: nowrap;
 			text-decoration: none;
+		}
+
+		// Kept whole at the cell's right edge, so the icons line up down the column. @see VariantGridFormat.representativeVariant
+		a.rv-igv {
+			flex: none;
+			margin-left: auto;
 		}
 	}
 
@@ -533,12 +619,51 @@ table.variantgrid-datatable {
 		}
 	}
 
-	// A row can carry more tags than the column is wide, and the cell clips. Hovering lifts the
-	// whole set out of the clip - over the cells to its right, on the row's hover colour - so the
-	// tags past the edge (and their delete X) can still be read and clicked
+	// A row can carry more tags than the column is wide. Rather than run past the column edge they share
+	// it: every tag is capped at the same width (@see fitGridTags), so long names give way first, and as
+	// the cap narrows past reading a tag is only its colour. Hovering lifts the whole set out of the clip
+	// at full size, over the cells to its right on the row's hover colour, so every name (and its delete
+	// X) can be read and clicked
 	.grid-tags {
-		display: inline-block;
-		vertical-align: top;
+		position: relative;
+		display: flex;
+		overflow: hidden;
+
+		> * {
+			flex: none;
+		}
+
+		> .grid-tag {
+			display: flex;
+			flex-shrink: 1;
+			min-width: 0;
+		}
+	}
+
+	// Each tag at its full width, to see whether they fit
+	.grid-tags-measuring > .grid-tag {
+		flex-shrink: 0;
+	}
+
+	.grid-tags-crowded > .grid-tag {
+		max-width: var(--grid-tag-cap);
+	}
+
+	// The cap is narrower than any name, so every tag is a swatch the cap wide - its colour is set with
+	// !important (@see render_user_tag_styles), so the text goes by size rather than colour
+	:not(:hover) > .grid-tags-compact > .grid-tag {
+		width: var(--grid-tag-cap);
+
+		.user-tag-colored {
+			flex: 1;
+			margin-right: 2px;
+			padding: 0;
+			font-size: 0;
+		}
+
+		.grid-tag-sample-marker {
+			display: none;
+		}
 	}
 
 	td.dt-tags,
@@ -547,9 +672,14 @@ table.variantgrid-datatable {
 			overflow: visible;
 
 			> .grid-tags {
-				position: relative;
 				z-index: 3;
+				width: max-content;
+				overflow: visible;
 				background: #f8f8f8;
+
+				> .grid-tag {
+					max-width: none;
+				}
 			}
 		}
 	}

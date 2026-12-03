@@ -1,14 +1,16 @@
-from functools import cached_property, reduce
+from dataclasses import dataclass
+from functools import reduce
 from typing import Any, Optional, Self
 
-from auditlog.models import AuditlogHistoryField
+from auditlog.models import AuditlogHistoryField, LogEntry
 from auditlog.registry import auditlog
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
 from django.db import models
-from django.db.models import CASCADE, SET_NULL, JSONField, QuerySet
+from django.db.models import CASCADE, SET_NULL, JSONField, Prefetch, QuerySet
 from django.urls import reverse
+from django.utils.functional import cached_property
 from model_utils.models import TimeStampedModel
 
 from annotation.enums import EffectiveDate
@@ -31,6 +33,7 @@ from classification.enums.overlaps_enums import (
     TriageComment,
     TriageDecision,
 )
+from classification.models.classification import Classification
 from classification.models.classification_grouping import ClassificationGrouping
 from classification.models.condition_resolved import ConditionResolved
 from classification.models.evidence_key import EvidenceKeyMap
@@ -136,14 +139,19 @@ class OverlapContribution(TimeStampedModel):
         self.comment = value.to_dict()
 
     @cached_property
-    def last_comment(self) -> AuditSingleChange[TriageComment]:
+    def history_entries(self) -> list[LogEntry]:
+        """ Overlap.objects.with_contributions() prefetches this """
+        return list(self.history.select_related("actor"))
+
+    @cached_property
+    def last_comment(self) -> Optional[AuditSingleChange]:
         # Often want to show the most recent comment made on a Contribution
-        if last_comment := AuditUtils.last_change_for(self, "comment", is_json=True, parser=lambda x: TriageComment.from_dict(x)):
+        history = self.history_entries
+        if last_comment := AuditUtils.last_change_in(history, "comment", is_json=True, parser=TriageComment.from_dict):
             if last_comment.value.count != 0:
                 return last_comment
         if not self.triage_state_obj.status.is_default:
-            if last_triage_change := AuditUtils.last_change_for(self, "triage_state", parser=lambda x: None):
-                return last_triage_change
+            return AuditUtils.last_change_in(history, "triage_state", parser=lambda x: None)
         return None
 
     @property
@@ -257,8 +265,35 @@ class OverlapContribution(TimeStampedModel):
         else:
             raise ValueError(f"Unsupported ValueType {value_type}")
 
+    @classmethod
+    def contributions_for_classification(cls, classification: Classification) -> dict[ClassificationResultValue, Self]:
+        """
+        The OverlapContributions of the classification's grouping, keyed by value_type
+        (a grouping has one OverlapContribution per value_type)
+        """
+        contribution_qs = cls.objects.filter(
+            classification_grouping__classificationgroupingentry__classification=classification
+        )
+        return {ClassificationResultValue(contribution.value_type): contribution for contribution in contribution_qs}
+
 
 auditlog.register(OverlapContribution)
+
+
+class OverlapQuerySet(QuerySet):
+    """ Overlap.objects """
+
+    def with_contributions(self) -> 'OverlapQuerySet':
+        """
+        Loads each overlap's contributions_list (with the groupings' labs and allele info that the c.HGVS columns
+        read) and each contribution's last_comment, so listing many overlaps doesn't query per overlap.
+        Under iterator(chunk_size=...) it prefetches per chunk.
+        next_steps and history_entries must be Django's cached_property: Prefetch(to_attr=...) evaluates a functools one per object
+        """
+        return self.prefetch_related(
+            Prefetch("overlapcontributionnextstep_set", queryset=_next_steps_with_contributions(), to_attr="next_steps"),
+            Prefetch("next_steps__contribution__history", queryset=LogEntry.objects.select_related("actor"), to_attr="history_entries"),
+        )
 
 
 class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
@@ -266,6 +301,8 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
     Overlap is made by composition as making a separate model for each overlap type added a lot of overhead for just isolating a few fields
     """
     history = AuditlogHistoryField()
+
+    objects = OverlapQuerySet.as_manager()
 
     overlap_type = models.TextField(choices=OverlapType.choices)
     value_type = TextFieldChoices(max_length=1, choices_type=ClassificationResultValue)  # type:ClassificationResultValue
@@ -324,6 +361,19 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
         )
 
     @classmethod
+    def single_context_overlaps_for_classification(cls, classification: Classification) -> dict[ClassificationResultValue, Self]:
+        """
+        The valid SINGLE_CONTEXT Overlaps the classification's grouping contributes to, keyed by value_type
+        (a grouping has one testing context, so at most one Overlap per value_type)
+        """
+        overlap_qs = cls.objects.filter(
+            overlap_type=OverlapType.SINGLE_CONTEXT,
+            valid=True,
+            overlapcontributionnextstep__contribution__classification_grouping__classificationgroupingentry__classification=classification
+        )
+        return {ClassificationResultValue(overlap.value_type): overlap for overlap in overlap_qs}
+
+    @classmethod
     def preview_category(cls) -> str:
         return "Overlap"
 
@@ -364,8 +414,8 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
     def hgvses(self) -> list[HGVSDisplay]:
         hgvses = set()
         for entry in self.contributions_list:
-            if cg := entry.classification_grouping:
-                hgvses.add(cg.latest_allele_info.preferred_hgvs_obj())
+            if (cg := entry.classification_grouping) and (hgvs := cg.latest_allele_info.preferred_hgvs_obj()):
+                hgvses.add(hgvs)
         return list(sorted(hgvses))
 
     def hgvs(self, lab: Lab, genome_build: Optional[GenomeBuild] = None) -> HGVSDisplay:
@@ -379,8 +429,9 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
         if lab_picker:
             for contribution in self.contributions_list:
                 if classification_grouping := contribution.classification_grouping:
-                    if classification_grouping.lab_id in lab_picker.lab_ids:
-                        results.add(classification_grouping.latest_allele_info.preferred_hgvs_obj(genome_build))
+                    if classification_grouping.lab_id in lab_picker.lab_ids and \
+                            (hgvs := classification_grouping.latest_allele_info.preferred_hgvs_obj(genome_build)):
+                        results.add(hgvs)
 
         if not results and lab_picker:
             return self.all_hgvs(genome_build=genome_build, lab_picker=None)
@@ -403,6 +454,10 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
         lab_ids = set(self.contributions.values_list('classification_grouping__lab', flat=True))
         return set(Lab.objects.filter(pk__in=lab_ids).all())
 
+    def can_view(self, user_or_group) -> bool:
+        """ Overlaps (and their reviews) are open to every user, as on the overlap page """
+        return True
+
     def post_review_url(self, review: Review) -> str:
         return reverse('action_overlap_review', kwargs={"review_id": review.pk})
 
@@ -419,8 +474,16 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
         ).select_related("classification_grouping__lab__organization")
 
     @cached_property
+    def next_steps(self) -> list['OverlapContributionNextStep']:
+        """ With each contribution's grouping, lab and allele info - Overlap.objects.with_contributions() prefetches this """
+        return list(_next_steps_with_contributions().filter(overlap=self))
+
+    @cached_property
     def contributions_list(self) -> list[OverlapContribution]:
-        return list(sorted(self.contributions.all()))
+        return sorted(
+            next_step.contribution for next_step in self.next_steps
+            if next_step.contribution.contribution_status == OverlapContributionStatus.CONTRIBUTING
+        )
 
     @property
     def has_outstanding_triages(self) -> bool:
@@ -460,13 +523,28 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
         return self.overlap_type == OverlapType.SINGLE_CONTEXT
 
     @property
-    def overlap_status_label(self):
+    def disagreement_label(self) -> str:
+        """ Cross context and somatic clinical significance overlaps have differences, single context ones discordances """
         if self.overlap_type == OverlapType.CROSS_CONTEXT or self.value_type == ClassificationResultValue.SOMATIC_CLINICAL_SIGNIFICANCE:
-            match self.overlap_status:
-                case OverlapStatus.MAJOR_DIFFERENCES: return "Difference"
-                case OverlapStatus.MEDICALLY_SIGNIFICANT: return "Medically significant difference"
-                case _: return self.overlap_status.label
-        return self.overlap_status.label
+            return "Difference"
+        return "Discordance"
+
+    def label_for_status(self, overlap_status: OverlapStatus) -> str:
+        match overlap_status:
+            case OverlapStatus.MAJOR_DIFFERENCES:
+                return self.disagreement_label
+            case OverlapStatus.MEDICALLY_SIGNIFICANT:
+                return f"Medically significant {self.disagreement_label.lower()}"
+            case _:
+                return OverlapStatus(overlap_status).label
+
+    @property
+    def overlap_status_label(self) -> str:
+        return self.label_for_status(self.overlap_status)
+
+    @property
+    def overlap_max_ever_status_label(self) -> str:
+        return self.label_for_status(self.overlap_max_ever_status)
 
     @property
     def testing_contexts_objs(self) -> list[TestingContextBucket]:
@@ -524,28 +602,43 @@ class Overlap(TimeStampedModel, ReviewableModelMixin, PreviewModelMixin):
         parts.append("-".join(t.label for t in self.testing_contexts_objs))
         if tumor_type_category := self.tumor_type_category:
             parts.append(tumor_type_category)
-        return " ".join(parts) + f" : {OverlapStatus(self.overlap_status).label}"
+        return " ".join(parts) + f" : {self.overlap_status_label}"
 
-    def relevant_values(self) -> list[str]:
-        relevant_values = set()
-        for entry in self.contributions.all():
-            if entry.contribution_status == OverlapContributionStatus.CONTRIBUTING:
-                relevant_values.add(entry.effective_value)
+    @dataclass(frozen=True)
+    class RelevantValue:
+        value: str
+        label: Optional[str]
+        is_comparable: bool = True
+
+        def __str__(self) -> str:
+            return self.value
+
+    def relevant_values(self) -> list[RelevantValue]:
+        from classification.services.overlap_calculator import OverlapCalculatorOncPath, OverlapCalculatorClinSig
+        relevant_value_strs = {entry.effective_value for entry in self.contributions_list}
 
         if self.value_type == ClassificationResultValue.ONC_PATH:
-            return list(val.replace('_', '-') for val in EvidenceKeyMap.cached_key(SpecialEKeys.CLINICAL_SIGNIFICANCE).sort_values(relevant_values))
+            return [
+                Overlap.RelevantValue(
+                    value=val.replace('_', '-'),
+                    label=EvidenceKeyMap.cached_key(SpecialEKeys.CLINICAL_SIGNIFICANCE).pretty_value(val),
+                    is_comparable=OverlapCalculatorOncPath.is_comparable_value(val)) for val in EvidenceKeyMap.cached_key(SpecialEKeys.CLINICAL_SIGNIFICANCE).sort_values(relevant_value_strs)]
         elif self.value_type == ClassificationResultValue.SOMATIC_CLINICAL_SIGNIFICANCE:
             tier_1_or_2 = False
-            if "tier_1_or_2" in relevant_values:
-                relevant_values.remove("tier_1_or_2")
+            if "tier_1_or_2" in relevant_value_strs:
+                relevant_value_strs.remove("tier_1_or_2")
                 tier_1_or_2 = True
             somatic_clin_sig_e_key = EvidenceKeyMap.cached_key(SpecialEKeys.SOMATIC_CLINICAL_SIGNIFICANCE)
-            sorted_values = somatic_clin_sig_e_key.sort_values(relevant_values)[::-1]
+            sorted_values = somatic_clin_sig_e_key.sort_values(relevant_value_strs)[::-1]
             if tier_1_or_2:
                 sorted_values.append("tier_1_or_2")
 
-            result = [somatic_clin_sig_e_key.pretty_value(val) for val in sorted_values]
-            return result
+            return [
+                Overlap.RelevantValue(
+                    value=somatic_clin_sig_e_key.pretty_value(val),
+                    label=None,  # tier values are already the right label
+                    is_comparable=OverlapCalculatorClinSig.is_comparable_value(val)) for val in sorted_values
+                ]
         else:
             return []
 
@@ -562,12 +655,19 @@ class OverlapContributionNextStep(TimeStampedModel):
         return f"{self.contribution} ({self.next_step.name})"
 
 
+def _next_steps_with_contributions() -> QuerySet[OverlapContributionNextStep]:
+    return OverlapContributionNextStep.objects.select_related(
+        "contribution__classification_grouping__lab__organization",
+        "contribution__classification_grouping__latest_allele_info__grch37",
+        "contribution__classification_grouping__latest_allele_info__grch38",
+        "contribution__classification_grouping__latest_allele_info__imported_genome_build_patch_version",
+    )
+
+
 class OverlapDiscordanceNotification(TimeStampedModel):
     overlap = models.ForeignKey('Overlap', on_delete=CASCADE)
     old_state = models.JSONField(default=OverlapSnapshot.default_json)
     new_state = models.JSONField(default=OverlapSnapshot.default_json)
-    # Set on a retry of a lab message whose send failed: only this lab is sent it again, and admins aren't
-    lab = models.ForeignKey(Lab, null=True, blank=True, on_delete=CASCADE)
 
     notification_sent_date = models.DateTimeField(null=True, blank=True)
 

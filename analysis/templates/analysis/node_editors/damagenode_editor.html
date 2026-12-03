@@ -1,667 +1,114 @@
 {% extends "analysis/node_editors/grid_editor.html" %}
 {% load js_tags %}
+{% load static %}
 {% block content %}
-<style>
-	.individual-pathogenic-prediction {
-	    display: none;
-	}
-
-	#variant-class-individual {
-	    display: none;
-	    margin-top: 4px;
-	}
-
-	.variant-class-group-classes {
-	    display: flex;
-	    flex-wrap: wrap;
-	    align-items: center;
-	    gap: 2px 10px;
-	    margin-top: 3px;
-	}
-
-	.variant-class-group-classes .label {
-	    min-width: 70px;
-	    color: #6b7280;
-	    font-size: 12px;
-	}
-
-	.variant-class-group-label, .variant-class-label, .variant-class-exclude-label {
-	    margin-right: 10px;
-	    font-weight: normal;
-	    white-space: nowrap;
-	}
-
-	#structural-filter ul {
-	    display: flex;
-	    gap: 12px;
-	    margin: 0;
-	    padding: 0;
-	    list-style: none;
-	}
-
-	#structural-filter label {
-	    margin: 0;
-	    font-weight: normal;
-	    white-space: nowrap;
-	}
-
-	#damage-table th.filter-required,
-	#damage-table td.filter-required {
-	    text-align: center;
-	}
-
-	/* Calibrated ClinGen PP3/BP4 cutoff bands drawn over the raw-score slider track */
-	.cutoff-band {
-	    position: absolute;
-	    top: 50%;
-	    height: 8px;
-	    transform: translateY(-50%);
-	    z-index: 1;
-	    opacity: 0.35;
-	    pointer-events: none;
-	}
-	.cutoff-band-benign {
-	    background-color: #2c7fb8;
-	}
-	.cutoff-band-pathogenic {
-	    background-color: #d7301f;
-	}
-
-	/* Colour the chosen threshold value by which calibrated band it falls in */
-	.slider-value.in-benign {
-	    color: #2c7fb8;
-	}
-	.slider-value.in-pathogenic {
-	    color: #d7301f;
-	}
-	.slider-value.in-intermediate {
-	    color: #888;
-	}
-</style>
+{% comment %}
+    The layout is the node's logic (#2836): every "All of" filter, and at least one "Any of". Each filter's row is
+    rendered once, into the hidden pool; damagenode_editor.js moves the rows that have a value into their group
+    (the filter's _required field) and writes that field back when a row moves, so the form posts what it always has.
+{% endcomment %}
+<script src="{% static 'js/analysis/damagenode_editor.js' %}"></script>
 <script>
-    var columnsVersion = {{ node.columns_version | jsonify }};
-    var showRequiredFilter = {{ node.has_required | jsonify }};
-    var hasIndividualPathogenicPredictions = {{ node.has_individual_pathogenic_predictions | jsonify }};
-    var hasRankscorePredictions = {{ node.has_rankscore_predictions | jsonify }};
-
-    function toggleRequiredFilter() {
-        showRequiredFilter = !showRequiredFilter;
-        if (showRequiredFilter) {
-            $(".filter-required").show();
-        } else {
-            $(".filter-required").hide();
-            // clear them so they don't apply if invisible
-            let frInputs = $("input", ".filter-required");
-            frInputs.prop("checked", false);
-        }
-    }
-
-    function setupVariantClassGroups() {
-        // Group checkboxes are unnamed - they drive the individual (named) checkboxes that get submitted
-        $(".variant-class-group").each(function() {
-            let groupCheckbox = $(this);
-            updateVariantClassGroup(groupCheckbox);
-            groupCheckbox.change(function() {
-                variantClassGroupCheckboxes(groupCheckbox).prop("checked", groupCheckbox.prop("checked"));
-            });
-            variantClassGroupCheckboxes(groupCheckbox).change(function() {
-                updateVariantClassGroup(groupCheckbox);
-            });
-        });
-    }
-
-    function variantClassGroupCheckboxes(groupCheckbox) {
-        return $("#variant-class-individual").find(".variant-class-group-classes[data-group='" +
-                 groupCheckbox.data("group") + "'] input[type=checkbox]");
-    }
-
-    function updateVariantClassGroup(groupCheckbox) {
-        let boxes = variantClassGroupCheckboxes(groupCheckbox);
-        let numChecked = boxes.filter(":checked").length;
-        groupCheckbox.prop("checked", numChecked > 0 && numChecked === boxes.length);
-        groupCheckbox.prop("indeterminate", numChecked > 0 && numChecked < boxes.length);
-    }
-
-    function toggleVariantClasses() {
-        $("#variant-class-individual").toggle();
-    }
-
-    function showIndividualPathogenicPredictions() {
-        // From v4 the rankscores share this class but are split into their own legacy group, so the
-        // main toggle reveals only the non-rankscore (raw-score) rows; rankscores use showRankscores().
-        let rows = $(".individual-pathogenic-prediction");
-        if (columnsVersion >= 4) {
-            rows = rows.not(".rankscore-prediction");
-        }
-        rows.show();
-        $("#show-individual-pathogenic-prediction").hide();
-    }
-
-    function showRankscores() {
-        $(".rankscore-prediction").show();
-        $("#show-rankscore-prediction").hide();
-    }
-
-    // Draw the calibrated PP3/BP4 cutoff bands over a raw-score slider track. The thresholds come
-    // from data-pathogenic-min / data-benign-max (set in DamageNodeForm from the per-tool TOOLS table);
-    // sliders without them (rankscores, splice, cosmic) get no bands.
-    function addCutoffBands(inputSelector, sliderSelector) {
-        let sliderMin = Number(inputSelector.attr("min"));
-        let sliderMax = Number(inputSelector.attr("max"));
-        let range = sliderMax - sliderMin;
-        if (!range) {
-            return;
-        }
-        let benignMax = inputSelector.attr("data-benign-max");
-        if (typeof benignMax !== 'undefined') {
-            let pct = (Number(benignMax) - sliderMin) / range * 100;
-            $('<div class="cutoff-band cutoff-band-benign"></div>')
-                .css({left: 0, width: pct + "%"})
-                .attr("title", "BP4-supporting (benign) ≤ " + benignMax)
-                .prependTo(sliderSelector.parent(".slider-track"));
-        }
-        let pathMin = inputSelector.attr("data-pathogenic-min");
-        if (typeof pathMin !== 'undefined') {
-            let pct = (Number(pathMin) - sliderMin) / range * 100;
-            $('<div class="cutoff-band cutoff-band-pathogenic"></div>')
-                .css({left: pct + "%", width: (100 - pct) + "%"})
-                .attr("title", "PP3-supporting (pathogenic) ≥ " + pathMin)
-                .prependTo(sliderSelector.parent(".slider-track"));
-        }
-    }
-
-    // Colour the chosen threshold readout by which calibrated band it falls in. No-op for sliders
-    // that have no calibrated thresholds, so splice/cosmic/rankscore values keep their default colour.
-    function colourSliderValue(inputSelector, sliderSelector) {
-        let container = sliderSelector.parents(".slider-container");
-        let sliderValue = $(".slider-value", container);
-        sliderValue.removeClass("in-benign in-intermediate in-pathogenic");
-        let benignMax = inputSelector.attr("data-benign-max");
-        let pathMin = inputSelector.attr("data-pathogenic-min");
-        if (typeof benignMax === 'undefined' && typeof pathMin === 'undefined') {
-            return;
-        }
-        let value = inputSelector.val();
-        if (value === '') {
-            return;
-        }
-        let v = Number(value);
-        if (typeof pathMin !== 'undefined' && v >= Number(pathMin)) {
-            sliderValue.addClass("in-pathogenic");
-        } else if (typeof benignMax !== 'undefined' && v <= Number(benignMax)) {
-            sliderValue.addClass("in-benign");
-        } else {
-            sliderValue.addClass("in-intermediate");
-        }
-    }
-
-
-    function setupDamageNodeSlider(inputSelector, sliderSelector, enableInput) {
-        setupSlider(inputSelector, sliderSelector);
-        addCutoffBands(inputSelector, sliderSelector);
-        colourSliderValue(inputSelector, sliderSelector);
-        // setupSlider's own input handler updates inputSelector.val() first, so recolour from it here
-        sliderSelector.on("input", function () {
-            colourSliderValue(inputSelector, sliderSelector);
-        });
-        let sliderVal = inputSelector.val();
-
-        if (enableInput) {
-            let row = enableInput.parents("tr");
-            let filterRequired = $(".filter-required", row);
-            let frInputs = $("input", filterRequired);
-
-            enableInput.change(function () {
-                if ($(this).is(":checked")) {
-                    sliderSelector.prop("disabled", false);
-                    frInputs.prop("disabled", false);
-                    colourSliderValue(inputSelector, sliderSelector);
-                } else {
-                    setVisibleSliderValue(inputSelector, sliderSelector, "");
-                    sliderSelector.val(sliderSelector.attr("min"));
-                    sliderSelector.prop("disabled", true);
-                    inputSelector.val("");
-                    colourSliderValue(inputSelector, sliderSelector);
-                    frInputs.prop("disabled", true);
-                }
-            });
-            if (sliderVal === '') {
-                enableInput.prop("checked", false);
-                frInputs.prop("disabled", true);
-            } else {
-                enableInput.prop("checked", true);
-                frInputs.prop("disabled", false);
-            }
-        }
-
-        sliderSelector.prop("disabled", sliderVal === '');
-    }
-
-
-    $(document).ready(function() {
-        let damageForm = $("form#damage-filter");
-        ajaxForm(damageForm);
-
-        setupVariantClassGroups();
-
-        setupDamageNodeSlider($("#id_splice_min"), $("#splice-slider"), $("input#enable-splice"));
-        setupDamageNodeSlider($("#id_cosmic_count_min"), $("#cosmic-count-slider"), $("input#enable-cosmic-count"));
-        setupDamageNodeSlider($("#id_damage_predictions_min"), $("#damage-predictions-min-slider"), $("input#enable-damage-predictions"));
-
-        {% if node.columns_version == 1 %}
-            setupDamageNodeSlider($("#id_cadd_score_min"), $("#cadd-slider"), $("input#enable-cadd"));
-            setupDamageNodeSlider($("#id_revel_score_min"), $("#revel-slider"), $("input#enable-revel"));
-        {% elif node.columns_version >= 2 %}
-            {% if node.columns_version >= 3 %}
-                setupDamageNodeSlider($("#id_alphamissense_rankscore_min"), $("#alphamissense_rankscore-slider"), $("input#enable-alphamissense_rankscore"));
-            {% endif %}
-
-            setupDamageNodeSlider($("#id_bayesdel_noaf_rankscore_min"), $("#bayesdel_noaf_rankscore-slider"), $("input#enable-bayesdel_noaf_rankscore"));
-            setupDamageNodeSlider($("#id_cadd_raw_rankscore_min"), $("#cadd_raw_rankscore-slider"), $("input#enable-cadd_raw_rankscore"));
-            setupDamageNodeSlider($("#id_clinpred_rankscore_min"), $("#clinpred_rankscore-slider"), $("input#enable-clinpred_rankscore"));
-            setupDamageNodeSlider($("#id_metalr_rankscore_min"), $("#metalr_rankscore-slider"), $("input#enable-metalr_rankscore"));
-            setupDamageNodeSlider($("#id_revel_rankscore_min"), $("#revel_rankscore-slider"), $("input#enable-revel_rankscore"));
-            setupDamageNodeSlider($("#id_vest4_rankscore_min"), $("#vest4_rankscore-slider"), $("input#enable-vest4_rankscore"));
-            {% if node.columns_version >= 4 %}
-                {% for row in form.get_raw_score_rows %}
-                    setupDamageNodeSlider($("#id_{{ row.threshold_field }}"), $("#{{ row.field }}-slider"), $("input#enable-{{ row.field }}"));
-                {% endfor %}
-            {% endif %}
-        {% endif %}
-
-        if (showRequiredFilter) {
-            $(".filter-required").show();
-        }
-        if (hasIndividualPathogenicPredictions) {
-            showIndividualPathogenicPredictions();
-        }
-        if (hasRankscorePredictions) {
-            showRankscores();
-        }
-    });
+    initDamageNodeEditor(Object.assign({{ form.get_editor_options | jsonify }},
+                                       {canEdit: {{ has_write_permission | jsonify }}}));
 </script>
 <div>
-    <div class="editor-help">
-        Shows variants meeting <b>any</b> of the filters below, unless some are made mandatory via 'Required'.
-        Tick the box beside a slider to enable it - that tells "not set" apart from a minimum of 0.
-    </div>
-
 	<form id="damage-filter" method="post" action="{{ request.path }}">
         {% csrf_token %}
         {% for hidden in form.hidden_fields %}
-            {{ hidden }}
+            {% if hidden.name != form.PRESET_FIELD %}{{ hidden }}{% endif %}{# _node_presets.html renders it #}
         {% endfor %}
 
 		{{ form.non_field_errors }}
-        <table class="editor-table" id="damage-table">
-            <tr class="editor-table-head">
-                <th></th>
-                <th></th>
-                <th><a class="hover-link" href="javascript:toggleRequiredFilter()"
-                       title="Show/hide the Required and Allow Null columns. Variants must pass every Required filter, plus at least one of the others">Required</a></th>
-                <th class="collapse filter-required">
-                    <span class="hover-detail" data-toggle="tooltip"
-                          title="For a Required filter, also keep variants the tool has no score for (eg pathogenicity predictors only score non-synonymous SNVs) rather than filtering them out. For Damage predictions, a tool with no prediction is not counted as benign">Allow Null</span>
-                </th>
-            </tr>
-            <tr>
-                <th>{{ form.variant_class.label }}</th>
-                <td>{{ form.variant_class.errors }}
-                    <div id="variant-class-groups">
-                        {% for group_name, subwidgets in form.get_variant_class_groups %}
-                            <label class="variant-class-group-label">
-                                <input type="checkbox" class="variant-class-group" data-group="{{ forloop.counter }}" />
-                                {{ group_name }}
-                            </label>
-                        {% endfor %}
-                        <label class="variant-class-exclude-label" title="Show everything except the selected types">
-                            {{ form.variant_class_exclude }} exclude
-                        </label>
-                        <a class="hover-link" href="javascript:toggleVariantClasses()">Individual variant classes...</a>
+        {% include "analysis/node_editors/_node_presets.html" with form_id="form#damage-filter" %}
+
+        <div id="effect-filter-editor" class="effect-editor{% if not has_write_permission %} effect-editor-readonly{% endif %}">
+            <div class="effect-lead">Keep variants that match</div>
+            {% for group, name in form.GROUPS %}
+                {% if not forloop.first %}<div class="effect-joiner">and</div>{% endif %}
+                <div class="effect-group" data-group="{{ group }}">
+                    <div class="effect-group-head">
+                        <span class="effect-group-name">{{ name }}</span>
+                        <span class="effect-group-hint"></span>
                     </div>
-                    <div id="variant-class-individual">
-                        {% for group_name, subwidgets in form.get_variant_class_groups %}
-                            <div class="variant-class-group-classes" data-group="{{ forloop.counter }}">
-                                <span class="label">{{ group_name }}</span>
-                                {% for subwidget in subwidgets %}
-                                    <label class="variant-class-label">{{ subwidget.tag }} {{ subwidget.choice_label }}</label>
-                                {% endfor %}
-                            </div>
-                        {% endfor %}
-                    </div>
-                </td>
-                <td class="collapse filter-required"> <!-- variant type always restricts --> </td>
-                <td class="collapse filter-required"> <!-- variant_class is non-nullable --> </td>
-            </tr>
-            <tr>
-                <th title="Stored as a symbolic alt with an SVLEN - SVs, CNVs and gene-level events. VEP calls a 1Mb deletion and a 1bp one the same class, so this is a separate question">{{ form.structural.label }}</th>
-                <td>{{ form.structural.errors }}
-                    <div id="structural-filter">{{ form.structural }}</div>
-                </td>
-                <td class="collapse filter-required"> <!-- structural always restricts --> </td>
-                <td class="collapse filter-required"> <!-- structural is non-nullable --> </td>
-            </tr>
-            <tr>
-                <th>{{ form.impact_min.label }}</th>
-                <td>{{ form.impact_min.errors }} {{ form.impact_min }}</td>
-                <td class="collapse filter-required">{{ form.impact_required }}</td>
-                <td class="collapse filter-required"> <!-- impact_min is non-nullable --> </td>
-            </tr>
-            <tr>
-                <th>{{ form.splice_min.label }}</th>
-                <td>{{ form.splice_min.errors }}
-                    <input id="enable-splice"  title="Enable Splicing slider" class="enable-slider" type="checkbox" />
-                    <span class='slider-container'>
-                        <div class="display-flex">
-                            <span class="slider-track"><input type="range" id="splice-slider" class='slider' /></span>
-                            <div class='label slider-value'></div>
-                        </div>
-                        <div class='slider-labels'>
-                            <span class='label min-value left'></span>
-                            <span class='label max-value right'></span>
-                        </div>
-                    </span>
-                </td>
-                <td class="collapse filter-required">{{ form.splice_required }}</td>
-                <td class="collapse filter-required">{{ form.splice_allow_null }}</td>
-            </tr>
-            <tr>
-                <th>{{ form.damage_predictions_min.label }}
-                    <span class="hover-detail" data-toggle="tooltip"
-                          title="{{ node.damage_predictions_description }}">
-                    <i class="far fa-question-circle"></i></span>
-                </th>
-                <td>
-                    {{ form.damage_predictions_min.errors }}
-                    <input id="enable-damage-predictions" title="Enable Damage Predictions slider" class="enable-slider" type="checkbox" />
-                    <span class='slider-container'>
-                        <div class="display-flex">
-                            <span class="slider-track"><input type="range" id="damage-predictions-min-slider" class='slider' /></span>
-                            <div class='label slider-value'></div>
-                        </div>
-                        <div class='slider-labels'>
-                            <span class='label min-value left'></span>
-                            <span class='label max-value right'></span>
-                        </div>
-                    </span>
-                </td>
-                <td class="collapse filter-required">{{ form.damage_predictions_required }}</td>
-                <td class="collapse filter-required">{{ form.damage_predictions_allow_null }}</td>
-            </tr>
-            <tr id="show-individual-pathogenic-prediction">
-                <td colspan="2">
-                    <a class="hover-link" href="javascript:showIndividualPathogenicPredictions()">Show individual pathogenicity predictions</a>
-                </td>
-                <td></td>
-                <td></td>
-            </tr>
-            {% if node.columns_version >= 4 and node.show_rankscore_sliders %}
-                <tr id="show-rankscore-prediction">
-                    <td colspan="2">
-                        <a class="hover-link" href="javascript:showRankscores()">Show rankscores (legacy)</a>
-                    </td>
-                    <td></td>
-                    <td></td>
-                </tr>
-            {% endif %}
-            {% if node.columns_version == 1 %}
-                <tr class="individual-pathogenic-prediction">
-                    <th>{{ form.cadd_score_min.label }}</th>
-                    <td>{{ form.cadd_score_min.errors }}
-                        <input id="enable-cadd" title="Enable CADD slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="cadd-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.cadd_score_required }}</td>
-                    <td class="collapse filter-required">{{ form.cadd_score_allow_null }}</td>
-                </tr>
-                <tr class="individual-pathogenic-prediction">
-                    <th>{{ form.revel_score_min.label }}</th>
-                    <td>{{ form.revel_score_min.errors }}
-                        <input id="enable-revel"  title="Enable Revel slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="revel-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.revel_score_required }}</td>
-                    <td class="collapse filter-required">{{ form.revel_score_allow_null }}</td>
-                </tr>
-            {% elif node.columns_version >= 2 %}
-                {% if node.show_rankscore_sliders %}
-                {% if node.columns_version >= 3 %}
-                    <tr class="individual-pathogenic-prediction rankscore-prediction">
-                        <th>{{ form.alphamissense_rankscore_min.label }}</th>
-                        <td>{{ form.alphamissense_rankscore_min.errors }}
-                            <input id="enable-alphamissense_rankscore"  title="Enable AlphaMissense slider" class="enable-slider" type="checkbox" />
-                            <span class='slider-container'>
-                                <div class="display-flex">
-                                    <span class="slider-track"><input type="range" id="alphamissense_rankscore-slider" class='slider' /></span>
-                                    <div class='label slider-value'></div>
-                                </div>
-                                <div class='slider-labels'>
-                                    <span class='label min-value left'></span>
-                                    <span class='label max-value right'></span>
-                                </div>
-                            </span>
-                        </td>
-                        <td class="collapse filter-required">{{ form.alphamissense_rankscore_required }}</td>
-                        <td class="collapse filter-required">{{ form.alphamissense_rankscore_allow_null }}</td>
-                    </tr>
-                {% endif %}
-                <tr class="individual-pathogenic-prediction rankscore-prediction">
-                    <th>{{ form.bayesdel_noaf_rankscore_min.label }}</th>
-                    <td>{{ form.bayesdel_noaf_rankscore_min.errors }}
-                        <input id="enable-bayesdel_noaf_rankscore"  title="Enable BayesDel slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="bayesdel_noaf_rankscore-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.bayesdel_noaf_rankscore_required }}</td>
-                    <td class="collapse filter-required">{{ form.bayesdel_noaf_rankscore_allow_null }}</td>
-                </tr>
-                <tr class="individual-pathogenic-prediction rankscore-prediction">
-                    <th>{{ form.cadd_raw_rankscore_min.label }}</th>
-                    <td>{{ form.cadd_raw_rankscore_min.errors }}
-                        <input id="enable-cadd_raw_rankscore"  title="Enable CADD slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="cadd_raw_rankscore-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.cadd_raw_rankscore_required }}</td>
-                    <td class="collapse filter-required">{{ form.cadd_raw_rankscore_allow_null }}</td>
-                </tr>
-                <tr class="individual-pathogenic-prediction rankscore-prediction">
-                    <th>{{ form.clinpred_rankscore_min.label }}</th>
-                    <td>{{ form.clinpred_rankscore_min.errors }}
-                        <input id="enable-clinpred_rankscore"  title="Enable ClinPRed slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="clinpred_rankscore-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.clinpred_rankscore_required }}</td>
-                    <td class="collapse filter-required">{{ form.clinpred_rankscore_allow_null }}</td>
-                </tr>
-                <tr class="individual-pathogenic-prediction rankscore-prediction">
-                    <th>{{ form.metalr_rankscore_min.label }}</th>
-                    <td>{{ form.metalr_rankscore_min.errors }}
-                        <input id="enable-metalr_rankscore"  title="Enable MetaLR slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="metalr_rankscore-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.metalr_rankscore_required }}</td>
-                    <td class="collapse filter-required">{{ form.metalr_rankscore_allow_null }}</td>
-                </tr>
-                <tr class="individual-pathogenic-prediction rankscore-prediction">
-                    <th>{{ form.revel_rankscore_min.label }}</th>
-                    <td>{{ form.revel_rankscore_min.errors }}
-                        <input id="enable-revel_rankscore"  title="Enable Revel Rankscore slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="revel_rankscore-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.revel_rankscore_required }}</td>
-                    <td class="collapse filter-required">{{ form.revel_rankscore_allow_null }}</td>
-                </tr>
-                <tr class="individual-pathogenic-prediction rankscore-prediction">
-                    <th>{{ form.vest4_rankscore_min.label }}</th>
-                    <td>{{ form.vest4_rankscore_min.errors }}
-                        <input id="enable-vest4_rankscore"  title="Enable VEST4 Rankscore slider" class="enable-slider" type="checkbox" />
-                        <span class='slider-container'>
-                            <div class="display-flex">
-                                <span class="slider-track"><input type="range" id="vest4_rankscore-slider" class='slider' /></span>
-                                <div class='label slider-value'></div>
-                            </div>
-                            <div class='slider-labels'>
-                                <span class='label min-value left'></span>
-                                <span class='label max-value right'></span>
-                            </div>
-                        </span>
-                    </td>
-                    <td class="collapse filter-required">{{ form.vest4_rankscore_required }}</td>
-                    <td class="collapse filter-required">{{ form.vest4_rankscore_allow_null }}</td>
-                </tr>
-                {% endif %}{# show_rankscore_sliders #}
-                {% if node.columns_version >= 4 %}
-                    {% for row in form.get_raw_score_rows %}
-                        <tr class="individual-pathogenic-prediction">
-                            <th>{{ row.min_field.label }}</th>
-                            <td>{{ row.min_field.errors }}
-                                <input id="enable-{{ row.field }}" title="Enable {{ row.tool.name }} raw slider" class="enable-slider" type="checkbox" />
-                                <span class='slider-container'>
-                                    <div class="display-flex">
-                                        <span class="slider-track"><input type="range" id="{{ row.field }}-slider" class='slider' /></span>
-                                        <div class='label slider-value'></div>
-                                    </div>
-                                    <div class='slider-labels'>
-                                        <span class='label min-value left'></span>
-                                        <span class='label max-value right'></span>
-                                    </div>
+                    <div class="effect-group-rows"></div>
+                    <div class="effect-group-empty"></div>
+                    {% if has_write_permission %}
+                        <div class="effect-add"></div>
+                        <div class="effect-palette" hidden></div>
+                    {% endif %}
+                </div>
+            {% endfor %}
+            <div class="effect-words">
+                <span class="effect-words-label">In words</span>
+                <span class="effect-sentence"></span>
+            </div>
+
+            <div class="effect-filter-pool" hidden>
+                {% for row in form.filter_rows %}
+                    <div class="effect-filter" data-filter="{{ row.filter.key }}">
+                        <span class="effect-filter-conj"></span>
+                        <span class="effect-filter-label"{% if row.filter.help %} title="{{ row.filter.help }}"{% endif %}>{{ row.label }}{% if row.filter.op and not row.multi %} <span class="effect-filter-op">{{ row.filter.op }}</span>{% endif %}</span>
+                        <span class="effect-filter-control">
+                            {% for value in row.values %}
+                                {{ value.field.errors }}
+                                {% if value.slider %}
+                                    <span class="effect-filter-option-group">
+                                        {% if row.multi %}
+                                            {% if not forloop.first %}<span class="effect-value-conj">or</span>{% endif %}
+                                            <label class="effect-filter-option"{% if value.control.help %} title="{{ value.control.help }}"{% endif %}>
+                                                <input type="checkbox" class="effect-slider-enable" data-field="{{ value.field.name }}"> {{ value.control.label }}
+                                            </label>
+                                        {% endif %}
+                                        <span class="slider-container">
+                                            <span class="display-flex">
+                                                <span class="slider-track"><input type="range" class="slider effect-slider" id="{{ value.field.name }}-slider" data-field="{{ value.field.name }}" aria-label="{% if row.multi %}{{ value.control.label }}{% else %}{{ row.label }}{% endif %}"></span>
+                                                <span class="label slider-value"></span>
+                                            </span>
+                                        </span>
+                                        {% if value.control.link_url %}
+                                            <a class="text-muted small" href="{{ value.control.link_url }}" target="_blank" title="{{ value.control.link_title }}">{{ value.control.link_text }}</a>
+                                        {% endif %}
+                                    </span>
+                                {% elif value.choices %}
+                                    <span class="editor-choices">{{ value.field }}</span>
+                                {% elif value.flag %}
+                                    <span class="d-none">{{ value.field }}</span>
+                                {% else %}
+                                    {{ value.field }}
+                                {% endif %}
+                            {% endfor %}
+                            {% if row.allow_null_field %}
+                                <label class="effect-filter-option effect-filter-null">{{ row.allow_null_field }}
+                                    <span class="effect-null-current">{{ row.filter.null_label }}</span>
+                                    {% if row.legacy_null_field %}<span class="effect-null-legacy">{{ row.filter.legacy_null_label }}</span>{% endif %}
+                                </label>
+                            {% endif %}
+                            {% if row.legacy_null_field %}
+                                <span class="d-none">{{ row.legacy_null_field }}</span>
+                                <span class="effect-null-legacy effect-filter-legacy-note editor-help">
+                                    {{ row.filter.legacy_null_note }}
+                                    {% if has_write_permission %}<button type="button" class="effect-add-button effect-null-switch">Switch to "{{ row.filter.null_label }}"</button>{% endif %}
                                 </span>
-                            </td>
-                            <td class="collapse filter-required">{{ row.required_field }}</td>
-                            <td class="collapse filter-required">{{ row.allow_null_field }}</td>
-                        </tr>
-                    {% endfor %}
-                    {% for row in form.get_pred_rows %}
-                        <tr>
-                            <th>{{ row.pred_field.label }}</th>
-                            <td>{{ row.pred_field.errors }} {{ row.pred_field }}</td>
-                            <td class="collapse filter-required">{{ row.required_field }}</td>
-                            <td class="collapse filter-required">{{ row.allow_null_field }}</td>
-                        </tr>
-                    {% endfor %}
-                {% endif %}
-            {% endif %}
-            <tr>
-                <th>{{ form.cosmic_count_min.label }}</th>
-                <td>{{ form.cosmic_count_min.errors }}
-                    <input id="enable-cosmic-count"  title="Enable COSMIC count slider" class="enable-slider" type="checkbox" />
-                    <span class='slider-container'>
-                        <div class="display-flex">
-                            <span class="slider-track"><input type="range" id="cosmic-count-slider" class='slider' /></span>
-                            <div class='label slider-value'></div>
-                        </div>
-                        <div class='slider-labels'>
-                            <span class='label min-value left'></span>
-                            <span class='label max-value right'></span>
-                        </div>
-                    </span>
-                </td>
-                <td class="collapse filter-required">{{ form.cosmic_count_required }}</td>
-                <td class="collapse filter-required"> <!-- cosmic_count is non-nullable --> </td>
-            </tr>
-
-            {% if node.columns_version >= 2 %}
-                <tr>
-                    <th title="Annotation of Loss-of-Function Transcripts - predicts whether a loss-of-function variant is tolerated, or causes recessive or dominant disease. Only high-confidence predictions match">ALoFT</th>
-                    <td>{{ form.aloft.errors }} {{ form.aloft }}</td>
-                    <td class="collapse filter-required">{{ form.aloft_required }}</td>
-                    <td class="collapse filter-required">{{ form.aloft_allow_null }}</td>
-                </tr>
-                <tr>
-                    <th title="Nonsense Mediated Decay Escaping Variant">NMD Escaping variant</th>
-                    <td>{{ form.nmd_escaping_variant.errors }} {{ form.nmd_escaping_variant }}</td>
-                    <td class="collapse filter-required">{{ form.nmd_escaping_variant_required }}</td>
-                    <td class="collapse filter-required"> <!-- nmd_escaping_variant is non-nullable --> </td>
-                </tr>
-                {% if node.columns_version >= 5 %}
-                    <tr>
-                        <th title="Frameshift whose predicted premature termination codon escapes Nonsense Mediated Decay">PTC escapes NMD</th>
-                        <td>{{ form.ptc_nmd_escaping.errors }} {{ form.ptc_nmd_escaping }}</td>
-                        <td class="collapse filter-required">{{ form.ptc_nmd_escaping_required }}</td>
-                        <td class="collapse filter-required"> <!-- ptc_nmd_escaping is non-nullable --> </td>
-                    </tr>
-                {% endif %}
-            {% endif %}
-
-            <tr>
-                <th>{{ form.protein_domain.label }}</th>
-                <td>{{ form.protein_domain.errors }} {{ form.protein_domain }}</td>
-                <td class="collapse filter-required">{{ form.protein_domain_required }}</td>
-                <td class="collapse filter-required"> <!-- protein_domain is non-nullable --> </td>
-            </tr>
-
-            <tr>
-                <th>{{ form.published.label }}</th>
-                <td>{{ form.published.errors }} {{ form.published }}</td>
-                <td class="collapse filter-required">{{ form.published_required }}</td>
-                <td class="collapse filter-required"> <!-- published is non-nullable --> </td>
-            </tr>
-        </table>
+                            {% endif %}
+                        </span>
+                        {% if row.required_field %}<span class="d-none">{{ row.required_field }}</span>{% endif %}
+                        {% if has_write_permission %}
+                            <span class="effect-filter-actions">
+                                {% if row.required_field %}<button type="button" class="effect-action effect-move"></button>{% endif %}
+                                <button type="button" class="effect-action effect-remove" title="Remove" aria-label="Remove {{ row.filter.label }}">&#x2715;</button>
+                            </span>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+            </div>
+        </div>
 
         <div class="editor-note">
-            {% if node.columns_version == 1%}
+            {% if not node.shows_damage_predictions %}
+                This annotation version has no pathogenicity predictor scores, so filters on them aren't offered.
+            {% endif %}
+            {% if node.columns_version == 1 %}
                 Damage, CADD and REVEL only apply to non-synonymous SNVs (ie not indels or intergenic).
             {% else %}
                 Pathogenicity predictions only apply to non-synonymous SNVs (ie not indels or intergenic).

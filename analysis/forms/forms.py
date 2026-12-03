@@ -2,6 +2,8 @@ import itertools
 import operator
 import re
 from collections import defaultdict
+from functools import cached_property
+from typing import Optional
 
 from crispy_forms.bootstrap import FieldWithButtons, StrictButton
 from crispy_forms.layout import Field, Layout
@@ -9,6 +11,7 @@ from dal import forward
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models import Count
 from django.forms import inlineformset_factory
 from django.forms.widgets import TextInput
 
@@ -31,11 +34,12 @@ from analysis.models import (
     FilterNodeItem,
     NodeGraphType,
 )
+from analysis.models.models_analysis import AnalysisVariable
 from analysis.models.nodes.node_types import (
     get_node_class_choices,
-    get_node_types_hash_by_class_name,
     get_nodes_by_classification,
 )
+from analysis.models.nodes.sources.sample_node import SampleNode
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_version import VariantAnnotationVersion
 from genes.models.models_gene import GeneSymbol
@@ -45,6 +49,7 @@ from library.forms import NumberInput, ROFormMixin
 from library.guardian_utils import assign_permission_to_user_and_groups
 from patients.enums import SampleSourceLevel, Sex
 from seqauto.models import EnrichmentKit
+from seqauto.models.models_software import VariantCaller
 from snpdb.forms import UserSettingsGenomeBuildMixin
 from snpdb.models import (
     CustomColumnsCollection,
@@ -150,25 +155,49 @@ class AnalysisTemplateForm(forms.ModelForm):
 
 
 class AutoLaunchAnalysisTemplateForm(forms.ModelForm):
+    REGEX_FIELDS = ("sample_regex", "variant_caller_regex", "vcf_source_regex")
+
     class Meta:
         model = AutoLaunchAnalysisTemplate
-        fields = ("enrichment_kit", "sample_regex")
+        fields = ("enrichment_kit", "sample_regex", "variant_caller_regex", "vcf_source_regex", "launch_level")
         widgets = {
             "enrichment_kit": ModelSelect2(url='enrichment_kit_autocomplete',
                                            attrs={'data-placeholder': 'Enrichment Kit...'}),
-            "sample_regex": forms.TextInput(attrs={
-                "size": 20,
-                "class": "form-control form-control-sm",
-            })
+            "sample_regex": forms.TextInput(attrs={"size": 20, "class": "form-control form-control-sm"}),
+            "variant_caller_regex": forms.TextInput(attrs={"size": 20, "class": "form-control form-control-sm"}),
+            "vcf_source_regex": forms.TextInput(attrs={"size": 20, "class": "form-control form-control-sm"}),
+            "launch_level": forms.Select(attrs={"class": "form-control form-control-sm"}),
         }
 
-    def clean_sample_regex(self):
-        if value := self.cleaned_data.get("sample_regex"):
-            try:
-                re.compile(value)
-            except re.error as e:
-                raise forms.ValidationError(f"RegEx error: {e}")
-        return value
+    def clean(self):
+        cleaned_data = super().clean()
+        for field in self.REGEX_FIELDS:
+            if value := cleaned_data.get(field):
+                try:
+                    re.compile(value)
+                except re.error as e:
+                    self.add_error(field, f"RegEx error: {e}")
+
+        # The run hands the template the sample, or the group at the launch level, through its variable
+        if (launch_level := cleaned_data.get("launch_level")) and self.instance.template_id:
+            variable_field = SampleNode.SOURCE_LEVEL_FIELDS[launch_level]
+            template_analysis = self.instance.template.analysis
+            if not AnalysisVariable.objects.filter(node__analysis=template_analysis, field=variable_field).exists():
+                self.add_error("launch_level", f"The template has no '{variable_field}' variable to launch with")
+        return cleaned_data
+
+    @cached_property
+    def variant_caller_matches(self) -> Optional[list[str]]:
+        """ The variant caller names registered so far that the regex matches, so a typo shows as matching
+            nothing. None when the regex is blank (matches anything) or doesn't compile """
+        if not (regex := self["variant_caller_regex"].value()):
+            return None
+        try:
+            pattern = re.compile(regex)
+        except re.error:
+            return None
+        names = VariantCaller.objects.order_by("name").values_list("name", flat=True).distinct()
+        return [name for name in names if pattern.match(name)]
 
 
 AutoLaunchFormSet = inlineformset_factory(
@@ -282,10 +311,8 @@ class AnalysisForm(forms.ModelForm, ROFormMixin):
 
     def clean_custom_columns_collection(self):
         ccc = self.cleaned_data["custom_columns_collection"]
-        valid_columns = ccc.customcolumn_set.values_list("column__variant_column", flat=True)
-
         fni_qs = FilterNodeItem.objects.filter(filter_node__analysis=self.instance)
-        invalid_items = fni_qs.exclude(field__in=valid_columns)
+        invalid_items = fni_qs.exclude(field__in=ccc.get_variant_columns())
         if invalid_items.exists():
             node_items: dict[AnalysisNode, set] = defaultdict(set)
             for fni in invalid_items.order_by("filter_node"):
@@ -379,32 +406,36 @@ def _family_role_widget() -> forms.Select:
     return forms.Select(attrs={"class": "custom-select custom-select-sm"})
 
 
-def _roles_for_sex(choices, sex: Sex, parent_role_by_sex: dict) -> list:
-    """ A sample's sex rules out the other parent's role - proband and sibling are open to anyone.
-        Roles start blank so no two samples hold the same one until they're picked """
-    if sex in parent_role_by_sex:
-        excluded = {role for other_sex, role in parent_role_by_sex.items() if other_sex != sex}
-        choices = [(value, label) for value, label in choices if value not in excluded]
-    return [BLANK_ROLE, *choices]
-
-
 class FamilyWizardForm(forms.Form):
     """ Give each of a cohort's samples a role in the family, and say which of them are affected.
-        Pass sample_sexes (one Sex per sample, in field order) to keep a female off Father """
+        Pass patient_sexes (one Sex per sample, in field order): a sample is refused the parent role
+        its patient record's sex contradicts (PARENT_ROLE_BY_SEX), as the record is there to be
+        corrected. A sex only guessed from chrX calls refuses nothing - it is warned about client side """
     ROLE_ENUM: type[models.TextChoices]
     SAMPLE_FIELDS: list[str] = []
     PARENT_ROLE_BY_SEX: dict = {}
 
+    # Blank names the family after its members' roles and the cohort
+    name = forms.CharField(required=False, widget=forms.TextInput(attrs={"class": "form-control"}))
     # Only asked for when the patient record and the sample's detected sex disagree
     proband_sex = forms.ChoiceField(choices=[("", "---")] + [(s, Sex(s).label) for s in Sex.FILLED_IN_CHOICES],
                                     required=False, widget=_family_role_widget())
 
-    def __init__(self, *args, sample_sexes=None, **kwargs):
+    def __init__(self, *args, patient_sexes=None, **kwargs):
         super().__init__(*args, **kwargs)
-        sexes = sample_sexes or [Sex.UNKNOWN] * len(self.SAMPLE_FIELDS)
+        sexes = patient_sexes or [Sex.UNKNOWN] * len(self.SAMPLE_FIELDS)
         for field_name, sex in zip(self.SAMPLE_FIELDS, sexes):
             field = self.fields[field_name]
-            field.choices = _roles_for_sex(field.choices, sex, self.PARENT_ROLE_BY_SEX)
+            withheld = self.roles_withheld_for_sex(sex)
+            # Roles start blank so no two samples hold the same one until they're picked
+            field.choices = [BLANK_ROLE, *[(value, label) for value, label in field.choices if value not in withheld]]
+
+    @classmethod
+    def roles_withheld_for_sex(cls, sex: Sex) -> list:
+        """ The other sex's parent role - proband and sibling are open to anyone """
+        if sex not in cls.PARENT_ROLE_BY_SEX:
+            return []
+        return [role for other_sex, role in cls.PARENT_ROLE_BY_SEX.items() if other_sex != sex]
 
     def clean(self):
         cleaned_data = super().clean()
@@ -528,25 +559,43 @@ class AnalysisNodeIssuesFilterForm(forms.Form):
     modified_from = forms.DateField(required=False, widget=NativeDateInput())
     modified_to = forms.DateField(required=False, widget=NativeDateInput())
     error_contains = forms.CharField(required=False)
+    max_nodes = forms.IntegerField(required=False, min_value=1, label="Reload at most",
+                                   widget=forms.NumberInput(attrs={"style": "width: 7em"}))
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['node_class'].choices = [('', 'All'), *get_node_class_choices()]
+        self.num_matching: Optional[int] = None
 
     def get_queryset(self):
-        """ Invalid fields are left out of cleaned_data, so they don't filter """
+        """ What the grid shows and 'Reload matching' reloads. Invalid fields are left out of
+            cleaned_data, so they don't filter.
+            A reload is per analysis, so max_nodes takes whole analyses (oldest first) while they fit -
+            always at least one, so an analysis with more failed nodes than the limit is still reachable.
+            Sets num_matching (failed nodes before the cap) when capping, else leaves it None """
         self.is_valid()
         data = self.cleaned_data
         qs = AnalysisNode.objects.filter(status=NodeStatus.ERROR)
         if node_class := data.get('node_class'):
-            model_name = get_node_types_hash_by_class_name()[node_class]._meta.model_name
-            qs = qs.filter(**{f"{model_name}__isnull": False})
+            qs = qs.filter(node_type=node_class)
         if modified_from := data.get('modified_from'):
             qs = qs.filter(modified__date__gte=modified_from)
         if modified_to := data.get('modified_to'):
             qs = qs.filter(modified__date__lte=modified_to)
         if error_contains := data.get('error_contains'):
             qs = qs.filter(errors__icontains=error_contains)
+
+        if max_nodes := data.get('max_nodes'):
+            analysis_counts = list(qs.order_by().values_list("analysis_id").annotate(Count("pk")).order_by("analysis_id"))
+            self.num_matching = sum(analysis_nodes for _, analysis_nodes in analysis_counts)
+            analysis_ids = []
+            num_nodes = 0
+            for analysis_id, analysis_nodes in analysis_counts:
+                if analysis_ids and num_nodes + analysis_nodes > max_nodes:
+                    break
+                analysis_ids.append(analysis_id)
+                num_nodes += analysis_nodes
+            qs = qs.filter(analysis_id__in=analysis_ids)
         return qs
 
 
@@ -600,3 +649,5 @@ class AnalysisTemplateAutoLaunchForm(forms.Form):
                                             widget=ModelSelect2(url='enrichment_kit_autocomplete',
                                                                 attrs={'data-placeholder': 'Enrichment Kit...'}))
     example_sample_name = forms.CharField(required=False)
+    example_variant_caller = forms.CharField(required=False)
+    example_vcf_source = forms.CharField(required=False)

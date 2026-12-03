@@ -1,3 +1,11 @@
+"""
+snpdb grids: the list pages (VCFs, samples, cohorts, trios/quads/duos, genomic intervals, named collections,
+liftover runs, skipped annotation), each served by a `DatabaseTableView` in snpdb/urls.py, and
+`AbstractVariantGrid`, the base of every variant grid (analysis node grid, All Variants, gene and tag grids).
+Variant grid columns come per user from a CustomColumnsCollection; `get_standard_overrides` layers on renderers and
+formatting. Keep data conversion (eg AF unit to percent) server side: the CSV export doesn't run the JS renderers,
+so a client-side conversion would make it disagree with the grid.
+"""
 import operator
 from collections import defaultdict
 from functools import cached_property, reduce
@@ -26,6 +34,7 @@ from guardian.shortcuts import get_objects_for_user
 
 from annotation.annotation_version_querysets import get_queryset_for_latest_annotation_version
 from annotation.enums import ClinVarReviewStatus
+from annotation.enums.annotation_enums import VEPSkippedReason
 from annotation.models import AnnotationVersion, ManualVariantEntryCollection, VariantAnnotation
 from library.genomics.vcf_enums import INFO_LIFTOVER_SWAPPED_REF_ALT
 from library.unit_percent import get_allele_frequency_formatter
@@ -40,6 +49,7 @@ from snpdb.enums import (
     ImportStatus,
     ProcessingStatus,
     SuperPopulationCode,
+    VariantContent,
     VariantOrigin,
 )
 from snpdb.grid_columns.custom_columns import (
@@ -69,6 +79,14 @@ from snpdb.models import (
     VariantZygosityCountCollection,
 )
 from snpdb.sample_filters import get_sample_ontology_q, get_sample_qc_gene_list_gene_symbol_q
+from snpdb.variant_contents import (
+    VARIANT_CONTENTS_HELP,
+    get_sample_variant_contents,
+    get_vcf_variant_contents,
+    sample_variant_content_exists,
+    variant_contents_chips,
+    vcf_variant_content_exists,
+)
 from snpdb.views.datatable_view import DC, CellData, DatatableConfig, RichColumn, SortOrder
 from uicore.templatetags.js_tags import jsonify_pretty_for_html
 from variantgrid.perm_path import get_visible_url_names
@@ -80,6 +98,13 @@ def render_import_status(cell: CellData) -> JsonDataType:
         import_status = ImportStatus(status)
         return {"icon_css": import_status.icon_css, "label": import_status.label}
     return None
+
+
+def import_status_client_renderer() -> dict[str, Any]:
+    """ RichColumn kwargs drawing an ImportStatus column as its icon, titled with the label the CSV writes,
+        e.g. RichColumn("import_status", **import_status_client_renderer()) """
+    return {"renderer": render_import_status, "client_renderer": "TableFormat.importStatus",
+            "csv_choices": dict(ImportStatus.choices)}
 
 
 def url_if_visible(url_name: str, **kwargs) -> Optional[str]:
@@ -105,7 +130,10 @@ class VCFListColumns(DatatableConfig[VCF]):
             RichColumn(key="date", label="Date", orderable=True, default_sort=SortOrder.DESC, search=False,
                        css_class="text-nowrap", client_renderer='TableFormat.timestamp'),
             RichColumn(key="import_status", label="Import Status", orderable=True, search=False,
-                       renderer=render_import_status, client_renderer='TableFormat.importStatus'),
+                       **import_status_client_renderer()),
+            RichColumn(name="variant_contents", label="Contents", extra_columns=["id"], search=False,
+                       renderer=self._render_variant_contents, client_renderer='TableFormat.variantContents',
+                       header_title=VARIANT_CONTENTS_HELP),
             RichColumn(key="data_archived_date", label="Archived", orderable=True, search=False,
                        css_class="text-nowrap", client_renderer='TableFormat.timestamp'),
             RichColumn(key="genome_build__name", label="Genome Build", orderable=True),
@@ -124,6 +152,14 @@ class VCFListColumns(DatatableConfig[VCF]):
                        renderer=self.render_delete, client_renderer='TableFormat.deleteRow'),
         ]
 
+    def pre_render(self, qs: QuerySet[VCF], rows: list[dict]):
+        super().pre_render(qs, rows)
+        self._page_variant_contents = get_vcf_variant_contents([row["id"] for row in rows])
+
+    def _render_variant_contents(self, cell: CellData) -> JsonDataType:
+        # Presence only - a VCF's counts are sums over its samples
+        return variant_contents_chips(self._page_variant_contents.get(cell["id"]), counts=False)
+
     def get_initial_queryset(self) -> QuerySet[VCF]:
         user_grid_config = UserGridConfig.get(self.user, 'VCFs')
         return VCF.filter_for_user(self.user, group_data=user_grid_config.show_group_data)
@@ -134,6 +170,8 @@ class VCFListColumns(DatatableConfig[VCF]):
         if genome_build_name := self.get_query_param("genome_build_name"):
             genome_build = GenomeBuild.get_name_or_alias(genome_build_name)
             qs = qs.filter(genome_build=genome_build)
+        if (variant_content := self.get_query_param("variant_content")) in VariantContent.values:
+            qs = qs.filter(vcf_variant_content_exists(VariantContent(variant_content)))
         return qs
 
 
@@ -173,7 +211,10 @@ class SamplesListColumns(DatatableConfig[Sample]):
                        search=False,
                        css_class="text-nowrap", client_renderer='TableFormat.timestamp'),
             RichColumn(key="import_status", label="Import Status", orderable=True, search=False,
-                       renderer=render_import_status, client_renderer='TableFormat.importStatus'),
+                       **import_status_client_renderer()),
+            RichColumn(name="variant_contents", label="Contents", extra_columns=["id"], search=False,
+                       renderer=self._render_variant_contents, client_renderer='TableFormat.variantContents',
+                       header_title=VARIANT_CONTENTS_HELP),
             RichColumn(key="vcf__genome_build__name", label="Genome Build", orderable=True),
             RichColumn(key="variants_type", label="Variants Type", orderable=True, search=False,
                        **RichColumn.choices_client_renderer(VariantOrigin.choices)),
@@ -219,6 +260,13 @@ class SamplesListColumns(DatatableConfig[Sample]):
             RichColumn(key="id", name="delete", label="", orderable=False, search=False,
                        renderer=self.render_delete, client_renderer='TableFormat.deleteRow'),
         ]
+
+    def pre_render(self, qs: QuerySet[Sample], rows: list[dict]):
+        super().pre_render(qs, rows)
+        self._page_variant_contents = get_sample_variant_contents([row["id"] for row in rows])
+
+    def _render_variant_contents(self, cell: CellData) -> JsonDataType:
+        return variant_contents_chips(self._page_variant_contents.get(cell["id"]))
 
     @staticmethod
     def _render_age(cell: CellData) -> JsonDataType:
@@ -283,11 +331,14 @@ class SamplesListColumns(DatatableConfig[Sample]):
             qs = qs.filter(vcf__genome_build=genome_build)
         if (variants_type := self.get_query_json("variants_type")) is not None:
             qs = qs.filter(variants_type__in=variants_type)
+        if (variant_content := self.get_query_param("variant_content")) in VariantContent.values:
+            qs = qs.filter(sample_variant_content_exists(VariantContent(variant_content)))
         return qs
 
 
 class AbstractSkippedAnnotationColumns(DatatableConfig[Variant]):
-    """ Shows Variants that VEP was unable to annotate (variantannotation__vep_skipped_reason set).
+    """ Shows Variants that VEP was unable to annotate (variantannotation__vep_skipped_reason set, other than
+        ALWAYS_TOO_LONG - those it is never given, so the VCF import doesn't count them either).
         Subclasses provide a variant source (VCF/Sample - anything with get_variant_qs) via
         _get_variant_source(). """
     grid_name = "Skipped Annotation"
@@ -322,7 +373,8 @@ class AbstractSkippedAnnotationColumns(DatatableConfig[Variant]):
     def get_initial_queryset(self) -> QuerySet[Variant]:
         variant_source, genome_build = self._get_variant_source()
         qs = get_queryset_for_latest_annotation_version(Variant, genome_build)
-        qs = variant_source.get_variant_qs(qs).filter(variantannotation__vep_skipped_reason__isnull=False)
+        unable_to_annotate = [reason for reason in VEPSkippedReason if reason != VEPSkippedReason.ALWAYS_TOO_LONG]
+        qs = variant_source.get_variant_qs(qs).filter(variantannotation__vep_skipped_reason__in=unable_to_annotate)
         return Variant.annotate_variant_string(qs)
 
 
@@ -347,7 +399,7 @@ class CohortListColumns(DatatableConfig[Cohort]):
                        renderer=self.view_primary_key,
                        client_renderer='TableFormat.linkUrl'),
             RichColumn(key='import_status', label='Status', orderable=True,
-                       renderer=render_import_status, client_renderer='TableFormat.importStatus'),
+                       **import_status_client_renderer()),
             RichColumn(key='genome_build__name', label='Genome Build', orderable=True),
             self.user_column(label='User'),
             RichColumn(key='modified', client_renderer='TableFormat.timestamp', orderable=True,
@@ -445,7 +497,7 @@ class GenomicIntervalsListColumns(DatatableConfig[GenomicIntervalsCollection]):
                        renderer=self.view_primary_key,
                        client_renderer='TableFormat.linkUrl'),
             RichColumn(key='import_status', label='Status', orderable=True,
-                       renderer=render_import_status, client_renderer='TableFormat.importStatus'),
+                       **import_status_client_renderer()),
             RichColumn(key='genome_build__name', label='Genome Build', orderable=True),
             self.user_column(label='Uploaded by'),
             RichColumn(key='id', name='delete', label='', orderable=False,
@@ -956,8 +1008,7 @@ class ManualVariantEntryCollectionColumns(DatatableConfig[ManualVariantEntryColl
             RichColumn('id', orderable=True, default_sort=SortOrder.DESC),
             RichColumn('created', client_renderer='TableFormat.timestamp', orderable=True),
             self.user_column(),
-            RichColumn('import_status', orderable=True, renderer=render_import_status,
-                       client_renderer='TableFormat.importStatus'),
+            RichColumn('import_status', orderable=True, **import_status_client_renderer()),
             RichColumn('genome_build', orderable=True),
         ]
 

@@ -48,7 +48,7 @@ class FranklinExportRow(ExportRow):
 
     @export_column("Gene")
     def gene(self):
-        return self.c_hgvs_obj.gene
+        return self.c_hgvs_obj.gene_symbol
 
     @export_column("transcript")
     def transcript(self):
@@ -56,7 +56,7 @@ class FranklinExportRow(ExportRow):
 
     @export_column("DNA")
     def dna(self):
-        return self.c_hgvs_obj.raw_c
+        return self.c_hgvs_obj.nomen
 
     # don't need to provide Chromosome, Position, Ref or Alt when gene, transcript and DNA are provided
 

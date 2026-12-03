@@ -1,3 +1,11 @@
+"""
+The ajax the analysis editor calls: creating, copying, deleting and connecting nodes (`NodeUpdate`), node data,
+versions, status and tasks for the client's polling, variant tags and selection, creating filter children, template
+variables and saving a template version, and candidate search status. A change to the DAG ends with
+`update_analysis`, which queues the celery tasks that reload whatever nodes are now out of date. Node position
+updates save only x/y, so a drag can't overwrite the status a worker wrote meanwhile; a connect re-reads its node
+under the Analysis lock, so two connects to one node can't undo each other.
+"""
 import json
 import logging
 import random
@@ -23,15 +31,16 @@ from analysis.models import (
     TagNode,
     VariantTag,
 )
+from analysis.models.models_analysis import Analysis
 from analysis.models.nodes import node_utils
 from analysis.models.nodes.analysis_node import AnalysisDag, AnalysisEdge, AnalysisNode
 from analysis.models.nodes.filter_child import create_filter_child_node
-from analysis.models.nodes.filters.built_in_filter_node import BuiltInFilterNode
 from analysis.models.nodes.filters.selected_in_parent_node import NodeVariant, SelectedInParentNode
 from analysis.models.nodes.filters.venn_node import VennNode
 from analysis.models.nodes.node_samples_mixin import NodeProband
 from analysis.models.nodes.node_types import get_node_types_hash_by_class_name
 from analysis.models.nodes.node_utils import (
+    cancel_node_tasks,
     get_child_position,
     get_rendering_dict,
     get_toposorted_nodes,
@@ -120,16 +129,21 @@ class NodeUpdate(NodeJSONPostView):
         elif op == "update_connection":
             parent_id = params["parent_id"]
             parent = get_node_subclass_or_non_fatal_exception(request.user, parent_id, write=True)
-            if params.get("remove"):
-                node.remove_parent(parent)
-            else:
-                kwargs = {}
-                if isinstance(node, VennNode):
-                    side = params.get("side")  # Optional for venn
-                    kwargs["side"] = side
+            with transaction.atomic():
+                # The whole row is saved, so re-read it under the lock its save takes - a node read at request
+                # start would write back what a concurrent connect changed, eg the other side of a Venn (#2711)
+                Analysis.objects.select_related(None).select_for_update().get(pk=node.analysis_id)
+                node = AnalysisNode.objects.get_subclass(pk=node.pk)
+                if params.get("remove"):
+                    node.remove_parent(parent)
+                else:
+                    kwargs = {}
+                    if isinstance(node, VennNode):
+                        side = params.get("side")  # Optional for venn
+                        kwargs["side"] = side
 
-                node.add_parent(parent, **kwargs)
-            node.save()
+                    node.add_parent(parent, **kwargs)
+                node.save()
             update_analysis(node.analysis_id)
         else:
             raise ValueError(f"Unknown operation '{op}'")
@@ -179,11 +193,8 @@ def nodes_copy(request, analysis_id):
     nodes_qs = analysis.analysisnode_set.filter(id__in=node_ids).select_subclasses()
     topo_sorted = get_toposorted_nodes(nodes_qs)
 
-    # The copy keeps its parents, so it sits beside the original - across the flow, clear of the shared edges
-    if analysis.analysis_horizontal_mode:
-        copy_x_offset, copy_y_offset = 10, 80
-    else:
-        copy_x_offset, copy_y_offset = 80, 10
+    # Nudge the copy clear of the original - along the flow in horizontal mode, so it reads as the next node
+    copy_x_offset = 80 if analysis.analysis_horizontal_mode else 10
 
     # All or nothing - a failure part way would leave copies with only some of their edges
     with transaction.atomic():
@@ -195,19 +206,22 @@ def nodes_copy(request, analysis_id):
 
                 clone_node = template_node.save_clone()
                 clone_node.x += copy_x_offset
-                clone_node.y += copy_y_offset
+                clone_node.y += 10
                 clone_node.status = NodeStatus.DIRTY
                 clone_node.save()
                 old_new_map[node.id] = clone_node
 
                 clone_node.adjust_cloned_parents(old_new_map)
 
-                # Parents copied alongside are swapped for their copies, the rest are shared with the original.
-                # add_child leaves parents_changed alone, so the clone keeps cloned_from and its counts
+                # Only parents copied alongside are connected (to their copies), so a copy lands free of the
+                # original's graph (#362). add_child leaves parents_changed alone, so a copy with all its
+                # parents keeps cloned_from and its counts; one that lost a parent is a new version without them
                 for parent in parents:
-                    new_parent = old_new_map.get(parent.pk, parent)
-                    new_parent.add_child(clone_node)
-                    edges.append(clone_node.get_connection_data(new_parent))
+                    if new_parent := old_new_map.get(parent.pk):
+                        new_parent.add_child(clone_node)
+                        edges.append(clone_node.get_connection_data(new_parent))
+                    else:
+                        clone_node.remove_parent(parent)
 
                 # Connected via add_child, so the clone's save doesn't revalidate it
                 clone_node.valid = clone_node.is_valid
@@ -228,22 +242,30 @@ def nodes_delete(request, analysis_id):
     node_ids = {int(i) for i in node_ids}
 
     analysis = get_analysis_or_404(request.user, analysis_id, write=True)
-    nodes_qs = analysis.analysisnode_set.filter(id__in=node_ids).select_subclasses()
-    topo_sorted = get_toposorted_nodes(nodes_qs)
 
-    for group in reversed(topo_sorted):
-        for node in group:
-            if node.id not in node_ids:
-                continue  # parent we don't care about
-            # Detach first
-            for kid in node.analysisnode_ptr.children.select_subclasses():
-                kid.remove_parent(node)
-                kid.parents_changed = True
-                kid.save()
+    # Deleting a node drops its cache partitions, which would block behind (or deadlock with) a load reading them
+    cancel_node_tasks(NodeTask.objects.filter(node_version__node__analysis=analysis,
+                                              node_version__node__in=node_ids))
 
-            node.delete()
+    # All or nothing - a failure part way would leave some nodes deleted and children detached from the rest
+    with transaction.atomic():
+        Analysis.objects.select_related(None).select_for_update().get(pk=analysis.pk)
+        nodes_qs = analysis.analysisnode_set.filter(id__in=node_ids).select_subclasses()
+        topo_sorted = get_toposorted_nodes(nodes_qs)
 
-    update_analysis(analysis.pk)
+        for group in reversed(topo_sorted):
+            for node in group:
+                if node.id not in node_ids:
+                    continue  # parent we don't care about
+                # Detach first
+                for kid in node.analysisnode_ptr.children.select_subclasses():
+                    kid.remove_parent(node)
+                    kid.parents_changed = True
+                    kid.save()
+
+                node.delete()
+
+        transaction.on_commit(lambda: update_analysis(analysis.pk))
     return JsonResponse({})
 
 
@@ -393,11 +415,11 @@ def create_extra_filter_child(request, analysis_id, node_id, extra_filters):
         # Re-load so the node name picks up the tags - TagNode.tag_ids is cached from the create() above
         filter_node = TagNode.objects.get(pk=tag_node.pk)
     else:
-        filter_node = BuiltInFilterNode.objects.create(analysis=node.analysis,
-                                                       built_in_filter=extra_filters,
-                                                       x=x,
-                                                       y=y,
-                                                       ready=False)
+        filter_node = AnalysisNode.count_label_node(node.analysis, extra_filters)
+        filter_node.x = x
+        filter_node.y = y
+        filter_node.ready = False
+        filter_node.save()
     filter_node.add_parent(node)
     filter_node.save()
 

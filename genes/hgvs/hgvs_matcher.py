@@ -6,7 +6,9 @@ from functools import lru_cache
 from typing import Optional, Union
 
 from cdot.hgvs import (
+    HGVSInputError,
     VersionStrategy,
+    fix_hgvs,
     rank_transcript_versions,
     rank_transcripts_for_gene,
     warning_messages,
@@ -33,6 +35,7 @@ from genes.models import (
     BadTranscript,
     CdotDataVersion,
     LRGRefSeqGene,
+    MissingTranscript,
     NoTranscript,
     Transcript,
     TranscriptParts,
@@ -44,7 +47,6 @@ from library.cache import timed_cache
 from library.constants import MINUTE_SECS, WEEK_SECS
 from library.log_utils import report_exc_info
 from snpdb.clingen_allele import (
-    ClinGenAlleleAPIException,
     ClinGenAlleleServerException,
     clingen_check_variant_length,
     get_clingen_allele_for_variant_coordinate,
@@ -213,7 +215,7 @@ class HGVSMatcher:
     # Lenient pattern used by hgvs_search.py to extract the c./g. allele from an
     # unparseable HGVS string for error reporting. The transcript is optional.
     HGVS_CLEAN_PATTERN_OPTIONAL_TRANSCRIPT = re.compile(
-        r"^((?P<transcript_prefix>:NR|NM|NC|ENST|LRG|XR)(?P<transcript_value>[0-9_]*)(\.(?P<transcript_version>[0-9]+))?)?([(]?(?P<gene_symbol>[^):\.]{2,8})[)]?)?:?(?P<letter>c|g|n|p)[.]?(?P<nomen>[^:\.]*)$",
+        r"^((?P<transcript_prefix>NR|NM|NC|ENST|LRG|XR)(?P<transcript_value>[0-9_]*(t[0-9]+)?)(\.(?P<transcript_version>[0-9]+))?)?([(]?(?P<gene_symbol>[^):\.]{2,8})[)]?)?:?(?P<letter>c|g|n|p)[.]?(?P<nomen>[^:\.]*)$",
         re.IGNORECASE
     )
 
@@ -228,7 +230,6 @@ class HGVSMatcher:
                  local_resolution=True, clingen_resolution=True, allow_alternative_transcript_version=True):
         self.genome_build = genome_build
         self.allow_alternative_transcript_version = allow_alternative_transcript_version
-        self.attempt_clingen = True  # Set to False if server issues
         self.hgvs_converter = HGVSConverterFactory.factory(genome_build, hgvs_converter_type,
                                                            local_resolution=local_resolution,
                                                            clingen_resolution=clingen_resolution)
@@ -265,9 +266,6 @@ class HGVSMatcher:
             originally_normalized = HgvsOriginallyNormalized(original_hgvs=self.create_hgvs_variant(cleaned_hgvs),
                                                              normalized_hgvs=self.create_hgvs_variant(no_gene_generated))
             return variant_coord, match_ref_allele, originally_normalized
-        except ClinGenAlleleAPIException:
-            self.attempt_clingen = False
-            raise
         except ClinGenAlleleServerException as cga_se:
             # If it's unknown reference we can just retry with another version, other errors are fatal
             if cga_se.is_unknown_reference:
@@ -290,8 +288,6 @@ class HGVSMatcher:
                                                                   ref_type=f"transcript {transcript_reference_sequence}",
                                                                   ref_source="ClinGen Allele Registry")
                             return self._clingen_get_variant_coordinate_matches_reference_and_normalized(hgvs_swapped_ref, match_ref_allele=match_ref_allele)
-
-                self.attempt_clingen = False
             raise
 
     @staticmethod
@@ -331,10 +327,6 @@ class HGVSMatcher:
         """ So we don't keep hammering their server for the same transcript they don't have, we store in Redis
             cache that they don't have that transcript - this expires over time so we'll check again in case
             they updated their references and now have it """
-
-        if not self.attempt_clingen:
-            return False  # Had non-recoverable errors before
-
         key = HGVSMatcher._get_clingen_allele_registry_key(transcript_accession)
         return not cache.get(key)
 
@@ -413,6 +405,10 @@ class HGVSMatcher:
         return self._sort_transcript_converter_types(tv_and_converter_type, version,
                                                      prefer_local=prefer_local, closest=closest)
 
+    def _has_transcript_in_build(self, transcript_accession: str) -> bool:
+        transcript_id, _ = TranscriptVersion.get_transcript_id_and_version(transcript_accession)
+        return TranscriptVersion.objects.filter(genome_build=self.genome_build, transcript_id=transcript_id).exists()
+
     @staticmethod
     def _sort_transcript_converter_types(tv_and_converter_type, version, prefer_local=True, closest=False):
         """ Order (TranscriptVersion, HGVSConverterType) candidates best-first.
@@ -468,10 +464,13 @@ class HGVSMatcher:
                     msg += f"\nGene appears to be \"{hgvs_variant.gene}\""
                 raise ValueError(msg)
 
+            self._raise_cdot_errors(hgvs_string)
             variant_coordinate = None
             hgvs_methods = []
             clingen_unavailable = False
             for tv, potential_converter_type in self.filter_best_transcripts_and_converter_type_by_accession(transcript_accession):
+                method = None
+                clingen_skipped = False
                 used_transcript_accession = tv.accession
                 hgvs_variant.transcript = tv.accession
                 # Ensure that ref is always present so we can give warning about provided reference
@@ -481,7 +480,9 @@ class HGVSMatcher:
                     variant_coordinate, matches_reference, originally_normalized = self.hgvs_converter.hgvs_to_variant_coordinate_reference_match_and_normalized(hgvs_string_for_version, tv)
                 elif potential_converter_type == HGVSConverterType.CLINGEN_ALLELE_REGISTRY:
                     method = HGVSConverterType.CLINGEN_ALLELE_REGISTRY.name
-                    if not clingen_unavailable and self._clingen_allele_registry_ok(tv.accession):
+                    if clingen_unavailable or not self._clingen_allele_registry_ok(tv.accession):
+                        clingen_skipped = True
+                    else:
                         error_message = f"Could not convert \"{hgvs_string}\" using ClinGenAllele Registry"
                         try:
                             variant_coordinate, matches_reference, originally_normalized = self._clingen_get_variant_coordinate_matches_reference_and_normalized(hgvs_string_for_version)
@@ -507,6 +508,8 @@ class HGVSMatcher:
                 if method:
                     if hgvs_string != hgvs_string_for_version:
                         method += f" as \"{hgvs_string_for_version}\""
+                    if clingen_skipped:
+                        method += " - not tried (registry unavailable or doesn't have this transcript)"
                     hgvs_methods.append(method)
 
                 if variant_coordinate:
@@ -524,6 +527,10 @@ class HGVSMatcher:
             if variant_coordinate is None:
                 if error_messages:
                     combined_error_message = "\n".join(sorted(set(error_messages)))
+                elif not self._has_transcript_in_build(transcript_accession):
+                    # Neither we nor ClinGen have it for this build - expected when a transcript isn't in every
+                    # build (eg Ensembl in T2T), so not an error to report
+                    raise MissingTranscript(f"{transcript_accession} is not available for {self.genome_build}")
 
                 if hgvs_methods:
                     attempts = "\n".join(hgvs_methods)
@@ -562,6 +569,15 @@ class HGVSMatcher:
             raise HGVSNomenclatureException(
                 f"'m.' (mitochondrial) HGVS requires the mitochondrial reference, "
                 f"but '{contig_accession}' is not the mitochondrion for {self.genome_build}")
+
+    def _raise_cdot_errors(self, hgvs_string: str):
+        """ Raises cdot's ERROR fixes, such as KIND_REFERENCE_MISMATCH: c. counts from the start codon and n. from
+            the transcript start, so a c. on a non-coding transcript or an n. on a coding one would resolve to
+            another variant (#1946) """
+        try:
+            fix_hgvs(hgvs_string, data_provider=self.hgvs_converter.hdp, raise_on_errors=True)
+        except HGVSInputError as e:
+            raise HGVSNomenclatureException(str(e)) from e
 
     def get_transcript_accession(self, hgvs_string: str) -> str:
         return self.hgvs_converter.get_transcript_accession(hgvs_string)
@@ -647,7 +663,7 @@ class HGVSMatcher:
                                     # regardless of whether we use biocommons or ClinGen to resolve
                                     if gene_symbol := transcript_version.gene_symbol:
                                         hgvs_variant.gene = str(gene_symbol)
-                                    hgvs_method = potential_converter_type
+                                    hgvs_method = self.HGVS_METHOD_CLINGEN_ALLELE_REGISTRY
                         except ClinGenAlleleServerException as cga_se:
                             # If it's unknown reference we can just retry with another version, other errors are fatal
                             if cga_se.is_unknown_reference:

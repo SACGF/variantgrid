@@ -15,8 +15,8 @@ from django.test import TestCase
 from requests import HTTPError, Response
 
 from library.cache import timed_cache
+from library.genomics import format_chrom
 from library.genomics.bed_file import BedFileReader
-from library.log_utils import NotificationBuilder
 from library.unit_percent import (
     convert_from_percent_to_unit,
     convert_from_unit_to_percent,
@@ -34,6 +34,7 @@ from library.utils.color_utils import rgb_contrasting_text, rgb_relative_luminan
 from library.utils.date_utils import calculate_age, parse_yymm, utc_from_timestamp
 from library.utils.file_utils import IteratorFile, file_to_array
 from library.utils.hash_utils import file_sha256sum
+from library.utils.html_utils import sanitize_html
 from library.utils.json_utils import (
     JsonDiffs,
     json_dumps_nan_as_null,
@@ -124,12 +125,6 @@ class TestFormatSignificantDigits(TestCase):
 
     def test_custom_sig_digits(self):
         self.assertEqual(format_significant_digits(3.14159, sig_digits=2), "3.1")
-
-
-class TestSlackMarkdownToHtml(TestCase):
-    def test_emoji_stripped_and_bold_converted(self):
-        self.assertEqual(NotificationBuilder.slack_markdown_to_html(":hospital: This is **bold**"),
-                         "This is <strong>bold</strong>")
 
 
 class TestUtcFromTimestamp(TestCase):
@@ -481,6 +476,18 @@ class TestTimedCache(TestCase):
         second = fn()
         self.assertNotEqual(first, second, "After TTL expiry, function should be re-called")
 
+    def test_kwargs_order_shares_a_key(self):
+        call_count = 0
+
+        @timed_cache()
+        def fn(a=None, b=None):
+            nonlocal call_count
+            call_count += 1
+
+        fn(a=1, b=2)
+        fn(b=2, a=1)
+        self.assertEqual(call_count, 1)
+
     def test_size_limit_evicts_oldest(self):
         call_tracker = []
 
@@ -494,6 +501,17 @@ class TestTimedCache(TestCase):
         fn(3)  # evicts key=1
         fn(1)  # 1 was evicted, must recalculate
         self.assertEqual(call_tracker.count(1), 2)
+
+
+class TestFormatChrom(TestCase):
+    def test_standard_chromosomes(self):
+        self.assertEqual("chrX", format_chrom("x", True))
+        self.assertEqual("MT", format_chrom("chrMT", False))
+        self.assertEqual("chr1", format_chrom("CHR1", True))
+
+    def test_alt_contig_keeps_its_case(self):
+        self.assertEqual("chrUn_KI270302v1", format_chrom("chrUn_KI270302v1", True))
+        self.assertEqual("Un_KI270302v1", format_chrom("chrUn_KI270302v1", False))
 
 
 class TestRgbContrastingText(TestCase):
@@ -554,6 +572,30 @@ class TestFileSha256sum(TestCase):
                              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         finally:
             os.unlink(f.name)
+
+
+class TestSanitizeHtml(TestCase):
+    """ Expected strings are what bleach produced, so swapping it for nh3 (#2449) kept stored messages displaying the same """
+
+    def test_matches_bleach(self):
+        cases = {
+            "<b>bold</b> and <i>it</i>": "<b>bold</b> and <i>it</i>",
+            "<p>c.123<DEL></p>": "<p>c.123&lt;DEL&gt;</p>",
+            "<p>Gene <BRCA1> variant <DUP> &amp; stuff</p>": "<p>Gene &lt;BRCA1&gt; variant &lt;DUP&gt; &amp; stuff</p>",
+            "<script>alert(1)</script>": "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "<p><img src=x onerror=alert(1)></p>": "<p>&lt;img src=x onerror=alert(1)&gt;</p>",
+            '<a href="https://x.org/?b=1&c=2" title="t" onclick="evil()">link</a>': '<a href="https://x.org/?b=1&amp;c=2" title="t">link</a>',
+            '<a href="javascript:alert(1)">bad</a>': "<a>bad</a>",
+            '<span style="color:red" class="x">s</span>': "<span>s</span>",
+            "a < b > c & d": "a &lt; b &gt; c &amp; d",
+            "x <!-- comment --> y": "x  y",
+            "<DIV>upper</DIV>": "<div>upper</div>",
+            "unclosed <b>bold": "unclosed <b>bold</b>",
+            "<DEL": "&lt;DEL",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(str(sanitize_html(text)), expected)
 
 
 class TestRetrieveHttpContentRetries(TestCase):

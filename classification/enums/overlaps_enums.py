@@ -58,7 +58,6 @@ class OverlapContributionStatus(TextChoices):
     CONTRIBUTING = "C", "Contributing"
     NOT_SHARED = "N", "Not-shared"
     NO_VALUE = "X", "No value"
-    NON_COMPARABLE_VALUE = "Z", "Non-comparable value"  # e.g. Risk Factor
 
 
 class TriageStatus(TextChoices):
@@ -118,6 +117,11 @@ class TriageDecision(DataClassJsonMixin):
         if self.amend_value:
             return f"{self.status.label} ({self.amend_value.replace("_", "-")})"
         return self.status.label
+
+    @classmethod
+    def from_dict(cls, kvs: dict, *, infer_missing=False) -> 'TriageDecision':
+        # dataclasses-json's generic decode is ~70x slower, and pages and the overlaps download parse this per access
+        return cls(status=TriageStatus(kvs.get("status", TriageStatus.PENDING)), amend_value=kvs.get("amend_value"))
 
     @staticmethod
     def default_json():

@@ -5,8 +5,10 @@ from django.test import TestCase, override_settings
 
 from analysis.enums import QuadInheritance
 from analysis.models import Analysis, QuadNode
+from analysis.models.nodes.sources.quad_node import QuadCompHet
 from analysis.tests.inheritance_node_mixin import InheritanceNodeTestsMixin
 from annotation.fake_data import get_fake_annotation_version
+from patients.enums import Zygosity, ZygosityRequirement
 from snpdb.fake_data import DEFAULT_GENOTYPE_VALUES, create_fake_quad, make_cohort_genotype
 from snpdb.models import GenomeBuild
 from snpdb.models.models_cohort import CohortGenotypeCollection
@@ -32,11 +34,12 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
     """
     INHERITANCE = QuadInheritance
     NODE_CLASS = QuadNode
-    REQUIRE_PARENT_ZYGOSITY = "require_parent_zygosity"
+    PARENT_ZYGOSITY_REQUIREMENT = "parent_zygosity_requirement"
     # samples_zygosity index: [proband, mother, father, sibling]
     SHARED_ZYGOSITIES = {
         "recessive_v": "OEER",               # sibling=HOM_REF - a carrier is ok, not affected
         "denovo_v": "ERRR",
+        "denovo_father_no_record_v": "ER.R",
         "control_v": "RRRR",
         "unknown_father_v": "OEUR",
         "xlinked_v": "OERR",
@@ -62,8 +65,10 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         cls.quad_aff = create_fake_quad(user, cls.grch37, sibling_affected=True)
         cls.cgc_aff = CohortGenotypeCollection.objects.get(cohort=cls.quad_aff.cohort)
 
-        # Recessive (affected sibling): sibling must have HAS_VARIANT
+        # Recessive (affected sibling): sibling must be HOM_ALT like the proband
         cls.recessive_aff_v = cls._make_variant(cls.cgc_aff, 5000, "OEEO")
+        # ...so a sibling who is only a carrier rules the variant out
+        cls.recessive_sib_het_v = cls._make_variant(cls.cgc_aff, 5500, "OEEE")
         # Same pattern as unaffected-sibling recessive — sibling has HOM_REF, not HAS_VARIANT
         cls.recessive_sib_ref_v = cls._make_variant(cls.cgc_aff, 6000, "OEER")
         # Proband-only variant: proband=HET, others HOM_REF
@@ -73,7 +78,7 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         # Mother-only variant: mother=HET, everyone else HOM_REF
         cls.mother_only_v = cls._make_variant(cls.cgc_aff, 8200, "RERR")
         # Recessive w/ unknown sibling: proband=HOM_ALT, parents=HET, sibling=UNKNOWN.
-        # On the affected-sibling quad the sibling must HAS_VARIANT, so this only passes
+        # On the affected-sibling quad the sibling must be HOM_ALT, so this only passes
         # when sibling zygosity is not required.
         cls.recessive_sib_unknown_v = cls._make_variant(cls.cgc_aff, 8300, "OEEU")
 
@@ -135,39 +140,54 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
 
     # ── Sibling constraint (key distinction vs Trio) ──────────────────────────
 
-    def test_affected_sibling_recessive_matches_sibling_with_variant(self):
-        """Affected-sibling recessive requires sibling to also carry the variant."""
+    def test_affected_sibling_recessive_needs_sibling_homozygous(self):
+        """ An affected sibling has the proband's own genotype - a carrier or REF sibling rules it out """
         node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff)
-        self.assertIn(self.recessive_aff_v.pk, self._filter_variants(node))
+        ids = self._filter_variants(node)
+        self.assertIn(self.recessive_aff_v.pk, ids)
+        self.assertNotIn(self.recessive_sib_het_v.pk, ids)
+        self.assertNotIn(self.recessive_sib_ref_v.pk, ids)
 
-    def test_affected_sibling_recessive_excludes_sibling_without_variant(self):
-        """With sibling_affected=True, a variant where sibling=HOM_REF is excluded."""
-        node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff)
-        self.assertNotIn(self.recessive_sib_ref_v.pk, self._filter_variants(node))
+    def test_affected_sibling_denovo_needs_sibling_to_share_it(self):
+        """ Two affected children sharing a variant neither parent has (#2920) """
+        node = self._make_node(QuadInheritance.DENOVO, quad=self.quad_aff)
+        ids = self._filter_variants(node)
+        self.assertIn(self.mosaic_aff_sibling_het_v.pk, ids)  # ERRE
+        self.assertNotIn(self.proband_only_v.pk, ids)  # ERRR
+
+    def test_unaffected_sibling_denovo_excludes_sibling_carrying_it(self):
+        node = self._make_node(QuadInheritance.DENOVO, quad=self.quad)
+        self.assertNotIn(self.mosaic_sibling_het_v.pk, self._filter_variants(node))  # ERRE
+
+    def test_comp_het_only_filters_an_affected_sibling(self):
+        """ An unaffected sibling may carry either hit, so they aren't held to HET for each (#2920) """
+        for quad, sibling_zyg in [(self.quad, set()), (self.quad_aff, {Zygosity.HET})]:
+            handler = QuadCompHet(self._make_node(QuadInheritance.COMPOUND_HET, quad=quad))
+            self.assertEqual(handler._mum_but_not_dad()[3], sibling_zyg)
+            self.assertEqual(handler._dad_but_not_mum()[3], sibling_zyg)
 
     def test_unaffected_sibling_recessive_includes_sibling_as_carrier(self):
         """With sibling_affected=False, sibling can be a carrier (HOM_REF or HET)."""
         node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad)
         self.assertIn(self.recessive_v.pk, self._filter_variants(node))  # sibling='R' is allowed
 
-    # ── require_sibling_zygosity ──────────────────────────────────────────────
+    # ── sibling_zygosity_requirement ──────────────────────────────────────────
 
-    def test_require_sibling_zygosity_true_excludes_unknown_sibling(self):
-        """Default (require_sibling_zygosity=True) excludes a sibling with no genotype call."""
+    def test_sibling_call_required_excludes_unknown_sibling(self):
         node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff,
-                               require_sibling_zygosity=True)
+                               sibling_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED)
         self.assertNotIn(self.recessive_sib_unknown_v.pk, self._filter_variants(node))
 
-    def test_require_sibling_zygosity_false_includes_unknown_sibling(self):
-        """With require_sibling_zygosity=False, a no-call sibling is allowed through."""
+    def test_sibling_allow_no_call_includes_unknown_sibling(self):
         node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff,
-                               require_sibling_zygosity=False)
+                               sibling_zygosity_requirement=ZygosityRequirement.ALLOW_NO_CALL)
         self.assertIn(self.recessive_sib_unknown_v.pk, self._filter_variants(node))
 
-    def test_require_sibling_zygosity_independent_of_parent_toggle(self):
-        """Requiring sibling zygosity but not parent zygosity still excludes a no-call sibling."""
+    def test_sibling_requirement_independent_of_parent_requirement(self):
+        """Requiring a sibling call but not a parent call still excludes a no-call sibling."""
         node = self._make_node(QuadInheritance.RECESSIVE, quad=self.quad_aff,
-                               require_parent_zygosity=False, require_sibling_zygosity=True)
+                               parent_zygosity_requirement=ZygosityRequirement.ALLOW_NO_CALL,
+                               sibling_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED)
         self.assertNotIn(self.recessive_sib_unknown_v.pk, self._filter_variants(node))
 
     # ── Dominant (mosaic parent) ──────────────────────────────────────────────
@@ -240,12 +260,14 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
         node = self._make_node(QuadInheritance.MOSAIC_PARENT, quad=self.quad_aff)
         self.assertNotIn(self.mosaic_aff_sibling_ref_v.pk, self._filter_variants(node))
 
-    def test_mosaic_require_sibling_zygosity_true_excludes_unknown_sibling(self):
-        node = self._make_node(QuadInheritance.MOSAIC_PARENT, require_sibling_zygosity=True)
+    def test_mosaic_sibling_call_required_excludes_unknown_sibling(self):
+        node = self._make_node(QuadInheritance.MOSAIC_PARENT,
+                               sibling_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED)
         self.assertNotIn(self.mosaic_sibling_unknown_v.pk, self._filter_variants(node))
 
-    def test_mosaic_require_sibling_zygosity_false_includes_unknown_sibling(self):
-        node = self._make_node(QuadInheritance.MOSAIC_PARENT, require_sibling_zygosity=False)
+    def test_mosaic_sibling_allow_no_call_includes_unknown_sibling(self):
+        node = self._make_node(QuadInheritance.MOSAIC_PARENT,
+                               sibling_zygosity_requirement=ZygosityRequirement.ALLOW_NO_CALL)
         self.assertIn(self.mosaic_sibling_unknown_v.pk, self._filter_variants(node))
 
     # ── Validation ────────────────────────────────────────────────────────────
@@ -323,13 +345,96 @@ class TestQuadNodeInheritance(InheritanceNodeTestsMixin, TestCase):
             self.quad_aff.mother_affected = False
             self.quad_aff.save()
 
+    # ── SHARED_BY_ALL_AFFECTED (#2921) ────────────────────────────────────────
+
+    def test_shared_by_all_affected_two_affected_children_keeps_what_a_parent_carries(self):
+        """ [proband, mother, father, sibling] - the list two affected siblings have in common.
+            Dominant wants the unaffected parents REF, so it drops everything inherited """
+        from_mother_v = self._make_variant(self.cgc_aff, 9300, "EERE")
+        from_both_v = self._make_variant(self.cgc_aff, 9400, "OEEO")
+        mixed_zygosity_v = self._make_variant(self.cgc_aff, 9500, "EOEO")
+        parents_ref_v = self._make_variant(self.cgc_aff, 9600, "ERRE")
+        node = self._make_node(QuadInheritance.SHARED_BY_ALL_AFFECTED, quad=self.quad_aff)
+        ids = self._filter_variants(node)
+        for variant in (from_mother_v, from_both_v, mixed_zygosity_v, parents_ref_v):
+            self.assertIn(variant.pk, ids)
+        self.assertEqual("Proband: HET, HOM_ALT, Sibling: HET, HOM_ALT", node._get_method_summary())
+
+        dominant_ids = self._filter_variants(self._make_node(QuadInheritance.DOMINANT, quad=self.quad_aff))
+        self.assertIn(parents_ref_v.pk, dominant_ids)
+        for variant in (from_mother_v, from_both_v, mixed_zygosity_v):
+            self.assertNotIn(variant.pk, dominant_ids)
+
+    def test_shared_by_all_affected_excludes_what_only_one_affected_child_carries(self):
+        ids = self._filter_variants(self._make_node(QuadInheritance.SHARED_BY_ALL_AFFECTED, quad=self.quad_aff))
+        self.assertNotIn(self.proband_only_v.pk, ids)
+        self.assertNotIn(self.recessive_sib_ref_v.pk, ids)  # OEER
+        self.assertNotIn(self.sibling_only_v.pk, ids)
+        self.assertNotIn(self.mother_only_v.pk, ids)
+
+    def test_shared_by_all_affected_unaffected_sibling_is_the_probands_variants(self):
+        sibling_carrier_v = self._make_variant(self.cgc, 9300, "ERRE")
+        sibling_only_v = self._make_variant(self.cgc, 9400, "RRRE")
+        node = self._make_node(QuadInheritance.SHARED_BY_ALL_AFFECTED, quad=self.quad)
+        ids = self._filter_variants(node)
+        self.assertIn(self.denovo_v.pk, ids)     # ERRR
+        self.assertIn(self.recessive_v.pk, ids)  # OEER
+        self.assertIn(sibling_carrier_v.pk, ids)
+        self.assertNotIn(sibling_only_v.pk, ids)
+        self.assertEqual("Proband: HET, HOM_ALT", node._get_method_summary())
+
+    def test_shared_by_all_affected_every_affected_member_counts(self):
+        """ An affected mother joins the two children - the father stays unfiltered """
+        mother_too_v = self._make_variant(self.cgc_aff, 9700, "EEEE")
+        children_only_v = self._make_variant(self.cgc_aff, 9800, "EREE")
+        self.quad_aff.mother_affected = True
+        self.quad_aff.save()
+        try:
+            node = self._make_node(QuadInheritance.SHARED_BY_ALL_AFFECTED, quad=self.quad_aff)
+            ids = self._filter_variants(node)
+            self.assertIn(mother_too_v.pk, ids)
+            self.assertNotIn(children_only_v.pk, ids)
+        finally:
+            self.quad_aff.mother_affected = False
+            self.quad_aff.save()
+
+    def test_shared_by_all_affected_zygosity_requirements_reach_only_the_affected(self):
+        """ quad_aff: sibling affected, parents not - so the sibling's requirement decides a sibling
+            no call, and no parent requirement touches a parent's no call or missing record """
+        sibling_no_call_v = self.recessive_sib_unknown_v  # OEEU
+        parent_no_call_v = self._make_variant(self.cgc_aff, 9900, "EU.E")
+        mode = QuadInheritance.SHARED_BY_ALL_AFFECTED
+        for parent_requirement in ZygosityRequirement:
+            node = self._make_node(mode, quad=self.quad_aff, parent_zygosity_requirement=parent_requirement)
+            ids = self._filter_variants(node)
+            self.assertIn(parent_no_call_v.pk, ids, parent_requirement)
+            self.assertNotIn(sibling_no_call_v.pk, ids, parent_requirement)
+
+        node = self._make_node(mode, quad=self.quad_aff,
+                               sibling_zygosity_requirement=ZygosityRequirement.ALLOW_NO_CALL)
+        ids = self._filter_variants(node)
+        self.assertIn(sibling_no_call_v.pk, ids)
+        self.assertNotIn(self.proband_only_v.pk, ids)  # ERRR - a called REF sibling doesn't share it
+
+        # With the sibling unaffected nothing is asked of their call either
+        unaffected_sibling_no_call_v = self._make_variant(self.cgc, 9900, "ERRU")
+        for sibling_requirement in ZygosityRequirement:
+            node = self._make_node(mode, quad=self.quad, sibling_zygosity_requirement=sibling_requirement)
+            self.assertIn(unaffected_sibling_no_call_v.pk, self._filter_variants(node), sibling_requirement)
+
     # ── Zygosity table ────────────────────────────────────────────────────────
+
+    def test_zygosity_table_unfiltered_member_is_blank(self):
+        """ A member a mode asks nothing of is blank, which the editor draws as '--' in every mode """
+        table = QuadNode.get_zygosity_table_data()
+        for mode in (QuadInheritance.ANY_AFFECTED, QuadInheritance.SHARED_BY_ALL_AFFECTED):
+            self.assertEqual("", table[mode]["mother_unaffected"], mode)
 
     def test_zygosity_table_all_recessive_sibling_varies_with_affected_status(self):
         """ Both branches read the sibling's affected status, so the cell is split like the modes it ORs """
         entry = QuadNode.get_zygosity_table_data()[QuadInheritance.ALL_RECESSIVE]
         self.assertEqual(entry['sibling_unaffected'], "AR: HET, REF\nXLR: HET, REF")
-        self.assertEqual(entry['sibling_affected'], "AR: HET, HOM_ALT\nXLR: HOM_ALT")
+        self.assertEqual(entry['sibling_affected'], "AR: HOM_ALT\nXLR: HOM_ALT")
 
     def test_zygosity_table_mosaic_sibling_varies_with_affected_status(self):
         entry = QuadNode.get_zygosity_table_data()[QuadInheritance.MOSAIC_PARENT]
