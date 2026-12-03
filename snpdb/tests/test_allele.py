@@ -9,36 +9,56 @@ from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_creat
 
 
 class AlleleMergeEdgeCasesTestCase(TestCase):
-    """ Allele.merge's ClinGen rejection branch, and the data a merge moves or leaves behind. """
+    """ What Allele.merge refuses, and the data a merge moves or leaves behind. """
 
-    _clingen_counter = 0
+    @classmethod
+    def setUpTestData(cls):
+        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        cls.grch38 = GenomeBuild.get_name_or_alias("GRCh38")
 
-    def _make_allele_with_clingen(self):
-        AlleleMergeEdgeCasesTestCase._clingen_counter += 1
-        n = AlleleMergeEdgeCasesTestCase._clingen_counter
-        return Allele.objects.create(
-            clingen_allele=ClinGenAllele.objects.create(id=n, api_response={"id": f"CA{n}"})
-        )
+    @staticmethod
+    def _make_allele(variant, genome_build, clingen_id=None) -> Allele:
+        allele = create_mock_allele(variant, genome_build)
+        if clingen_id:
+            allele.clingen_allele = ClinGenAllele.objects.create(id=clingen_id, api_response={"id": f"CA{clingen_id}"})
+            allele.save()
+        return allele
 
-    def test_merge_returns_false_when_both_have_clingen(self):
-        allele_a = self._make_allele_with_clingen()
-        allele_b = self._make_allele_with_clingen()
+    def test_merge_refused_when_different_variants_in_same_build(self):
+        v_a = slowly_create_test_variant("1", 5_000_000, "A", "T", self.grch37)
+        v_b = slowly_create_test_variant("1", 5_100_000, "A", "T", self.grch37)
+        allele_a = self._make_allele(v_a, self.grch37)
+        allele_b = self._make_allele(v_b, self.grch37)
+
         self.assertFalse(allele_a.merge(AlleleConversionTool.BCFTOOLS_LIFTOVER, allele_b))
 
-    def test_failed_merge_leaves_variant_alleles_on_original(self):
-        grch37 = GenomeBuild.get_name_or_alias("GRCh37")
-        allele_a = self._make_allele_with_clingen()
-        allele_b = self._make_allele_with_clingen()
-        v = slowly_create_test_variant("1", 5_000_000, "A", "T", grch37)
-        VariantAllele.objects.create(
-            variant=v, genome_build=grch37, allele=allele_b,
-            origin=AlleleOrigin.IMPORTED_TO_DATABASE,
-            allele_linking_tool=AlleleConversionTool.DBSNP,
-        )
+        self.assertEqual(v_b.variantallele_set.get().allele, allele_b)
 
-        allele_a.merge(AlleleConversionTool.BCFTOOLS_LIFTOVER, allele_b)
+    def test_merge_with_different_clingen_alleles_keeps_ours(self):
+        """ ClinGen has 2 IDs for one change where it places a build's copy on an alt contig or a paralog,
+            so liftover landing on the other allele's variant still merges them (#2954) """
+        v37 = slowly_create_test_variant("15", 83208840, "A", "T", self.grch37)
+        v38 = slowly_create_test_variant("15", 82540089, "A", "T", self.grch38)
+        allele_a = self._make_allele(v38, self.grch38, clingen_id=393409390)
+        allele_b = self._make_allele(v37, self.grch37, clingen_id=491604366)
 
-        self.assertEqual(v.variantallele_set.get().allele, allele_b)
+        self.assertTrue(allele_a.merge(AlleleConversionTool.BCFTOOLS_LIFTOVER, allele_b))
+
+        allele_a.refresh_from_db()
+        self.assertEqual(allele_a.clingen_allele_id, 393409390)
+        self.assertEqual(v37.variantallele_set.get().allele, allele_a)
+        self.assertEqual(v38.variantallele_set.get().allele, allele_a)
+
+    def test_merge_moves_clingen_allele_when_we_have_none(self):
+        v37 = slowly_create_test_variant("1", 5_200_000, "A", "T", self.grch37)
+        v38 = slowly_create_test_variant("1", 5_200_000, "A", "T", self.grch38)
+        allele_a = self._make_allele(v38, self.grch38)
+        allele_b = self._make_allele(v37, self.grch37, clingen_id=1234)
+
+        self.assertTrue(allele_a.merge(AlleleConversionTool.BCFTOOLS_LIFTOVER, allele_b))
+
+        allele_a.refresh_from_db()
+        self.assertEqual(allele_a.clingen_allele_id, 1234)
 
     def test_merge_self_raises(self):
         allele = Allele.objects.create()
