@@ -3,9 +3,8 @@
 from django.test import TestCase
 
 from library.guardian_utils import admin_bot
-from snpdb.enums import AlleleConversionTool, ProcessingStatus
-from snpdb.models import Allele, AlleleLiftover, LiftoverRun
-from snpdb.models.models_clingen_allele import ClinGenAllele
+from snpdb.enums import AlleleConversionTool, AlleleOrigin, ProcessingStatus
+from snpdb.models import AlleleLiftover, LiftoverRun, VariantAllele
 from snpdb.models.models_genome import GenomeBuild
 from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_create_test_variant
 from upload.vcf.bulk_allele_linking_vcf_processor import BulkAlleleLinkingVCFProcessor
@@ -30,11 +29,6 @@ class BulkAlleleLinkingExistingAlleleTest(TestCase):
         self.processor = BulkAlleleLinkingVCFProcessor.__new__(BulkAlleleLinkingVCFProcessor)
         self.processor.liftover = self.liftover
 
-    @staticmethod
-    def _set_clingen_allele(allele: Allele, clingen_id: int):
-        allele.clingen_allele = ClinGenAllele.objects.create(id=clingen_id, api_response={"id": f"CA{clingen_id}"})
-        allele.save()
-
     def _link(self):
         self.processor.link_to_existing_allele(self.allele_liftover, self.grch38_variant.pk, self.existing_allele.pk)
 
@@ -45,8 +39,11 @@ class BulkAlleleLinkingExistingAlleleTest(TestCase):
         self.assertEqual(self.grch37_variant.variantallele_set.get().allele, self.existing_allele)
 
     def test_refused_merge_is_a_failed_liftover(self):
-        self._set_clingen_allele(self.existing_allele, 393409390)
-        self._set_clingen_allele(self.lifted_allele, 491604366)
+        # The existing allele was already lifted over, to the other copy of a duplicated region
+        other_copy = slowly_create_test_variant("15", 82824497, "A", "T", GenomeBuild.grch37())
+        VariantAllele.objects.create(variant=other_copy, genome_build=GenomeBuild.grch37(),
+                                     allele=self.existing_allele, origin=AlleleOrigin.LIFTOVER,
+                                     allele_linking_tool=AlleleConversionTool.CLINGEN_ALLELE_REGISTRY)
 
         self._link()
         self.allele_liftover.save()

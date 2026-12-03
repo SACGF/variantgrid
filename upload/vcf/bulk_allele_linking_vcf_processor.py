@@ -112,7 +112,7 @@ class BulkAlleleLinkingVCFProcessor(BulkMinimalVCFProcessor):
             else:
                 allele_liftover.status = ProcessingStatus.ERROR
                 message += (f" - could not merge {allele_id=} + {existing_allele_id=} as they have different"
-                            f" ClinGen Alleles")
+                            f" variants in the same genome build")
         allele_liftover.error = {AlleleLiftover.ERROR_JSON_MESSAGE_KEY: message}
 
     def merge_alleles(self, allele_1_id, allele_2_id) -> bool:
