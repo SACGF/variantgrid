@@ -10,8 +10,8 @@ from django.db.models.query_utils import Q
 from psycopg.sql import Literal
 
 from library.django_utils.database_utils import run_sql
-from library.django_utils.django_partition import temporary_db_table
-from library.django_utils.django_postgres import model_to_insert_sql, pg_sql_array
+from library.django_utils.django_partition import bulk_create_in_partition, temporary_db_table
+from library.django_utils.django_postgres import pg_sql_array
 from library.log_utils import log_traceback
 from patients.enums import Zygosity
 from snpdb.common_variants import get_common_filter
@@ -284,16 +284,16 @@ def common_variant_classified_task(variant_id, common_filter_id):
         for cgc in common_filter.cohortgenotypecollection_set.all():
             uncommon = cgc.uncommon
             delete_ids = []
+            records = []
             for cg in cgc.cohortgenotype_set.filter(variant=variant):
                 # Because they are in different partitions we can't just update them, need to re-insert and then delete
                 # old ones
                 delete_ids.append(cg.pk)
                 cg.pk = None
                 cg.collection = uncommon
-                insert_sql = model_to_insert_sql([cg], ignore_fields=['id'],
-                                                 db_table=uncommon.get_partition_table())[0]
-                # A concurrent duplicate task may have moved it already, in which case the common row is just removed
-                run_sql(insert_sql + " ON CONFLICT DO NOTHING")
+                records.append(cg)
+            # A concurrent duplicate task may have moved them already, in which case the common rows are just removed
+            bulk_create_in_partition(uncommon, CohortGenotype, "snpdb_cohortgenotype", records, ignore_conflicts=True)
             if delete_ids:
                 delete_ids_by_partition[cgc.get_partition_table()] = delete_ids
 
