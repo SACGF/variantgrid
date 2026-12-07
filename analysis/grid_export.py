@@ -94,7 +94,7 @@ def get_node_export_basename(node: AnalysisNode) -> str:
     name_parts = [label]
     if samples := node.get_samples():
         if len(samples) == 1:
-            name_parts.append(samples[0].name)
+            name_parts.append(_filename_part(samples[0].name))
     name_parts += [f"a{node.analysis.pk}", f"n{node.pk}", f"v{node.version}"]
     for source_key, data_version in sorted(node.live_data_sources.items()):
         source_label = re.sub(r"\W", "", source_key)
