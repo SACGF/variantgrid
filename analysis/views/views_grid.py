@@ -2,6 +2,7 @@ import logging
 from urllib.parse import urlencode
 
 from django.core.cache import cache
+from django.core.exceptions import BadRequest
 from django.http import JsonResponse
 from django.http.response import HttpResponseRedirect
 from django.shortcuts import redirect
@@ -147,7 +148,7 @@ class NodeGridConfig(NodeJSONGetView):
 
 def _check_export_type(export_type: str):
     if export_type not in EXPORT_TYPES:
-        raise ValueError(f"{export_type} must be one of: {EXPORT_TYPES}")
+        raise BadRequest(f"{export_type} must be one of: {EXPORT_TYPES}")
 
 
 def _source_grid_export(request, model, obj_id: int, export_type: str, export_task, generator_name: str):
@@ -178,12 +179,14 @@ def sample_grid_export(request, sample_id, export_type):
 def node_grid_export(request, analysis_id):
     """ Launches (or joins) a Celery export and redirects to the CachedGeneratedFile poll URL, so a big
         node isn't bound by the gunicorn request timeout (issue #1257) """
-    export_type = request.GET["export_type"]
+    export_type = request.GET.get("export_type")
     _check_export_type(export_type)
+    if not (node_id := request.GET.get("node_id")):
+        raise BadRequest("node_id is required")
 
     # Always export the latest version (node.version below) - deliberately don't check the
     # client's version_id, which goes stale whenever the node is updated, eg a tag delete (#789)
-    node = get_node_subclass_or_404(request.user, request.GET["node_id"])
+    node = get_node_subclass_or_404(request.user, node_id)
     canonical_transcript_collection_id = None
     if request.GET.get("use_canonical_transcripts"):
         # Whether to use it or not is set server-side. Just use client to see what they wanted

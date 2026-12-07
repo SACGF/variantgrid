@@ -31,12 +31,15 @@ function getAnalysisDownloadTracker() {
    yet to make a request. Paging and sorting are dropped - the export orders by genome position. */
 function nodeGridExportInfo(analysisId, nodeId, unique_code, export_type, use_canonical_transcripts, caption) {
 	const definition = getNodeGridDefinition(nodeId);
+	const serverParams = definition && definition.serverParams;  // null until the definition has loaded
 	const dataTable = getNodeDataTable(nodeId, unique_code);
+	// A deferred table is built before it makes a request, and DataTables has no params for it until then
+	const ajaxParams = dataTable && dataTable.ajax.params();
 	let gridParams = {};
-	if (dataTable) {
-		gridParams = $.extend({}, dataTable.ajax.params());
-	} else if (definition) {
-		gridParams = $.extend({}, definition.serverParams.postData);
+	if (ajaxParams) {
+		gridParams = $.extend({}, ajaxParams);
+	} else if (serverParams) {
+		gridParams = $.extend({}, serverParams.postData);
 	}
 	delete gridParams['start'];
 	delete gridParams['order[0][column]'];
@@ -47,7 +50,7 @@ function nodeGridExportInfo(analysisId, nodeId, unique_code, export_type, use_ca
 		gridParams['use_canonical_transcripts'] = true;
 	}
 
-	const gridCaption = (definition && definition.serverParams.gridName) || ("Node " + nodeId);
+	const gridCaption = (serverParams && serverParams.gridName) || ("Node " + nodeId);
 	return {
 		nodeId: nodeId,
 		nodeVersion: gridParams['version_id'],
