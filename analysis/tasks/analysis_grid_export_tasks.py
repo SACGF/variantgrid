@@ -162,9 +162,14 @@ def _write_node_to_cached_generated_file(cgf, request, node, basename, export_ty
         open_func = gzip.open
         basename += ".gz"
 
-    media_root_filename = os.path.join(settings.GENERATED_DIR, cgf.generator, str(cgf.pk), basename)
+    export_dir = os.path.normpath(os.path.join(settings.GENERATED_DIR, cgf.generator, str(cgf.pk)))
+    media_root_filename = os.path.normpath(os.path.join(export_dir, basename))
     logging.info("Starting to write %s", media_root_filename)
     try:
+        # nginx serves MEDIA_ROOT without a permission check, so the file is only private inside its own
+        # CachedGeneratedFile directory - whatever text ends up in the basename (SACGF/variantgrid_private#3954)
+        if not media_root_filename.startswith(export_dir + os.sep):
+            raise ValueError(f"Export filename '{basename}' is not inside its directory")
         mk_path_for_file(media_root_filename)
         with open_func(media_root_filename, "wt") as f:
             for chunk in file_iterator:

@@ -497,6 +497,24 @@ class TestNodeExportLaunch(GridExportTestCase):
                 written = [os.path.join(export_dir, name) for name in os.listdir(export_dir)]
                 self.assertEqual(written, [cgf.filename])
 
+    def test_export_refuses_a_filename_outside_its_directory(self):
+        """ Whatever text reaches the basename, nothing is written outside the CachedGeneratedFile's
+            directory - the export fails instead (SACGF/variantgrid_private#3954) """
+        cgf = self._launch_export()
+        task_grid_params = self._grid_params()
+        task_grid_params.pop("version_id")
+        with tempfile.TemporaryDirectory() as generated_dir:
+            with override_settings(GENERATED_DIR=generated_dir), \
+                    mock.patch("analysis.tasks.analysis_grid_export_tasks.get_node_export_basename",
+                          return_value="../../escaped"):
+                export_node_to_downloadable_file.apply(args=(self.node.pk, self.node.version, self.user.pk,
+                                                             "csv", None, task_grid_params),
+                                                       task_id=self.FAKE_TASK_ID)
+                cgf.refresh_from_db()
+                self.assertEqual(cgf.task_status, "FAILURE")
+                written = [name for _, _, names in os.walk(generated_dir) for name in names]
+                self.assertEqual(written, [])
+
     def test_superseded_export_task_does_not_write(self):
         """ A stalled row relaunched under a new task - the original run, if it ever starts, must not also
             write the file """
