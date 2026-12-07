@@ -460,60 +460,50 @@ class TestNodeExportLaunch(GridExportTestCase):
         ctc.filename = ""
         self.assertEqual(get_canonical_transcript_collection_filename_part(ctc), "canonical")
 
-    def test_export_task_writes_plain_csv(self):
+    def _run_export_task(self, generated_dir) -> CachedGeneratedFile:
+        """ Launch through the view, then run the export task it queued, writing under generated_dir """
         cgf = self._launch_export()
         # The view strips version_id from the grid params it hands the task (node.version is authoritative)
         task_grid_params = self._grid_params()
         task_grid_params.pop("version_id")
-        with tempfile.TemporaryDirectory() as generated_dir:
-            with override_settings(GENERATED_DIR=generated_dir):
-                export_node_to_downloadable_file.apply(args=(self.node.pk, self.node.version, self.user.pk,
-                                                             "csv", None, task_grid_params),
-                                                       task_id=self.FAKE_TASK_ID)
-                cgf.refresh_from_db()
-                self.assertEqual(cgf.task_status, "SUCCESS")
-                self.assertEqual(cgf.progress, 1)
-                self.assertTrue(cgf.filename.endswith(".csv"), cgf.filename)
-                with open(cgf.filename, encoding="utf-8") as f:
-                    lines = f.read().splitlines()
-                self.assertEqual(len(lines), self.node.count + 1)  # header
+        with override_settings(GENERATED_DIR=generated_dir):
+            export_node_to_downloadable_file.apply(args=(self.node.pk, self.node.version, self.user.pk,
+                                                         "csv", None, task_grid_params),
+                                                   task_id=self.FAKE_TASK_ID)
+        cgf.refresh_from_db()
+        return cgf
 
-    def test_export_file_stays_in_its_directory_whatever_the_sample_name(self):
-        """ A sample name is user-editable text - a '/' or '..' in it mustn't move the file out of the
-            CachedGeneratedFile's own directory (SACGF/variantgrid_private#3954) """
+    def test_export_task_writes_plain_csv(self):
+        with tempfile.TemporaryDirectory() as generated_dir:
+            cgf = self._run_export_task(generated_dir)
+            self.assertEqual(cgf.task_status, "SUCCESS")
+            self.assertEqual(cgf.progress, 1)
+            self.assertTrue(cgf.filename.endswith(".csv"), cgf.filename)
+            with open(cgf.filename, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            self.assertEqual(len(lines), self.node.count + 1)  # header
+
+    def test_export_file_stays_in_its_directory(self):
+        """ The file is only private inside its CachedGeneratedFile's directory (SACGF/variantgrid_private#3954).
+            A sample name is user-editable text, so a '/' or '..' in it is cleaned out of the filename, and
+            anything else that would take the file out of the directory fails the export """
         self.sample.name = "../../../escaped/SMP5008"
         self.sample.save()
-        cgf = self._launch_export()
-        task_grid_params = self._grid_params()
-        task_grid_params.pop("version_id")
         with tempfile.TemporaryDirectory() as generated_dir:
-            with override_settings(GENERATED_DIR=generated_dir):
-                export_node_to_downloadable_file.apply(args=(self.node.pk, self.node.version, self.user.pk,
-                                                             "csv", None, task_grid_params),
-                                                       task_id=self.FAKE_TASK_ID)
-                cgf.refresh_from_db()
-                self.assertEqual(cgf.task_status, "SUCCESS")
-                export_dir = os.path.join(generated_dir, "export_node_to_downloadable_file", str(cgf.pk))
-                written = [os.path.join(export_dir, name) for name in os.listdir(export_dir)]
-                self.assertEqual(written, [cgf.filename])
+            cgf = self._run_export_task(generated_dir)
+            self.assertEqual(cgf.task_status, "SUCCESS")
+            export_dir = os.path.join(generated_dir, "export_node_to_downloadable_file", str(cgf.pk))
+            written = [os.path.join(export_dir, name) for name in os.listdir(export_dir)]
+            self.assertEqual(written, [cgf.filename])
 
-    def test_export_refuses_a_filename_outside_its_directory(self):
-        """ Whatever text reaches the basename, nothing is written outside the CachedGeneratedFile's
-            directory - the export fails instead (SACGF/variantgrid_private#3954) """
-        cgf = self._launch_export()
-        task_grid_params = self._grid_params()
-        task_grid_params.pop("version_id")
-        with tempfile.TemporaryDirectory() as generated_dir:
-            with override_settings(GENERATED_DIR=generated_dir), \
-                    mock.patch("analysis.tasks.analysis_grid_export_tasks.get_node_export_basename",
-                          return_value="../../escaped"):
-                export_node_to_downloadable_file.apply(args=(self.node.pk, self.node.version, self.user.pk,
-                                                             "csv", None, task_grid_params),
-                                                       task_id=self.FAKE_TASK_ID)
-                cgf.refresh_from_db()
-                self.assertEqual(cgf.task_status, "FAILURE")
-                written = [name for _, _, names in os.walk(generated_dir) for name in names]
-                self.assertEqual(written, [])
+        cgf.delete()
+        basename_patch = mock.patch("analysis.tasks.analysis_grid_export_tasks.get_node_export_basename",
+                                    return_value="../../escaped")
+        with tempfile.TemporaryDirectory() as generated_dir, basename_patch:
+            cgf = self._run_export_task(generated_dir)
+            self.assertEqual(cgf.task_status, "FAILURE")
+            written = [name for _, _, names in os.walk(generated_dir) for name in names]
+            self.assertEqual(written, [])
 
     def test_superseded_export_task_does_not_write(self):
         """ A stalled row relaunched under a new task - the original run, if it ever starts, must not also
