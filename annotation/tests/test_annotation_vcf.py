@@ -15,7 +15,10 @@ from annotation.enums import (
     PathogenicityImpact,
     VariantAnnotationPipelineType,
 )
-from annotation.fake_data import get_fake_annotation_settings_dict, link_fake_gene_annotation_release
+from annotation.fake_data import (
+    get_fake_annotation_settings_dict,
+    link_fake_gene_annotation_release,
+)
 from annotation.models import VariantAnnotation
 from annotation.models.models import VariantTranscriptAnnotation
 from annotation.models.models_annotation_run import AnnotationRun
