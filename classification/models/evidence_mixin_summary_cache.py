@@ -152,14 +152,18 @@ class ClassificationSummaryCalculator:
 
     @cached_property
     def testing_context_bucket(self) -> TestingContextBucket:
+        """ Always agrees with the allele origin (TestingContextBucket.allele_origin), so an unknown allele origin is
+            UNKNOWN even when the testing context evidence names a somatic one """
         # TODO move this information into the testing context evidence key data
-        if self.is_possibly_somatic:
-            if testing_context_value := self.cm.get(SpecialEKeys.TESTING_CONTEXT):
-                return EvidenceKeyMap.cached_key(SpecialEKeys.TESTING_CONTEXT).option_dictionary_property("testing_context_bucket").get(testing_context_value) or TestingContextBucket.OTHER
-            else:
+        match self.allele_origin_bucket:
+            case AlleleOriginBucket.GERMLINE:
+                return TestingContextBucket.GERMLINE.value
+            case AlleleOriginBucket.SOMATIC:
+                if testing_context_value := self.cm.get(SpecialEKeys.TESTING_CONTEXT):
+                    return EvidenceKeyMap.cached_key(SpecialEKeys.TESTING_CONTEXT).option_dictionary_property("testing_context_bucket").get(testing_context_value) or TestingContextBucket.OTHER
+                return TestingContextBucket.SOMATIC_UNKNOWN.value
+            case _:
                 return TestingContextBucket.UNKNOWN.value
-        else:
-            return TestingContextBucket.GERMLINE.value
 
     @cached_property
     def tumor_type_category(self) -> Optional[str]:
