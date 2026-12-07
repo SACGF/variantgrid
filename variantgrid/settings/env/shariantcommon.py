@@ -261,7 +261,7 @@ URLS_NAME_REGISTER.update({  # Disable selected snpdb urls
     "condition_match_test": True,
     "classification_view_metrics": True,
 
-    "vus": True,
+    "vus": False,
 })
 
 PREFER_ALLELE_LINKS = True
