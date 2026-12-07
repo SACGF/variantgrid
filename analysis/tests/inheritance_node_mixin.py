@@ -69,6 +69,25 @@ class InheritanceNodeTestsMixin:
         self.assertNotIn(self.denovo_v.pk, ids)
         self.assertNotIn(self.control_v.pk, ids)
 
+    # ── RECESSIVE_ONE_CARRIER_PARENT (#321) ──────────────────────────────────
+
+    def test_recessive_one_carrier_parent_also_takes_one_ref_parent(self):
+        """ xlinked_v is a HOM_ALT proband with a HET mother and REF father - not Recessive, but one
+            carrier parent is enough here (it isn't restricted to chrX) """
+        ids = self._filter_variants(self._make_node(self.INHERITANCE.RECESSIVE_ONE_CARRIER_PARENT))
+        self.assertIn(self.recessive_v.pk, ids)
+        self.assertIn(self.xlinked_v.pk, ids)
+        self.assertNotIn(self.denovo_v.pk, ids)
+        self.assertNotIn(self.control_v.pk, ids)
+        self.assertNotIn(self.xlinked_v.pk, self._filter_variants(self._make_node(self.INHERITANCE.RECESSIVE)))
+
+    def test_recessive_one_carrier_parent_holds_parents_to_the_zygosity_requirement(self):
+        mode = self.INHERITANCE.RECESSIVE_ONE_CARRIER_PARENT
+        node = self._make_node(mode, **{self.PARENT_ZYGOSITY_REQUIREMENT: ZygosityRequirement.CALL_REQUIRED})
+        self.assertNotIn(self.unknown_father_v.pk, self._filter_variants(node))
+        node = self._make_node(mode, **{self.PARENT_ZYGOSITY_REQUIREMENT: ZygosityRequirement.ALLOW_NO_CALL})
+        self.assertIn(self.unknown_father_v.pk, self._filter_variants(node))
+
     # ── Denovo ────────────────────────────────────────────────────────────────
 
     def test_denovo_matches_denovo_variant(self):
@@ -250,6 +269,13 @@ class InheritanceNodeTestsMixin:
                 self.assertEqual(entry[f'{member.role}_affected'], "HET, HOM_ALT", member.role)
                 self.assertEqual(entry[f'{member.role}_unaffected'], "", member.role)
         self.assertEqual([k for k in entry if k.startswith('other_filters_')], [])
+
+    def test_zygosity_table_recessive_one_carrier_parent_lets_a_parent_be_ref(self):
+        entry = self.NODE_CLASS.get_zygosity_table_data()[self.INHERITANCE.RECESSIVE_ONE_CARRIER_PARENT]
+        self.assertEqual(entry['proband'], "HOM_ALT")
+        for parent in ("mother", "father"):
+            self.assertEqual(entry[parent], "HET, REF")
+            self.assertTrue(entry[f'other_filters_{parent}'], "says one of them has to be HET")
 
     def test_zygosity_table_xlinked_has_chr_x_other_filter(self):
         data = self.NODE_CLASS.get_zygosity_table_data()

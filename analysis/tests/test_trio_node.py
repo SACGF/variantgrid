@@ -301,6 +301,33 @@ class TestTrioNodeInheritance(InheritanceNodeTestsMixin, TestCase):
                 return_value=999999):
             self.assertIsNone(node._get_cached_label_count(BuiltInFilters.TOTAL))
 
+    # ── RECESSIVE_ONE_CARRIER_PARENT (#321) ──────────────────────────────────
+
+    def test_recessive_one_carrier_parent_needs_a_het_parent(self):
+        """ [proband, mother, father] - either parent can be the carrier, not neither """
+        father_carrier_v = self._make_variant(9000, "ORE")
+        no_carrier_v = self._make_variant(9100, "ORR")
+        ids = self._filter_variants(self._make_node(TrioInheritance.RECESSIVE_ONE_CARRIER_PARENT))
+        self.assertIn(father_carrier_v.pk, ids)
+        self.assertNotIn(no_carrier_v.pk, ids)
+
+    def test_recessive_one_carrier_parent_ref_call_required_drops_a_parent_with_no_record(self):
+        """ A cohort merged from separate VCFs stores no record as MISSING - only a called REF is a deletion lead """
+        father_no_record_v = self._make_variant(9200, "OE.")
+        mode = TrioInheritance.RECESSIVE_ONE_CARRIER_PARENT
+        node = self._make_node(mode, parent_zygosity_requirement=ZygosityRequirement.CALL_REQUIRED)
+        self.assertIn(father_no_record_v.pk, self._filter_variants(node))
+        node = self._make_node(mode, parent_zygosity_requirement=ZygosityRequirement.REF_CALL_REQUIRED)
+        self.assertNotIn(father_no_record_v.pk, self._filter_variants(node))
+
+    def test_recessive_one_carrier_parent_counts_live(self):
+        """ No precomputed trio stats bucket is this mode """
+        node = self._make_node(TrioInheritance.RECESSIVE_ONE_CARRIER_PARENT)
+        with mock.patch(
+                "analysis.models.nodes.sources.cohort_node.get_cached_label_count_for_cohort",
+                return_value=999999):
+            self.assertIsNone(node._get_cached_label_count(BuiltInFilters.TOTAL))
+
     # ── Cached label counts vs parent restriction ──────────────────────────────
 
     def test_only_compound_het_takes_a_parent(self):

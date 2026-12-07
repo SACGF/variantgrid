@@ -60,6 +60,7 @@ class SNPMatrix(models.TextChoices):
 class TrioInheritance(models.TextChoices):
     RECESSIVE = 'R', 'Recessive'
     ALL_RECESSIVE = 'A', 'All Recessive (AR + XLR)'
+    RECESSIVE_ONE_CARRIER_PARENT = 'U', 'Recessive (≥1 parent HET)'
     COMPOUND_HET = 'C', 'C. Het'
     DOMINANT = 'D', 'Dominant'
     MOSAIC_PARENT = 'M', 'Dominant (mosaic parent)'
@@ -72,6 +73,7 @@ class TrioInheritance(models.TextChoices):
 class QuadInheritance(models.TextChoices):
     RECESSIVE = 'R', 'Recessive'
     ALL_RECESSIVE = 'A', 'All Recessive (AR + XLR)'
+    RECESSIVE_ONE_CARRIER_PARENT = 'U', 'Recessive (≥1 parent HET)'
     COMPOUND_HET = 'C', 'C. Het'
     DOMINANT = 'D', 'Dominant'
     MOSAIC_PARENT = 'M', 'Dominant (mosaic parent)'
