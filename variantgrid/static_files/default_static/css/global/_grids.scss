@@ -109,7 +109,8 @@ table.as_table {
 	vertical-align: top;
 
 	// Capped so one long tag name can't take the whole cell (and push the X out of the clipped
-	// cell with it) - the full name is in the tag's title
+	// cell with it) - the full name is in the tag's title. The analysis grid fits its tags to the
+	// column instead (@see fitGridTags)
 	.user-tag-colored {
 		display: inline-block;
 		max-width: 130px;
