@@ -102,6 +102,10 @@ Claim sanitising, email validation, PKCE, the escaped (`format_html`) wrong-envi
   (deliberate: Keycloak is authoritative).
 - **Adding an API client in Keycloak needs a setting.** A new client that fetches tokens for the API must be listed in
   `OIDC_API_EXTRA_CLIENT_IDS` (or given an audience mapper to this deployment's client), or every call is a 401.
+  `variantgrid/settings/env/shariantcommon.py` lists `shariant-client-tools`, the client the sync and upload tools use.
+- **The client check does not separate environments for API tokens.** `shariant-client-tools` is one client accepted
+  by every Shariant environment, so its tokens are told apart only by `OIDC_REQUIRED_GROUP`. The check keeps out the
+  other environments' browser clients and anything else in the realm.
 - **The required group is also a lab-less pass.** `OIDC_REQUIRED_GROUP` is itself under `/variantgrid/`, so a user with
   only that group is not refused as "doesn't belong to any labs"; they log in with no lab.
 - `oidc_auth/backend.py:provider_logout` sends a password login (`/accounts/`, `/admin/`), which has no `oidc_id_token`,

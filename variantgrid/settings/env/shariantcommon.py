@@ -92,6 +92,8 @@ REST_FRAMEWORK = {
 }
 
 #OIDC_DRF_AUTH_BACKEND = 'auth.backend.VariantGridOIDCAuthenticationBackend'
+# The Keycloak client labs' sync and upload tools fetch their API tokens from (config/settings_config.json SYNC.shariant)
+OIDC_API_EXTRA_CLIENT_IDS = ['shariant-client-tools']
 
 # OIDC SETTINGS
 USE_OIDC = True
