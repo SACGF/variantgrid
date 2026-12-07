@@ -418,6 +418,36 @@ class AllRecessiveInheritance(AbstractFamilyInheritance):
         return "AR only - the XLR branch needs the mother"
 
 
+class OneCarrierParentRecessiveInheritance(AbstractFamilyInheritance):
+    """ Recessive where one HET parent is enough - the proband is HOM_ALT through uniparental isodisomy
+        or a deletion of the other parent's allele, which reads as REF in that parent (#321). An OR of
+        the family's own Recessive with each parent in turn allowed to lack the variant, so the other
+        members stay in lockstep with Recessive """
+    RECESSIVE: type[SimpleFamilyInheritance]
+    PARENT_ROLES = (MOTHER, FATHER)
+
+    def _side_zygosities(self, carrier_role: str) -> tuple[set, ...]:
+        """ The family's Recessive with every parent but carrier_role also allowed no variant """
+        recessive_zyg = self.RECESSIVE(self.node)._get_member_zygosities()
+        return tuple(zyg | self.NO_VARIANT if member.role in self.PARENT_ROLES and member.role != carrier_role
+                     else zyg
+                     for member, zyg in zip(self.family_shape.members, recessive_zyg))
+
+    def _sides(self) -> list[tuple[set, ...]]:
+        return [self._side_zygosities(role) for role in self.PARENT_ROLES]
+
+    def get_arg_q_dict(self) -> dict[Optional[str], dict[str, Q]]:
+        cgc = self._get_cohort_genotype_collection()
+        combined = reduce(operator.or_, [self._get_zyg_q(cgc, side) for side in self._sides()])
+        return {cgc.cohortgenotype_alias: {str(combined): combined}}
+
+    def get_method(self) -> str:
+        return " OR ".join(f"({self.get_zygosities_method(*side)})" for side in self._sides())
+
+    def get_other_filters_description(self) -> str:
+        return "At least one parent HET"
+
+
 class AnyAffectedInheritance(AbstractFamilyInheritance):
     """Variant present in any affected family member.
 
@@ -538,6 +568,8 @@ def _zygosity_table_row(handler: AbstractFamilyInheritance) -> dict:
             row[role] = f"AR: {fmt(ar_z)}"
             if handler._has_xlinked_branch():
                 row[role] += f"\nXLR: {fmt(xlr_z) or '--'}"
+    elif isinstance(handler, OneCarrierParentRecessiveInheritance):
+        row = {role: fmt(reduce(operator.or_, zygs)) for role, *zygs in zip(roles, *handler._sides())}
     elif isinstance(handler, AbstractMosaicParentInheritance):
         # Only the possibly-mosaic members are filtered on read support, so only their rows say so
         row = {}

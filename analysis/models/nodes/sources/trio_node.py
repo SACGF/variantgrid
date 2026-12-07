@@ -19,6 +19,7 @@ from analysis.models.nodes.family_inheritance import (
     FamilyMember,
     FamilyShape,
     MosaicEitherParentInheritance,
+    OneCarrierParentRecessiveInheritance,
     SharedByAllAffectedInheritance,
     SimpleFamilyInheritance,
     XLinkedRecessiveInheritance,
@@ -60,6 +61,10 @@ class TrioAllRecessive(AllRecessiveInheritance):
     XLINKED_RECESSIVE = XLinkedRecessive
 
 
+class TrioRecessiveOneCarrierParent(OneCarrierParentRecessiveInheritance):
+    RECESSIVE = Recessive
+
+
 class CompHet(AbstractCompHetInheritance):
     def _mum_but_not_dad(self):
         return {Zygosity.HET}, self.NO_VARIANT, {Zygosity.HET}
@@ -96,6 +101,7 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
         TrioInheritance.COMPOUND_HET: CompHet,
         TrioInheritance.RECESSIVE: Recessive,
         TrioInheritance.ALL_RECESSIVE: TrioAllRecessive,
+        TrioInheritance.RECESSIVE_ONE_CARRIER_PARENT: TrioRecessiveOneCarrierParent,
         TrioInheritance.DOMINANT: Dominant,
         TrioInheritance.MOSAIC_PARENT: MosaicParent,
         TrioInheritance.DENOVO: Denovo,
@@ -174,6 +180,8 @@ class TrioNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
             "member (collapsing to proband alone if no parent is affected). "
             "'Shared by all affected' returns the variants every affected member carries, whatever "
             "the unaffected members have. "
+            "'Recessive (≥1 parent HET)' also takes a HOM_ALT proband with one parent REF - uniparental "
+            "isodisomy, or a deletion of that parent's allele. "
             "'Dominant (mosaic parent)' looks for parental alt reads at a low allele frequency, "
             "so it catches a mosaic parent the germline caller wrote off as 0/0."
         )

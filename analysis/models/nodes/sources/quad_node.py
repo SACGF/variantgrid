@@ -16,6 +16,7 @@ from analysis.models.nodes.family_inheritance import (
     FamilyMember,
     FamilyShape,
     MosaicEitherParentInheritance,
+    OneCarrierParentRecessiveInheritance,
     SharedByAllAffectedInheritance,
     SimpleFamilyInheritance,
     XLinkedRecessiveInheritance,
@@ -63,6 +64,10 @@ class QuadXLinkedRecessive(XLinkedRecessiveInheritance):
 class QuadAllRecessive(AllRecessiveInheritance):
     RECESSIVE = QuadRecessive
     XLINKED_RECESSIVE = QuadXLinkedRecessive
+
+
+class QuadRecessiveOneCarrierParent(OneCarrierParentRecessiveInheritance):
+    RECESSIVE = QuadRecessive
 
 
 class QuadCompHet(AbstractCompHetInheritance):
@@ -113,6 +118,7 @@ class QuadNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
         QuadInheritance.COMPOUND_HET:      QuadCompHet,
         QuadInheritance.RECESSIVE:         QuadRecessive,
         QuadInheritance.ALL_RECESSIVE:     QuadAllRecessive,
+        QuadInheritance.RECESSIVE_ONE_CARRIER_PARENT: QuadRecessiveOneCarrierParent,
         QuadInheritance.DOMINANT:          QuadDominant,
         QuadInheritance.MOSAIC_PARENT:     QuadMosaicParent,
         QuadInheritance.DENOVO:            QuadDenovo,
@@ -179,6 +185,8 @@ class QuadNode(FamilyInheritanceNodeMixin, AbstractCohortBasedNode):
             "member (collapsing to proband alone if no other member is affected). "
             "'Shared by all affected' returns the variants every affected member carries, whatever "
             "the unaffected members have. "
+            "'Recessive (≥1 parent HET)' also takes a HOM_ALT proband with one parent REF - uniparental "
+            "isodisomy, or a deletion of that parent's allele. "
             "'Dominant (mosaic parent)' looks for parental alt reads at a low allele frequency, "
             "so it catches a mosaic parent the germline caller wrote off as 0/0."
         )
