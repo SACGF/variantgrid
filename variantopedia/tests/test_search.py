@@ -7,6 +7,7 @@ from genes.models import Gene, GeneSymbol, Transcript, TranscriptVersion
 from library.genomics.vcf_enums import VCFSymbolicAllele
 from snpdb.fake_data import create_fake_duo, create_fake_quad, create_fake_trio
 from snpdb.models import ClinGenAllele, Duo, GenomeBuild, Quad, Trio, Variant, VariantCoordinate
+from snpdb.models.models_variant import abbreviate_variant_coordinate
 from snpdb.search import search_data
 from snpdb.tests.utils.vcf_testing_utils import (
     slowly_create_test_variant,
@@ -65,8 +66,18 @@ class TestSearch(TestCase):
             with self.subTest(search_string):
                 self._assert_found_of_type(search_data(self.user, search_string, False), variant,
                                            Variant.preview_category())
-        for search_string in ["monosomy 21", "-21"]:
-            self.assertFalse(search_data(self.user, search_string, False).results)
+
+    @override_settings(UPLOAD_ENABLED=True, VARIANT_MANUAL_CREATE=True, VARIANT_MANUAL_CREATE_BY_NON_ADMIN=True)
+    def test_search_whole_chromosome_offers_create(self):
+        """ #2989 - a whole-chromosome search that finds nothing offers to create the Variant, like any coordinate """
+        grch37 = GenomeBuild.grch37()
+        dup_coordinate = VariantCoordinate(chrom="21", position=1, ref="N", alt=VCFSymbolicAllele.DUP_CHROM,
+                                           svlen=48129894)
+        slowly_create_test_variant_from_coordinate(dup_coordinate, grch37)
+        del_coordinate = VariantCoordinate.whole_chromosome(grch37, "21", VCFSymbolicAllele.DEL_CHROM)
+        create_identifiers = [sr.preview.identifier for sr in search_data(self.user, "monosomy 21", False).results
+                              if sr.preview.is_operation]
+        self.assertIn(abbreviate_variant_coordinate(del_coordinate.format()), create_identifiers)
 
     def test_search_hgvs(self):
         HGVS_NAMES = [

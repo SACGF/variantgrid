@@ -27,7 +27,7 @@ from genes.hgvs import (
 )
 from library.enums.log_level import LogLevel
 from library.genomics import format_chrom
-from library.genomics.vcf_enums import VCFSymbolicAllele
+from library.genomics.vcf_enums import WHOLE_CHROMOSOME_ALTS, VCFSymbolicAllele
 from library.preview_request import PreviewData
 from snpdb.clingen_allele import get_clingen_allele
 from snpdb.models import (
@@ -57,7 +57,6 @@ from snpdb.search import (
 )
 from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
 from snpdb.whole_chromosome_variants import (
-    WHOLE_CHROMOSOME_POSITION,
     WHOLE_CHROMOSOME_SEARCH_PATTERN,
     parse_whole_chromosome_search,
 )
@@ -342,19 +341,29 @@ def yield_search_variant_match(search_input: SearchInputInstance, get_variant_co
                 search_messages.append(sm)
                 variant_coordinate.ref = calculated_ref
 
-        visible_variants_qs = get_visible_variants(search_input, genome_build)
-        results = get_results_from_variant_coordinate(genome_build, visible_variants_qs, variant_coordinate)
-        if results.exists():
-            search_coordinate = variant_coordinate.as_contig_accession(genome_build)
-            for v in results:
-                messages = search_messages
-                if v.coordinate.as_contig_accession(genome_build) != search_coordinate:  # found via ModifiedImportedVariant
-                    msg = f'"{variant_coordinate.format_short()}" was normalised to this variant during VCF import'
-                    messages = [*search_messages, SearchMessage(msg, LogLevel.WARNING, substituted=True)]
-                yield SearchResult(v.preview, messages=messages)
-        else:
-            yield from yield_no_results_for_variant_coordinate(search_input.user, genome_build, visible_variants_qs,
-                                                               variant_coordinate, search_messages)
+        yield from yield_results_for_variant_coordinate(search_input, genome_build, variant_coordinate,
+                                                        search_messages)
+
+
+def yield_results_for_variant_coordinate(search_input: SearchInputInstance, genome_build: GenomeBuild,
+                                         variant_coordinate: VariantCoordinate, search_messages: list[SearchMessage],
+                                         hgvs_matcher: Optional[HGVSMatcher] = None) -> Iterable[SearchResult]:
+    """ Every search that names one variant ends here: the visible variants at variant_coordinate, or if there
+        are none, the offer to create it and the variants at its locus with another alt """
+    visible_variants_qs = get_visible_variants(search_input, genome_build)
+    results = get_results_from_variant_coordinate(genome_build, visible_variants_qs, variant_coordinate)
+    if results.exists():
+        search_coordinate = variant_coordinate.as_contig_accession(genome_build)
+        for v in results:
+            messages = search_messages
+            if v.coordinate.as_contig_accession(genome_build) != search_coordinate:  # found via ModifiedImportedVariant
+                msg = f'"{variant_coordinate.format_short()}" was normalised to this variant during VCF import'
+                messages = [*search_messages, SearchMessage(msg, LogLevel.WARNING, substituted=True)]
+            yield SearchResult(v.preview, messages=messages)
+    else:
+        yield from yield_no_results_for_variant_coordinate(search_input.user, genome_build, visible_variants_qs,
+                                                           variant_coordinate, search_messages,
+                                                           hgvs_matcher=hgvs_matcher)
 
 
 @search_receiver(
@@ -401,7 +410,9 @@ def search_variant_variant(search_input: SearchInputInstance):
     pattern=VARIANT_SYMBOLIC_PATTERN,
     sub_name="Variant format (symbolic)",
     example=SearchExample(
-        examples=["1:169519049-169520049 <DEL>", "1:169519049-169520049 <DUP>"]
+        note="A whole chromosome's alts are searched by name - see Whole chromosome",
+        examples=[f"1:169519049-169520049 {alt}"
+                  for alt in sorted(set(settings.VARIANT_SYMBOLIC_ALT_VALID_TYPES) - set(WHOLE_CHROMOSOME_ALTS))]
     )
 )
 def search_variant_symbolic(search_input: SearchInputInstance):
@@ -425,17 +436,15 @@ _WHOLE_CHROMOSOME_SEARCH_MESSAGES = {
     )
 )
 def search_variant_whole_chromosome(search_input: SearchInputInstance):
-    """ Lookup only - @see snpdb.whole_chromosome_variants """
+    """ @see snpdb.whole_chromosome_variants """
     chrom, alt = parse_whole_chromosome_search(search_input.search_string)
+    message = SearchMessage(_WHOLE_CHROMOSOME_SEARCH_MESSAGES[alt].format(chrom=chrom), severity=LogLevel.INFO)
     for genome_build in search_input.genome_builds:
         contig = genome_build.chrom_contig_mappings.get(chrom) or genome_build.chrom_contig_mappings.get(f"chr{chrom}")
         if contig is None:
             continue
-        variants_qs = get_visible_variants(search_input, genome_build)
-        for variant in variants_qs.filter(locus__contig=contig, locus__position=WHOLE_CHROMOSOME_POSITION,
-                                          alt__seq=alt):
-            message = _WHOLE_CHROMOSOME_SEARCH_MESSAGES[alt].format(chrom=chrom)
-            yield SearchResult(variant.preview, messages=[SearchMessage(message, severity=LogLevel.INFO)])
+        variant_coordinate = VariantCoordinate.whole_chromosome(genome_build, contig.name, alt)
+        yield from yield_results_for_variant_coordinate(search_input, genome_build, variant_coordinate, [message])
 
 
 # What the Variant column writes for a variant (VariantGridFormat.representativeVariantLabel in
@@ -532,18 +541,8 @@ def search_variant_db_snp(search_input: SearchInputInstance):
 
 def _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string) -> Iterable[SearchResult]:
     variant_coordinate = matcher.get_variant_coordinate(hgvs_string)
-    results = get_results_from_variant_coordinate(genome_build, get_visible_variants(search_input, genome_build),
-                                                  variant_coordinate)
-    if results.exists():
-        yield from results
-    else:
-        variant_string = Variant.format_tuple(*variant_coordinate)
-        if create_manual := VariantExtra.create_manual_variant(
-                for_user=search_input.user,
-                variant_string=variant_string,
-                genome_build=genome_build
-        ):
-            yield SearchResult(create_manual)
+    yield from yield_results_for_variant_coordinate(search_input, genome_build, variant_coordinate, [],
+                                                    hgvs_matcher=matcher)
 
 
 DB_PREFIX_PATTERN = re.compile(fr"^(v|{settings.VARIANT_VCF_DB_PREFIX})\s*(\d+)$")
