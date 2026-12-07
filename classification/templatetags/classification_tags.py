@@ -474,10 +474,11 @@ def hgvs(hgvs: Union[HGVSDisplay, HGVSComponents, ClassificationModification, st
 @register.simple_tag
 def p_hgvs(canonical: Optional[str]) -> str:
     """ A resolved p.HGVS to sit inline after its c.HGVS: short form, the canonical one as tooltip.
-        Styles are inline (matching .p-hgvs) as c_hgvs.html is also used in emails """
+        Styles are inline (matching .p-hgvs) as c_hgvs.html is also used in emails.
+        Starts with an entity space (survives {% spaceless %}) so copy/paste separates c. and p. - #2953 """
     if not (canonical and settings.CLASSIFICATION_GRID_SHOW_PHGVS):
         return ""
-    return format_html('<span class="p-hgvs" style="margin-left:0.4em; color:#6c757d; font-size:0.9em; '
+    return format_html('&#32;<span class="p-hgvs" style="margin-left:0.15em; color:#6c757d; font-size:0.9em; '
                        'white-space:nowrap" title="{}">{}</span>', canonical, short_p_hgvs(canonical))
 
 

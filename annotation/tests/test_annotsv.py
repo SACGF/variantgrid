@@ -19,6 +19,7 @@ from annotation.annotsv_columns import ANNOTSV_COLUMNS, all_variant_grid_column_
 from annotation.fake_data import (
     get_fake_annotation_settings_dict,
     get_fake_vep_version,
+    link_fake_gene_annotation_release,
     retire_seeded_annotation_version,
 )
 from annotation.models import VariantAnnotation, VariantAnnotationPipelineType
@@ -276,6 +277,7 @@ class TestRunAnnotsvSubprocessMocked(TestCase):
         kwargs = get_fake_vep_version(cls.genome_build, AnnotationConsortium.REFSEQ, 4)
         kwargs["status"] = VariantAnnotationVersion.Status.ACTIVE
         cls.vav = VariantAnnotationVersion.objects.create(**kwargs)
+        link_fake_gene_annotation_release(cls.vav)
 
     def _make_annotsv_run(self) -> AnnotationRun:
         annotation_range_lock = AnnotationRangeLock.objects.create(
@@ -447,6 +449,7 @@ class TestImportAnnotsvTsv(TestCase):
         vav, created = VariantAnnotationVersion.objects.get_or_create(**kwargs)
         if not created:
             vav.truncate_related_objects()
+        link_fake_gene_annotation_release(vav)
         cls.vav = vav
         cls.genome_build = genome_build
 

@@ -11,7 +11,6 @@ import os
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Optional, TypeAlias
 
 from django.conf import settings
@@ -34,6 +33,7 @@ from annotation.sv_conservation import (
     get_sv_conservation_tracks,
     read_conservation_sidecar,
 )
+from annotation.vcf_files.gene_transcript_lookup import GeneTranscriptLookup
 from annotation.vcf_files.vcf_types import VCFVariant
 from annotation.vep_annotation import VEPConfig
 from annotation.vep_columns import VEPColumnDef
@@ -45,7 +45,7 @@ from annotation.vep_plugin_display import (
 from genes.enums import AnnotationConsortium
 from genes.gene_overlaps import SVGeneOverlapResolver
 from genes.hgvs import HGVSMatcher
-from genes.models import GeneVersion, TranscriptVersion
+from genes.models.models_gene import TranscriptVersion
 from genes.transcript_parts import CDOT_FAKE_TRANSCRIPT_VERSION, get_cdot_fake_transcript_id
 from library.django_utils import get_model_fields
 from library.django_utils.django_file_utils import (
@@ -303,6 +303,7 @@ class BulkVEPVCFAnnotationInserter:
         self._missing_gene_ids: set[str] = set()
         self._missing_transcript_ids: set[str] = set()
         self.transcript_geometry_cache = TranscriptGeometryCache()
+        self.gene_transcript_lookup = GeneTranscriptLookup.for_annotation_run(annotation_run)
         # RefSeq MT transcripts are VEP gene-name Features ('ND4.1') with no real accession (#2139)
         self.refseq_mitochondrial_chroms: set[str] = set()
         if self.annotation_run.variant_annotation_version.annotation_consortium == AnnotationConsortium.REFSEQ:
@@ -645,11 +646,33 @@ class BulkVEPVCFAnnotationInserter:
         gene_id = None
         vep_gene = vep_transcript_data[VEPColumns.GENE]
         if vep_gene:
-            if vep_gene in self.gene_identifiers:
+            if self.gene_transcript_lookup.has_gene(vep_gene):
                 gene_id = vep_gene
             else:
                 self._missing_gene_ids.add(vep_gene)
         return gene_id
+
+    def _parse_csq_transcript_record(self, vep_transcript_record: str) -> TranscriptData:
+        vep_transcript_columns = empty_to_none(vep_transcript_record.split("|"))
+        num_expected_cols = len(self.vep_columns)
+        num_actual_cols = len(vep_transcript_columns)
+        if num_expected_cols != num_actual_cols:
+            msg = f"Expected CSQ transcript to have {num_expected_cols} cols but had {num_actual_cols}. CSQ for transcript: '{vep_transcript_record}'"
+            raise ValueError(msg)
+        return dict(zip(self.vep_columns, vep_transcript_columns))
+
+    def _fetch_genes_and_transcripts(self, vep_transcript_data_list: list[TranscriptData], refseq_mitochondrial: bool):
+        gene_ids = set()
+        transcript_ids = set()
+        for vep_transcript_data in vep_transcript_data_list:
+            if vep_gene := vep_transcript_data[VEPColumns.GENE]:
+                gene_ids.add(vep_gene)
+            if transcript_accession := self._get_transcript_accession(vep_transcript_data):
+                t_id, _ = TranscriptVersion.get_transcript_id_and_version(transcript_accession)
+                transcript_ids.add(t_id)
+                if refseq_mitochondrial:
+                    transcript_ids.add(get_cdot_fake_transcript_id(t_id))
+        self.gene_transcript_lookup.fetch(gene_ids, transcript_ids)
 
     def _get_transcript_accession(self, vep_transcript_data: TranscriptData) -> Optional[str]:
         # We pass in --transcript_version so Ensembl IDs will have version
@@ -670,9 +693,9 @@ class BulkVEPVCFAnnotationInserter:
                 # VEP's 'ND4' is cdot's 'fake-rna-ND4' (coding genes only - tRNA/rRNA have neither). Preferred over
                 # a gene-named 'ND4.1' row left by a pre-cdot import, which has no data to read a transcript from
                 fake_t_id = get_cdot_fake_transcript_id(t_id)
-                if fake_t_id in self.transcript_versions_by_id:
+                if self.gene_transcript_lookup.get_transcript_versions(fake_t_id):
                     t_id, version = fake_t_id, CDOT_FAKE_TRANSCRIPT_VERSION
-            transcript_versions = self.transcript_versions_by_id.get(t_id)
+            transcript_versions = self.gene_transcript_lookup.get_transcript_versions(t_id)
             if transcript_versions:
                 transcript_id = t_id  # Know it's valid to link
                 transcript_version_id = transcript_versions.get(version)
@@ -867,15 +890,9 @@ class BulkVEPVCFAnnotationInserter:
             variant_data = None
             overlapping_symbols = set()
             overlapping_gene_ids = set()
-            for vep_transcript_record in csq.split(","):
-                vep_transcript_columns = empty_to_none(vep_transcript_record.split("|"))
-                num_expected_cols = len(self.vep_columns)
-                num_actual_cols = len(vep_transcript_columns)
-                if num_expected_cols != num_actual_cols:
-                    msg = f"Expected CSQ transcript to have {num_expected_cols} cols but had {num_actual_cols}. CSQ for transcript: '{vep_transcript_record}'"
-                    raise ValueError(msg)
-
-                vep_transcript_data = dict(zip(self.vep_columns, vep_transcript_columns))
+            vep_transcript_data_list = [self._parse_csq_transcript_record(r) for r in csq.split(",")]
+            self._fetch_genes_and_transcripts(vep_transcript_data_list, refseq_mitochondrial)
+            for vep_transcript_data in vep_transcript_data_list:
                 transcript_accession = self._get_transcript_accession(vep_transcript_data)
                 gene_id = self.get_gene_id(vep_transcript_data)
                 transcript_data = self.vep_to_db_dict(vep_transcript_data, self.transcript_columns, variant_coordinate)
@@ -1005,19 +1022,6 @@ class BulkVEPVCFAnnotationInserter:
 
     def remove_processing_files(self):
         remove_import_processing_dir(self.annotation_run.pk, prefix=self.PREFIX)
-
-    @cached_property
-    def gene_identifiers(self):
-        """ A set of gene identifiers to check whether in DB or not """
-        vav = self.annotation_run.variant_annotation_version
-        gv_qs = GeneVersion.objects.filter(gene__annotation_consortium=vav.annotation_consortium,
-                                           genome_build=vav.genome_build)
-        return set(gv_qs.distinct().values_list("gene", flat=True))
-
-    @cached_property
-    def transcript_versions_by_id(self):
-        vav = self.annotation_run.variant_annotation_version
-        return TranscriptVersion.transcript_versions_by_id(vav.genome_build, vav.annotation_consortium)
 
 
 def empty_to_none(it):

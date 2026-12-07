@@ -21,6 +21,7 @@ from oidc_auth.backend import (
 )
 from oidc_auth.oidc_error_handler import HandleOIDC400Middleware
 from oidc_auth.session_refresh import VariantGridSessionRefresh
+from snpdb.models.models_user_settings import UserSettingsOverride
 
 _OIDC_SETTINGS = {"OIDC_OP_TOKEN_ENDPOINT": "https://idp/token", "OIDC_OP_USER_ENDPOINT": "https://idp/userinfo",
                   "OIDC_RP_CLIENT_ID": "shariant", "OIDC_RP_CLIENT_SECRET": "secret",
@@ -127,6 +128,13 @@ class OIDCBrowserLoginRefusalTest(TestCase):
         self.assertIn("<i>o&#x27;brien&amp;co@example.com</i>", message)
         self.assertIn('<br/>Please try out test environment <a href="https://test.shariant.org.au">', message)
 
+    def test_missing_groups_claim_deactivates(self):
+        backend, _ = _browser_login_backend()
+        user = User.objects.create(username="oidc_no_groups")
+        backend.create_or_update(user, {"preferred_username": "oidc_no_groups", "email": "nogroups@example.com",
+                                        "sub": "abc"})
+        self.assertFalse(user.is_active)
+
     def test_refused_first_login_leaves_no_user(self):
         wrong_environment = {**_PROD_CLAIMS, "groups": ["/variantgrid/shariant_test"]}
         for claims, maintenance_mode in [(wrong_environment, False), (_PROD_CLAIMS, True)]:
@@ -208,3 +216,47 @@ class VariantGridSessionRefreshTest(TestCase):
 
         with patch.object(SessionRefresh, "is_refreshable_url", return_value=True):
             self.assertTrue(middleware.is_refreshable_url(factory.get("/variantopedia/view/api/")))
+
+
+@override_settings(**_OIDC_SETTINGS)
+class OIDCUserLookupTest(TestCase):
+    """ filter_users_by_claims: the stored Keycloak sub wins, unlinked users are found by username or verified email,
+        and a user linked to another sub is never taken over """
+
+    def setUp(self):
+        self.backend = VariantGridOIDCAuthenticationBackend()
+        self.alice = User.objects.create(username="alice", email="alice@example.com")
+        self.bob = User.objects.create(username="bob", email="bob@example.com")
+
+    @staticmethod
+    def _link(user, sub):
+        UserSettingsOverride.objects.update_or_create(user=user, defaults={"oauth_sub": sub})
+
+    def _lookup(self, **claims):
+        return list(self.backend.filter_users_by_claims(claims))
+
+    def test_sub_match_wins(self):
+        self._link(self.alice, "sub-alice")
+        # Renamed in Keycloak: still alice's account, not bob's
+        self.assertEqual(self._lookup(sub="sub-alice", preferred_username="bob", email="bob@example.com",
+                                      email_verified=True), [self.alice])
+
+    def test_unlinked_user_found_by_username(self):
+        """ Existing users with no stored sub still log in (create_or_update then stores it) """
+        self.assertEqual(self._lookup(sub="sub-new", preferred_username="alice"), [self.alice])
+
+    def test_email_match_needs_verified_email(self):
+        claims = {"sub": "sub-new", "preferred_username": "someone_else", "email": "ALICE@example.com"}
+        self.assertEqual(self._lookup(**claims), [])
+        self.assertEqual(self._lookup(**claims, email_verified=False), [])
+        self.assertEqual(self._lookup(**claims, email_verified=True), [self.alice])
+
+    @patch("oidc_auth.backend.report_message")
+    def test_user_linked_to_another_sub_is_relinked_with_warning(self, mock_report_message):
+        """ A recreated Keycloak account (new sub, same username or verified email) gets the existing user """
+        self._link(self.alice, "sub-alice")
+        self.assertEqual(self._lookup(sub="sub-other", preferred_username="alice"), [self.alice])
+        self.assertEqual(self._lookup(sub="sub-other", preferred_username="nobody", email="alice@example.com",
+                                      email_verified=True), [self.alice])
+        self.assertEqual(mock_report_message.call_count, 2)
+

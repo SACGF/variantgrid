@@ -75,18 +75,29 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
         return self.create_or_update(user, claims)
 
     def filter_users_by_claims(self, claims):
-        """Check username first"""
+        """ The user already linked to this Keycloak `sub`, otherwise matched by username, then by email only when
+            Keycloak has verified it. A match linked to a different sub (a Keycloak account deleted and recreated,
+            or a Keycloak DB rollback) is relinked by create_or_update, and admins are warned """
+        sub = claims.get('sub')
+        if sub:
+            by_sub = self.UserModel.objects.filter(usersettingsoverride__oauth_sub=sub)
+            if by_sub.exists():
+                return by_sub
+
+        candidates = self.UserModel.objects.none()
         username = claims.get('preferred_username')
         if username:
-            by_username = self.UserModel.objects.filter(username=username)
-            if by_username.exists():
-                return by_username
+            candidates = self.UserModel.objects.filter(username=username)
+        if not candidates.exists() and claims.get('email_verified') is True:
+            if email := claims.get('email'):
+                candidates = self.UserModel.objects.filter(email__iexact=email)
 
-        # Return all users matching the specified email
-        email = claims.get('email')
-        if not email:
-            return self.UserModel.objects.none()
-        return self.UserModel.objects.filter(email__iexact=email)
+        linked_elsewhere = candidates.filter(usersettingsoverride__oauth_sub__gt='')
+        if linked_elsewhere.exists():
+            report_message(f"OIDC login for {username!r} (sub={sub!r}) matched user(s) "
+                           f"{list(linked_elsewhere.values_list('username', flat=True))} linked to a different sub - "
+                           "relinking to the new sub", level='warning')
+        return candidates
 
     def get_userinfo(self, access_token, id_token, payload):
         user_info = super().get_userinfo(access_token, id_token, payload)

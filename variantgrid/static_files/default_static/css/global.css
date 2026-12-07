@@ -1445,6 +1445,9 @@ table.variantgrid-datatable .grid-tags > .grid-tag {
   flex-shrink: 1;
   min-width: 0;
 }
+table.variantgrid-datatable .grid-tags > .grid-tag .user-tag-colored {
+  max-width: none;
+}
 table.variantgrid-datatable .grid-tags-measuring > .grid-tag {
   flex-shrink: 0;
 }
@@ -3600,7 +3603,7 @@ a .c-hgvs-body .c-hgvs-nomen {
 }
 
 .p-hgvs {
-  margin-left: 0.4em;
+  margin-left: 0.15em;
   color: #6c757d;
   font-size: 0.9em;
   white-space: nowrap;

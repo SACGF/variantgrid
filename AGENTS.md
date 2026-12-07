@@ -252,10 +252,16 @@ The detail is `claude/guides/github.md`; these are the rules it rests on.
   about leaving them off in the report-back; the hook refuses the commit. Cite issues in commits (`#1400`) without
   auto-closing keywords (`fix`, `close`, `resolve`).
 - Preface every comment on an SACGF issue or PR with 🤖 Written by Claude. Do NOT close an issue unless I tell you to.
-  Testing notes go on the issue, not the PR, as Shariant and VariantGrid sections.
+  Testing notes go on the issue, not the PR, as Shariant and VariantGrid sections; a change that reaches only what
+  Shariant turns off (`variantgrid/settings/env/shariantcommon.py`, e.g. VCF import, samples, analysis) gets one line
+  saying Shariant testing is not required.
 - Issues go in the public `SACGF/variantgrid` with nothing identifying (no patient, lab or variant details, hostnames
   or config values); a security problem or one that needs those details goes in `SACGF/variantgrid_private`, which
-  is issues only - never branch or push there. Suggest an issue in chat; create one only when told to.
+  is issues only - never branch or push there. Suggest an issue in chat; create one only when told to, and label it
+  from the repo's existing labels: `bug` or `enhancement`, plus its areas (`Analysis`, `search`, `VCF`...).
+- A problem found while working or testing one issue and raised as another is marked where it was found: edit the
+  note on the original issue to say "raised as #M". The new issue linking back is not enough - the original must not
+  read as a problem left hanging.
 - Names from a deployment's data are identifying too - sample, patient, VCF, cohort and family names, case IDs - in
   any public issue, PR or comment, agent-test results included: illustrate with invented names of the same shape
   (`FAM123_P`, `SMP5008`…`SMP5010`). Fake data you created yourself (`agent_test_…`) is fine.

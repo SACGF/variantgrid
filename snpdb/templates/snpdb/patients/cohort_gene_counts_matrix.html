@@ -31,7 +31,22 @@
   </tr>
     </table>
 
-    {{ text_table_html | safe }}
+    <table class="sample-gene-matrix">
+        <thead>
+            <tr>
+                <th></th>
+                {% for sample_name in sample_names %}<th>{{ sample_name }}</th>{% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+        {% for row_label, cells in matrix %}
+            <tr>
+                <th>{{ row_label }}</th>
+                {% for text, style in cells %}<td style="{{ style }}">{{ text }}</td>{% endfor %}
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
 
     <div class='clear'></div>
 </div>

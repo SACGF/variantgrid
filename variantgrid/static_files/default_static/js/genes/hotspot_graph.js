@@ -216,12 +216,7 @@ function setupHotspotGraph(uuid, hotspotData) {
             annotations: annotations,
         };
 
-        const config = {
-            showLink: true,
-            plotlyServerURL: "https://chart-studio.plotly.com"
-        };
-
-        Plotly.newPlot(selector, data, layout, config);
+        Plotly.newPlot(selector, data, layout);
 
         const myPlot = document.getElementById(selector);
         myPlot.on('plotly_click', function (data) {

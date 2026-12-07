@@ -58,7 +58,9 @@ Several sessions share a box's checkout, and on a shared box gunicorn and celery
 switch or create a branch there - the other sessions' edits and commits land on whatever branch you left. Branch
 work goes in its own worktree from the checkout's root: `git worktree add ../variantgrid_wt_<issue> -b <issue>_<slug>
 origin/master`; a commit straight to master goes in one too when the checkout isn't on master. The worktree shares the
-virtualenv but not gitignored files: copy the box's settings module if it lives in `env_developers/`, give tests their own database
+virtualenv but not gitignored files: copy the box's settings module if it lives in `env_developers/`, symlink
+`variantgrid/settings/django_secret_key.txt` from the checkout (otherwise the worktree generates its own `SECRET_KEY`,
+so `vg user --session-key` sessions made elsewhere redirect to login and `SECRET_KEY`-salted file names differ), give tests their own database
 (`claude/guides/testing.md`), and `collectstatic` there before a `vg page` or `runserver` (`STATIC_ROOT` is per
 checkout). `git worktree remove` it when the PR is up.
 
@@ -92,6 +94,19 @@ already tracked elsewhere is undone here and noted there. Closing out a plan nev
 ("when a consumer appears"): record it in the plan's close-out or the parent issue's comment, and if an issue is
 genuinely wanted for tracking, create it without a milestone and say so.
 
+**Label every issue you raise** (`gh issue create --label A --label B`): `bug` for something broken, `enhancement` for
+something new, plus one for each area it touches - `Analysis`, `search`, `classification`, `VCF`, `Annotation`,
+`Liftover`, `Variant Details` and so on. Pick from the repo's existing labels (`gh label list -R <repo> --limit 200`),
+spelled exactly as listed (case varies: `Analysis`, `search`); never create a label.
+
+**A problem found in one issue and raised as another is recorded where it was found.** The new issue's body says
+where it came from ("Found while testing #N"), and that is not enough by itself: GitHub's back-link is easy to miss, so
+a reader of the original sees a problem reported and nothing done. Edit the comment that reported it (the testing
+notes, a results comment) so the note itself reads "raised as #M" and links it. That edit is the whole job: no
+follow-up comment repeating it. Add a comment only when the original isn't yours to edit, saying which note went to
+which issue. An original issue is ready to close only when each problem noted on it
+points at where it was handled: an issue, a PR or commit, or a stated decision to leave it.
+
 **Install or admin steps** for a change (settings, downloads, commands to run on a deployment) go in a comment on the
 issue tracking its development, written so a human can follow them on a box without an agent: minimal numbered
 steps in order, each a command. Not a new issue, and not the user-facing changelog (`variantgrid/templates/default_templates/changelog.html`).
@@ -110,8 +125,14 @@ Do NOT close GitHub issues unless the user tells you to. An agent-testing run cl
 grant that run was given (`claude/runbooks/agent_testing.md`).
 
 **Testing notes go on the issue, not the PR**: the PR is for code review, the issue is where testing happens. Write
-them in two sections, **Shariant testing** and **VariantGrid testing** (or state which one is not required and why),
-as numbered UI steps a system tester who is not a programmer can follow: which page, what to do, what should happen.
+them in two sections, **Shariant testing** and **VariantGrid testing**. What Shariant shows is set in
+`variantgrid/settings/env/shariantcommon.py`: `URLS_APP_REGISTER` / `URLS_NAME_REGISTER` turn off the analysis,
+seqauto, pedigree and pathtests apps and pages such as upload, patients, cohorts, gene lists, variant tags and Variant
+Types, and settings such as `VARIANT_DETAILS_SHOW_ANNOTATION` hide parts of pages it keeps. Check a change's pages
+and settings there. Shariant imports classifications, not VCFs, so a change that reaches only what it turns off
+(VCF import, samples, analysis) gets a one-line "Shariant testing: not required" with the reason, and no Shariant
+steps or Shariant to-dos in later comments. Write each section that is needed as numbered UI steps a system tester
+who is not a programmer can follow: which page, what to do, what should happen.
 A variant created for the test on a test system may be named with its coordinates so the tester can find it; that is
 test data, not a patient's. What a test should check (an evidence key that must populate, a count that must change)
 is written down there too.

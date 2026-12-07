@@ -51,6 +51,7 @@ from genes.tests.gene_fusion_test_utils import create_gene_fusion
 from library.django_utils import FakeRequest
 from library.django_utils.django_partition import temporary_db_table
 from library.django_utils.grid_export import EXPORT_ROWS_PER_CHUNK, grid_export_csv
+from library.django_utils.unittest_utils import prevent_request_warnings
 from library.genomics.vcf_writer import percent_encode_info_value
 from snpdb.enums import CohortGenotypeCollectionType, VCFInfoTypes
 from snpdb.fake_data import create_fake_cohort
@@ -355,6 +356,14 @@ class TestNodeExportLaunch(GridExportTestCase):
         self.node.refresh_from_db()
         current = self._launch_export()
         self.assertEqual(stale.pk, current.pk)
+
+    @prevent_request_warnings
+    def test_request_without_node_is_bad_request(self):
+        """ A client error, not a 500 - a deferred grid's placeholder once sent no params at all (#2972) """
+        url = reverse("node_grid_export", kwargs={"analysis_id": self.analysis.pk}) + "?export_type=csv"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self._num_cached_files(), 0)
 
     def test_missing_file_is_regenerated(self):
         """ A cached row whose file is gone - media cleaned up, or a database copied from a deployment

@@ -1,13 +1,12 @@
 from collections import OrderedDict
 
-import pandas as pd
 from django.conf import settings
 from django.contrib.auth.decorators import login_not_required
 from django.contrib.auth.models import Group
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.shortcuts import render
 from django.urls.base import reverse
-from django.utils.html import escape, format_html
+from django.utils.html import format_html, format_html_join
 from django.views.decorators.cache import cache_page
 from django.views.decorators.vary import vary_on_cookie
 from guardian.shortcuts import get_objects_for_group
@@ -60,7 +59,7 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
     if len(empty_gene_value) == 1:
         default_color = empty_gene_value[0].rgb
 
-    phenotypes = ["Age", "HPO", "OMIM"]
+    phenotypes = ["Age", "HPO", "OMIM", "MONDO"]
     highlight_gene_labels = []
     other_gene_labels = []
 
@@ -86,11 +85,11 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
         gene_links_lookup[gene_symbol] = gene_symbol_text
 
     matrix_rows = phenotypes + highlight_gene_labels + other_gene_labels
-    color_df = pd.DataFrame(index=matrix_rows, dtype='O')
-    text_df = pd.DataFrame(index=matrix_rows)
+    phenotype_color = '#FFFFFF'
 
     sample_names = []
     used_sample_names = set()
+    sample_cells = []  # Per sample: {row label: (text, color)}
 
     for i, sample in enumerate(samples):
         try:
@@ -109,47 +108,35 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
                                                         gene_count_type=gene_count_type)
             gvc_qs = gvcc.genevaluecount_set.filter(gene__in=genes)
 
-            sample_code = "%03d" % i
+            sample_code = f"{i:03d}"
             if can_access:
                 view_sample_url = reverse('view_sample', kwargs={'sample_id': sample.pk})
-                safe_name = escape(sample.name)
-                sample_link = f'<a href="{view_sample_url}">{safe_name}</a>'
-                if sample_link in used_sample_names:
-                    safe_uniq_name = escape(sample.name + "_" + sample_code)
-                    sample_link = f'<a href="{view_sample_url}">{safe_uniq_name}</a>'
-
-                sample_name = sample_link
+                sample_name = format_html('<a href="{}">{}</a>', view_sample_url, sample.name)
+                if sample_name in used_sample_names:
+                    sample_name = format_html('<a href="{}">{}</a>', view_sample_url, f"{sample.name}_{sample_code}")
             else:
                 sample_name = "S" + sample_code
 
             sample_names.append(sample_name)
             used_sample_names.add(sample_name)
 
-            color_df[sample_name] = default_color
-            color_df.loc["Age", sample_name] = '#FFFFFF'
-            color_df.loc["HPO", sample_name] = '#FFFFFF'
-            color_df.loc["OMIM", sample_name] = '#FFFFFF'
-
-            text_df[sample_name] = default_text
+            cells = dict.fromkeys(matrix_rows, (default_text, default_color))
+            for row in phenotypes:
+                cells[row] = (default_text, phenotype_color)
 
             if sample.patient:
                 try:
                     # Check you have Patient permissions
                     patient = Patient.get_for_user(request.user, sample.patient.pk)
-                    try:
-                        age = sample.specimen.age_at_collection_date
-                    except:
-                        age = None
-                    text_df.loc["Age", sample_name] = age or ''
+                    specimen = sample.specimen
+                    age = specimen.age_at_collection_date if specimen else None
+                    cells["Age"] = (age or '', phenotype_color)
 
                     terms_dict = OntologyTerm.split_hpo_omim_mondo_as_dict(patient.get_ontology_term_ids())
-
-                    def format_ontology(ontology_term):
-                        return format_html("<div title='{}'>{}</div>", ontology_term, ontology_term.name)
-
                     for ontology_name, terms_qs in terms_dict.items():
-                        ontology_text = " ".join(map(format_ontology, terms_qs))
-                        text_df.loc[ontology_name, sample_name] = ontology_text
+                        ontology_text = format_html_join(" ", "<div title='{}'>{}</div>",
+                                                         ((term, term.name) for term in terms_qs))
+                        cells[ontology_name] = (ontology_text, phenotype_color)
                 except PermissionDenied:
                     pass
                 except Patient.DoesNotExist:
@@ -158,25 +145,21 @@ def sample_gene_matrix(request, variant_annotation_version, samples, gene_list,
             FIELDS = ["gene__geneversion__gene_symbol", "value__rgb", "value__show_counts", "count"]
             for gene_symbol, rgb, show_counts, count in gvc_qs.values_list(*FIELDS):
                 gene_link = gene_links_lookup[gene_symbol]
-                color_df.loc[gene_link, sample_name] = rgb
-                if show_counts:
-                    text_df.loc[gene_link, sample_name] = count
+                cells[gene_link] = (count if show_counts else default_text, rgb)
+            sample_cells.append(cells)
         except (SampleAnnotationVersionVariantSource.DoesNotExist, GeneValueCountCollection.DoesNotExist):
             pass
 
-    def set_style(s):
-        color_series = color_df[s.name]
-        styles = []
-        for color in color_series:
-            styles.append(f"color: {rgb_invert(color)}; background-color: {color};")
+    matrix = []
+    for row in matrix_rows:
+        row_cells = []
+        for cells in sample_cells:
+            text, color = cells[row]
+            row_cells.append((text, f"color: {rgb_invert(color)}; background-color: {color};"))
+        matrix.append((row, row_cells))
 
-        return styles
-
-    style = text_df.style.apply(set_style)
-    style = style.set_table_attributes('class="sample-gene-matrix"')
-    text_table_html = style.to_html()
-
-    context = {"text_table_html": text_table_html,
+    context = {"sample_names": sample_names,
+               "matrix": matrix,
                "gene_values": gene_values}
     return render(request, 'snpdb/patients/cohort_gene_counts_matrix.html', context)
 

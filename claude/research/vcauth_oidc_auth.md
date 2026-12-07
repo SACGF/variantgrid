@@ -19,7 +19,12 @@ labs they are in and whether they are an admin. Login and CSRF enforcement is gl
 which calls mozilla's `oidc_authentication_init` view directly (PKCE S256, RS256 ID tokens checked against the realm's JWKS).
 The `/oidc/` URLs are mounted `login_not_required`, and only when `USE_OIDC` (`variantgrid/urls.py`). On the callback,
 mozilla fetches userinfo and calls `oidc_auth/backend.py:VariantGridOIDCAuthenticationBackend.filter_users_by_claims`:
-match on `preferred_username` first, then case-insensitive email (more than one email match is refused by mozilla).
+the user whose `UserSettingsOverride.oauth_sub` is the Keycloak `sub`; failing that `preferred_username`, then
+case-insensitive email only when `email_verified` is true (more than one match is refused by mozilla). A username or
+email match already linked to a different `sub` (a Keycloak account deleted and recreated, or a Keycloak DB rollback) is
+relinked to the new `sub` with a warning to the admins - so renaming a Keycloak account to an existing username takes
+over that local account; the Keycloak realm must not let users choose or change their own username.
+Users with no stored `sub` (never logged in since it was stored) are found the old way and get it stored on login.
 Found or newly created, the user goes through `create_or_update`, which rewrites the local row from the claims every login:
 
 1. Username, email (validated, `SuspiciousOperation` if invalid), first/last name, with control characters stripped.
