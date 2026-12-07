@@ -38,6 +38,7 @@ from snpdb.vcf_utils import (
 from snpdb.whole_chromosome_variants import is_whole_chromosome_span
 
 REFERENCE_SPAN_SKIP_REASON = "reference call over a span (ALT='.' with END)"
+SYMBOLIC_ALT_WITHOUT_LENGTH_SKIP_REASON = "symbolic ALT with neither SVLEN nor END"
 
 
 class Command(BaseCommand):
@@ -147,6 +148,10 @@ class Command(BaseCommand):
                         skipped_records[REFERENCE_SPAN_SKIP_REASON] += 1
                         continue
 
+                if self._symbolic_alt_without_length(columns):
+                    skipped_records[SYMBOLIC_ALT_WITHOUT_LENGTH_SKIP_REASON] += 1
+                    continue
+
                 # Check ref bases are ok
                 # Alts are checked in 'vcf_remove_non_standard_alts', which happens after split multi-allelic
                 ref = columns[VCFColumns.REF]
@@ -228,6 +233,18 @@ class Command(BaseCommand):
             return int(info["END"])
         except (KeyError, ValueError):
             return None
+
+    @staticmethod
+    def _symbolic_alt_without_length(columns: list[str]) -> bool:
+        """ A symbolic alt we import takes its length from SVLEN or END, so without either it isn't a variant.
+            Other symbolic alts (gVCF <*> / <NON_REF>) are dropped after the multi-allelic split, keeping the
+            record's real alts, so they're left alone here """
+        alts = columns[VCFColumns.ALT].split(",")
+        if not any(alt in settings.VARIANT_SYMBOLIC_ALT_VALID_TYPES for alt in alts):
+            return False
+        info = parse_vcf_info_column(columns[VCFColumns.INFO].rstrip("\n"))
+        # SVLEN=0 reads as absent, as vcf_get_ref_alt_svlen_and_modification does
+        return info.get("SVLEN") in (None, "", ".", "0") and info.get("END") in (None, "", ".")
 
     @staticmethod
     def _get_defined_vcf_filters(vcf_header_lines) -> set:
