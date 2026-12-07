@@ -493,9 +493,9 @@ class TestNodeExportLaunch(GridExportTestCase):
                                                        task_id=self.FAKE_TASK_ID)
                 cgf.refresh_from_db()
                 self.assertEqual(cgf.task_status, "SUCCESS")
-                export_dir = os.path.join(generated_dir, cgf.generator, str(cgf.pk))
-                self.assertEqual(os.path.dirname(os.path.realpath(cgf.filename)), os.path.realpath(export_dir))
-                self.assertTrue(os.path.exists(cgf.filename))
+                export_dir = os.path.join(generated_dir, "export_node_to_downloadable_file", str(cgf.pk))
+                written = [os.path.join(export_dir, name) for name in os.listdir(export_dir)]
+                self.assertEqual(written, [cgf.filename])
 
     def test_superseded_export_task_does_not_write(self):
         """ A stalled row relaunched under a new task - the original run, if it ever starts, must not also
