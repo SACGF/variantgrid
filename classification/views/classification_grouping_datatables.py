@@ -78,8 +78,10 @@ class ClassificationGroupingColumns(DatatableConfig[ClassificationGrouping]):
         testing_context_bucket_label: str
         if testing_context == TestingContextBucket.OTHER.value:
             testing_context_bucket_label = "Other Testing Context"
-        elif testing_context == TestingContextBucket.UNKNOWN.value:
+        elif testing_context == TestingContextBucket.SOMATIC_UNKNOWN.value:
             testing_context_bucket_label = "Unknown Testing Context"
+        elif testing_context == TestingContextBucket.UNKNOWN.value:
+            testing_context_bucket_label = "Unknown Allele Origin"
         else:
             testing_context_bucket_label = TestingContextBucket(testing_context).label
 

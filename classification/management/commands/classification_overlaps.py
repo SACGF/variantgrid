@@ -61,6 +61,7 @@ class Command(BaseCommand):
         parser.add_argument("--recalc_skews", required=False, action="store_true", help="Updates what each lab's perspective of the Overlap is")
         parser.add_argument("--max_status", required=False, action="store_true",
                             help="Populates max status (not entirely accurate) but should distinguish between records that have had a discordance reports to the ones that haven't")
+        parser.add_argument("--clean", required=False, action="store_true")
 
     def handle(self, *args, **options):
         if options["full_reset"]:
@@ -68,6 +69,12 @@ class Command(BaseCommand):
             with OverlapServices.discordance_notifications_suppressed():
                 self.full_reset(args, options)
             return
+
+        if options["clean"]:
+            for invalid_testing_context_bucket in TestingContextBucket:
+                if not invalid_testing_context_bucket.is_valid_for_overlap:
+                    OverlapContribution.objects.filter(testing_context_bucket=invalid_testing_context_bucket).delete()
+                    Overlap.objects.filter(testing_context_bucket=invalid_testing_context_bucket).delete()
 
         if options['flags']:
             self.check_pending_change_flags()

@@ -87,8 +87,9 @@ class TestingContextBucket(TextChoices):
     HAEMATOLOGY = "H", "Haematology"
     SOLID_TUMOR = "S", "Solid Tumour"
     OTHER = "O", "Other" # FIXME Somatic Other
+    SOMATIC_UNKNOWN = "Z", "Somatic Unknown"
     GERMLINE = "G", "Germline"
-    UNKNOWN = "U", "Unknown"
+    UNKNOWN = "U", "Unknown"  # unknown allele origin, whatever testing context the evidence gives
 
     @property
     def should_have_subdivide(self) -> bool:
@@ -102,11 +103,20 @@ class TestingContextBucket(TextChoices):
             case TestingContextBucket.HAEMATOLOGY: return 3
             case TestingContextBucket.SOLID_TUMOR: return 4
             case TestingContextBucket.OTHER: return 5
-            case TestingContextBucket.UNKNOWN: return 6
+            case TestingContextBucket.SOMATIC_UNKNOWN: return 6
+            case TestingContextBucket.UNKNOWN: return 7
             case _: return 99
 
     def __lt__(self, other: Self) -> bool:
         return self.priority_order < other.priority_order
+
+    @property
+    def is_obviously_testing_context(self):
+        return self not in {TestingContextBucket.OTHER, TestingContextBucket.SOMATIC_UNKNOWN, TestingContextBucket.UNKNOWN}
+
+    @property
+    def is_valid_for_overlap(self):
+        return self not in {TestingContextBucket.OTHER, TestingContextBucket.SOMATIC_UNKNOWN, TestingContextBucket.UNKNOWN}
 
     @property
     def allele_origin(self) -> 'AlleleOriginBucket':

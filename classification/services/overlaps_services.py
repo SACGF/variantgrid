@@ -95,7 +95,7 @@ class OverlapServices:
         :param recalc_overlaps: If true update the overlaps right after this update
         """
 
-        if classification_grouping.testing_context in {TestingContextBucket.OTHER, TestingContextBucket.UNKNOWN}:
+        if not classification_grouping.testing_context.is_valid_for_overlap:
             # Don't make overlaps for Other or Unknown, treat them as just not being put in a group properly yet
             return
 

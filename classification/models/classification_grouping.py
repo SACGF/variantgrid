@@ -104,7 +104,7 @@ class AlleleOriginGrouping(TimeStampedModel):
         if include_allele_origin:
             parts.append(AlleleOriginBucket(self.allele_origin_bucket).label)
         if self.allele_origin_bucket == AlleleOriginBucket.SOMATIC:
-            if self.testing_context_bucket in {TestingContextBucket.UNKNOWN.value, TestingContextBucket.OTHER.value}:
+            if not self.testing_context_bucket_obj.is_obviously_testing_context:
                 parts.append("Testing Context")
             parts.append(TestingContextBucket(self.testing_context_bucket).label)
             if TestingContextBucket(self.testing_context_bucket).should_have_subdivide:
