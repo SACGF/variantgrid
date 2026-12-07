@@ -1,10 +1,12 @@
 import re
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
+import jwt
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.models import Group, User
-from django.core.exceptions import SuspiciousOperation, ValidationError
+from django.core.exceptions import PermissionDenied, SuspiciousOperation, ValidationError
 from django.core.validators import EmailValidator
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
@@ -23,10 +25,50 @@ def _sanitize_claim_str(value, max_length):
     return _CONTROL_CHAR_RE.sub('', value)[:max_length]
 
 
+@dataclass(frozen=True)
+class ClaimGroups:
+    groups: frozenset[str]
+    is_superuser: bool
+    is_bot: bool
+    is_tester: bool
+    has_lab_or_role: bool  # any group under /associations/ or /variantgrid/
+
+
+def groups_from_claims(claim_groups: list[str]) -> ClaimGroups:
+    """
+    Maps Keycloak group paths to Django groups and admin flags.
+    '/associations/<org>/<lab>' adds each level of nesting as its own group ('org', 'org/lab'), matching
+    Lab.group_name / Organization.group_name. '/variantgrid/admin' is superuser, '/variantgrid/bot' and
+    '/variantgrid/tester' become the 'variantgrid/bot' and 'variantgrid/tester' groups. Anything else is ignored.
+    """
+    oauth_groups = [g.split('/')[1:] for g in claim_groups]
+    associations = [g[1:] for g in oauth_groups if len(g) > 1 and g[0] == 'associations']
+    # Should make 'variantgrid' configurable at some point in case there are 2 installations on the same OAuth instance
+    variant_grid_roles = {'/'.join(g[1:]) for g in oauth_groups if len(g) > 1 and g[0] == 'variantgrid'}
+
+    groups = {'/'.join(assoc[:i]) for assoc in associations for i in range(1, len(assoc) + 1)}
+    is_bot = 'bot' in variant_grid_roles
+    is_tester = 'tester' in variant_grid_roles
+    if is_bot:
+        groups.add('variantgrid/bot')
+    if is_tester:
+        groups.add('variantgrid/tester')
+
+    return ClaimGroups(groups=frozenset(groups), is_superuser='admin' in variant_grid_roles,
+                       is_bot=is_bot, is_tester=is_tester,
+                       has_lab_or_role=bool(associations or variant_grid_roles))
+
+
 class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
+    """
+    Keycloak is the source of truth for users: every login (browser callback, or each DRF bearer-token request via
+    mozilla's OIDCAuthentication) rewrites the local user, its groups and admin flags from the claims.
+    """
 
     def create_user(self, claims):
-        user = super().create_user(claims)
+        # Unsaved, so a refused first login (wrong environment, no labs, maintenance) leaves no row behind
+        user = self.UserModel()
+        user.set_unusable_password()
         return self.create_or_update(user, claims)
 
     def update_user(self, user, claims):
@@ -57,6 +99,51 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
                            "relinking to the new sub", level='warning')
         return candidates
 
+    def get_userinfo(self, access_token, id_token, payload):
+        user_info = super().get_userinfo(access_token, id_token, payload)
+        if id_token is None:
+            # DRF bearer token - the browser flow always has an ID token, verified against our client ID
+            self._verify_bearer_token_client(access_token)
+        return user_info
+
+    def _verify_bearer_token_client(self, access_token):
+        """
+        Keycloak's userinfo endpoint accepts an access token issued to any client in the realm, and one realm serves
+        every Shariant environment - so also require the token to have been issued to (azp) or for (aud) this deployment.
+        Userinfo has already checked this exact token's signature and expiry, so its claims are read without a JWKS fetch.
+        """
+        try:
+            token_claims = jwt.decode(access_token, options={"verify_signature": False})
+        except jwt.DecodeError as e:
+            raise SuspiciousOperation("Bearer token is not a JWT") from e
+
+        allowed_clients = {self.OIDC_RP_CLIENT_ID, *settings.OIDC_API_EXTRA_CLIENT_IDS}
+        azp = token_claims.get("azp")
+        audience = token_claims.get("aud") or []
+        if isinstance(audience, str):
+            audience = [audience]
+        if azp not in allowed_clients and self.OIDC_RP_CLIENT_ID not in audience:
+            report_message(f"Rejected API bearer token issued to client {azp!r} (aud={audience}), "
+                           f"allowed clients: {sorted(allowed_clients)}", level='warning')
+            raise SuspiciousOperation(f"Bearer token was issued to client {azp!r}")
+
+    def _refuse_login(self, user: User, message, deactivate: bool, extra_tags: str = "") -> User:
+        """
+        Browser login: returns the user inactive, which mozilla's callback turns into a login failure showing `message`.
+        Returning None instead would count as a failed login to django-axes, keyed by IP with no username.
+        DRF bearer auth has no request (it calls get_or_create_user without authenticate()) and would accept an inactive
+        user as authenticated, so that raises PermissionDenied - a 403.
+        """
+        user.is_active = False
+        if deactivate and user.pk:
+            user.save()
+
+        request = getattr(self, "request", None)
+        if request is None:
+            raise PermissionDenied()
+        messages.add_message(request, messages.ERROR, message, extra_tags=extra_tags)
+        return user
+
     def create_or_update(self, user: User, claims):
 
         missing_claims = set()
@@ -65,6 +152,10 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
                 missing_claims.add(claim)
         if missing_claims:
             report_message(f"Missing claims {missing_claims}", level='error')
+
+        username = claims.get('preferred_username')
+        if not username:
+            raise SuspiciousOperation("No preferred_username in OIDC claims")
 
         email = claims.get('email', '')
         try:
@@ -75,23 +166,20 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
 
         # Copy over basic details from open ID connect
         # Assume there will be no user-name clashes
-        user.username = _sanitize_claim_str(claims.get('preferred_username'), 254)
+        user.username = _sanitize_claim_str(username, 254)
         user.email = email
         user.first_name = _sanitize_claim_str(claims.get('given_name', ''), 150)
         user.last_name = _sanitize_claim_str(claims.get('family_name', ''), 150)
         sub = claims.get('sub', None)
 
         # Work out what groups the user has joined/left since their last login
-        django_groups = {g.name for g in user.groups.all()}
+        django_groups = set(user.groups.values_list("name", flat=True)) if user.pk else set()
         # groups with be in the form of '/variantgrid/some_group_1', '/variantgrid/some_group_2', '/unrelated'
         # convert it so we get 'some_group_1', 'some_group_2'
 
         user.is_active = True
         all_claim_groups = claims.get("groups") or []
         if settings.OIDC_REQUIRED_GROUP and settings.OIDC_REQUIRED_GROUP not in all_claim_groups:
-            user.is_active = False
-            user.save()
-
             report_message(f"User {user.username} attempted to login but lacked the group permission {settings.OIDC_REQUIRED_GROUP} - belongs to groups {all_claim_groups}", level='error')
 
             # Please try our test environment <a href="https://test.shariant.org.au">https://test.shariant.org.au</a>
@@ -112,41 +200,17 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
             message = format_html("This account <i>{}</i> is not authorised for this environment.", user.email)
             message += format_html_join("", "<br/>{}", ((mark_safe(env),) for env in allowed_environment_list))
 
-            messages.add_message(self.request, messages.ERROR, message, extra_tags="html")
-            return user
+            return self._refuse_login(user, message, deactivate=True, extra_tags="html")
 
-        oauth_groups = [g.split('/')[1:] for g in all_claim_groups]
-
-        associations = [g[1:] for g in oauth_groups if len(g) > 1 and g[0] == 'associations']
-        # Should make 'variantgrid' setting configurable at some point in case there are 2 variantgrid installations on the same OAuth instance
-        variant_grid_groups = [g[1:] for g in oauth_groups if len(g) > 1 and g[0] == 'variantgrid']
-
-        if not associations and not variant_grid_groups:
-            user.is_active = False
-            user.save()
-            messages.add_message(self.request, messages.ERROR, "This account doesn't belong to any labs.")
-            return user
-            # raise ValueError(f'Could not find any valid groups in {str_groups}')
+        claim_groups = groups_from_claims(all_claim_groups)
+        if not claim_groups.has_lab_or_role:
+            return self._refuse_login(user, "This account doesn't belong to any labs.", deactivate=True)
 
         # everyone with a login is considered part of the public group
-        groups: set[str] = set()
-        groups.add(settings.PUBLIC_GROUP_NAME)
-        groups.add(settings.LOGGED_IN_USERS_GROUP_NAME)
-
-        # currently only variantgrid permission
-        is_super_user = False
-        is_bot = False
-        is_tester = False
-        for vg in variant_grid_groups:
-            permission = '/'.join(vg)
-            if permission == 'admin':
-                is_super_user = True
-            elif permission == 'bot':
-                groups.add('variantgrid/bot')
-                is_bot = True
-            elif permission == 'tester':
-                groups.add('variantgrid/tester')
-                is_tester = True
+        groups = claim_groups.groups | {settings.PUBLIC_GROUP_NAME, settings.LOGGED_IN_USERS_GROUP_NAME}
+        is_super_user = claim_groups.is_superuser
+        is_bot = claim_groups.is_bot
+        is_tester = claim_groups.is_tester
 
         if settings.MAINTENANCE_MODE:
             if is_tester:
@@ -154,26 +218,15 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
                 pass
             elif (not is_super_user) or is_bot:
                 # don't want bots logging in during maintenance mode
-                messages.add_message(self.request, messages.ERROR, "Non-administrator logins have temporary been disabled.")
-                return None
+                return self._refuse_login(user, "Non-administrator logins have temporary been disabled.",
+                                          deactivate=False)
 
         user.is_superuser = is_super_user
         user.is_staff = is_super_user
+        user.save()
 
         user_settings_override, _ = UserSettingsOverride.objects.get_or_create(user=user)
         user_settings_override.oauth_sub = sub
-
-        # for nested groups, adds each level of nesting as its own group
-        # e.g. association/fake_pathology/lab_1 will be added as
-        # "fake_pathology/lab_1"
-        # "fake_pathology"
-        # (remember that the 'association' prefix is removed)
-        for assoc in associations:
-            assoc_groups = set()
-            for i in range(len(assoc) + 1):
-                parts = assoc[0:i]
-                assoc_groups.add('/'.join(parts))
-                groups.update(assoc_groups)
 
         removed_groups = django_groups.difference(groups)
         added_groups = groups.difference(django_groups)
@@ -195,16 +248,20 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
         # and the default lab is blank
         user_settings_override.auto_set_default_lab()
         user_settings_override.save()
-        user.save()
         return user
 
 
 def provider_logout(request) -> str:
+    redirect = import_from_settings("LOGOUT_REDIRECT_URL", "")
+    oidc_id_token = request.session.get("oidc_id_token")
+    if not oidc_id_token:
+        # Password login through ModelBackend (/accounts/, /admin/) - there's no Keycloak session to end
+        return redirect or "/"
+
     oidc_logout = import_from_settings("KEY_CLOAK_PROTOCOL_BASE", "") + "/logout"
-    if redirect := import_from_settings("LOGOUT_REDIRECT_URL", ""):
-        if oidc_id_token := request.session.get("oidc_id_token"):
-            oidc_logout += "?" + urlencode({
-                "id_token_hint": oidc_id_token,
-                "post_logout_redirect_uri": redirect
-            })
+    if redirect:
+        oidc_logout += "?" + urlencode({
+            "id_token_hint": oidc_id_token,
+            "post_logout_redirect_uri": redirect
+        })
     return oidc_logout

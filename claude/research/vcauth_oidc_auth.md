@@ -31,16 +31,22 @@ Found or newly created, the user goes through `create_or_update`, which rewrites
 2. `OIDC_REQUIRED_GROUP` (eg `/variantgrid/shariant_production`) must be in `groups`, otherwise the user is saved
    inactive and shown which Shariant environments their groups *do* allow. One Keycloak realm (`agha`) serves prod,
    test, demo and security; this group is what keeps a test-only account out of production.
-3. Groups are `/associations/<org>/<lab>` and `/variantgrid/<role>`. No group under either prefix: inactive, "doesn't
+3. Groups are `/associations/<org>/<lab>` and `/variantgrid/<role>`, mapped by the pure function
+   `oidc_auth/backend.py:groups_from_claims`. No group under either prefix: inactive, "doesn't
    belong to any labs". Each association adds every prefix level as a Django `Group` (`org`, `org/lab`), matching
    `Lab.group_name` / `Organization.group_name` (`snpdb/models/models.py:Lab`), created on the fly if missing.
    `/variantgrid/admin` sets `is_superuser` and `is_staff`; `bot` and `tester` become the Django groups
    "variantgrid/bot" and "variantgrid/tester". Everyone also gets `PUBLIC_GROUP_NAME` and `LOGGED_IN_USERS_GROUP_NAME`.
-4. Under `MAINTENANCE_MODE` only testers and non-bot admins get through (the backend returns `None`).
+4. Under `MAINTENANCE_MODE` only testers and non-bot admins get through (refused, but not saved inactive).
 5. Django groups not in that computed set are removed, the Keycloak `sub` is stored on `UserSettingsOverride.oauth_sub`,
    and `snpdb/models/models_user_settings.py:UserSettingsOverride.auto_set_default_lab` drops or fills the default lab.
 
-mozilla's callback view then refuses an inactive user (`login_failure`), so steps 2 and 3 end at the login page with the message.
+Refusals go through `oidc_auth/backend.py:VariantGridOIDCAuthenticationBackend._refuse_login`, which returns the user
+inactive; mozilla's callback view then refuses it (`login_failure`), so steps 2-4 end at the login page with the message.
+Returning `None` would instead fire `user_login_failed`, which django-axes records against the IP with no username. A
+first login builds the user unsaved (`create_user`) and saves only once it is accepted, so a refused first login leaves
+no row; an existing user refused at step 2 or 3 is saved inactive. A missing `groups` claim counts as no groups; a
+missing `preferred_username` is a `SuspiciousOperation`.
 
 ### Staying logged in, logging out, stale callbacks
 
@@ -57,6 +63,14 @@ DRF on Shariant authenticates with `mozilla_django_oidc.contrib.drf.OIDCAuthenti
 `SessionAuthentication`. With no `OIDC_DRF_AUTH_BACKEND` set, mozilla uses the same `VariantGridOIDCAuthenticationBackend`,
 so every bearer-token request calls Keycloak's userinfo endpoint and re-runs `create_or_update`, group sync included (read
 from mozilla-django-oidc 5.0.2, not measured).
+
+Userinfo accepts a token issued to any client in the realm, and one realm serves every Shariant environment, so
+`oidc_auth/backend.py:VariantGridOIDCAuthenticationBackend._verify_bearer_token_client` (called from `get_userinfo` when
+there is no ID token, i.e. the DRF path) also requires the token's `azp` to be `OIDC_RP_CLIENT_ID` or one of
+`OIDC_API_EXTRA_CLIENT_IDS`, or its `aud` to include `OIDC_RP_CLIENT_ID` (a Keycloak audience mapper); otherwise 401, with
+a `report_message` naming the client. The claims are read without a signature check because userinfo has just validated
+that exact token. The DRF path has no request, so `_refuse_login` raises `PermissionDenied` (403) rather than returning an
+inactive user, which DRF's `IsAuthenticated` would accept.
 
 Users are created in Keycloak, not Django: superusers use `variantgrid/views.py:keycloak_admin` (`/system/keycloak_admin`),
 which calls `snpdb/keycloak.py:Keycloak.add_user` with username = email, the lab's two `/associations/` groups plus
@@ -82,23 +96,21 @@ Claim sanitising, email validation, PKCE, the escaped (`format_html`) wrong-envi
 
 ## Traps
 
-Reproduced on vg-test2 (2026-09-25) by calling the functions from `manage.py shell` with `User.save` patched out:
-
-- **Bearer token for the wrong environment gives a 500, not a 401** (bug). DRF's `OIDCAuthentication` calls
-  `get_or_create_user` without `authenticate()`, so the backend has no `self.request`; the wrong-environment, no-lab and
-  maintenance branches of `oidc_auth/backend.py:VariantGridOIDCAuthenticationBackend.create_or_update` hit
-  `messages.add_message(self.request, ...)` and raise `AttributeError`. It fails closed (no access), and the wrong-env
-  branch has already saved the user inactive.
-- **Missing `preferred_username` is a 500** (minor, fails closed): `_sanitize_claim_str(None, ...)`. A missing
-  `groups` claim is treated as no groups (inactive, wrong-environment message).
-- Logout works for a session without an ID token (a password login through `ModelBackend`, above):
-  `oidc_auth/backend.py:provider_logout` then omits `id_token_hint`.
-
-Read, not reproduced:
-
-- Groups granted in Django admin and a locally granted `is_superuser` are silently undone at that user's next login.
-- In maintenance mode a first-time user's row is still created by mozilla's `create_user` (with a hashed username)
-  before `create_or_update` returns `None`; their next login finds it by verified email.
-- `VariantGridSessionRefresh` skips *any* path containing `/api/`, not just the DRF prefixes.
+- **Refusals must not return `None` or an inactive user to DRF.** Any new refusal in `create_or_update` goes through
+  `_refuse_login`: `self.request` is unset on the bearer path, and an inactive user returned there is authenticated.
+- **Groups granted in Django admin and a locally granted `is_superuser` are silently undone** at that user's next login
+  (deliberate: Keycloak is authoritative).
+- **Adding an API client in Keycloak needs a setting.** A new client that fetches tokens for the API must be listed in
+  `OIDC_API_EXTRA_CLIENT_IDS` (or given an audience mapper to this deployment's client), or every call is a 401.
+  `variantgrid/settings/env/shariantcommon.py` lists `shariant-client-tools`, the client the sync and upload tools use.
+- **The client check does not separate environments for API tokens.** `shariant-client-tools` is one client accepted
+  by every Shariant environment, so its tokens are told apart only by `OIDC_REQUIRED_GROUP`. The check keeps out the
+  other environments' browser clients and anything else in the realm.
+- **The required group is also a lab-less pass.** `OIDC_REQUIRED_GROUP` is itself under `/variantgrid/`, so a user with
+  only that group is not refused as "doesn't belong to any labs"; they log in with no lab.
+- `oidc_auth/backend.py:provider_logout` sends a password login (`/accounts/`, `/admin/`), which has no `oidc_id_token`,
+  straight to `LOGOUT_REDIRECT_URL`; only OIDC sessions go through Keycloak's end-session endpoint.
+- `oidc_auth/session_refresh.py:VariantGridSessionRefresh` skips `/api/` and `/<app>/api/` paths (DRF), not any path
+  containing `/api/`.
 - The commented `OIDC_DRF_AUTH_BACKEND` in `shariantcommon.py` names `auth.backend`, a module that does not exist;
   the real path is `oidc_auth.backend`.
