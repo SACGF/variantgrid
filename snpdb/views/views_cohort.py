@@ -36,6 +36,7 @@ from snpdb.models import (
     UserSettings,
 )
 from snpdb.views.vcf_cohort_page import sample_membership_rows, vcf_cohort_page_context
+from snpdb.views.views import wait_for_task_url
 from snpdb.views.views_json import cohort_genotype_json_response
 from snpdb.views.views_sample_gene_matrix import sample_gene_matrix
 
@@ -190,8 +191,7 @@ def cohort_gene_counts_matrix(request, cohort_id, gene_count_type_id, gene_list_
     redirect_url = reverse("cohort_gene_counts_matrix", kwargs=graph_kwargs)
     if created or (cgc.processing_status not in ProcessingStatus.FINISHED_STATES):
         celery_task = cgc.launch_task()
-        wait_for_task_kwargs = {"celery_task": celery_task, "sleep_ms": 2000, "redirect_url": redirect_url}
-        wait_url = reverse("wait_for_task", kwargs=wait_for_task_kwargs)
+        wait_url = wait_for_task_url(celery_task, 2000, redirect_url)
         return HttpResponseRedirect(wait_url)
     else:
         if cgc.processing_status == ProcessingStatus.SUCCESS:
