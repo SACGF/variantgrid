@@ -19,6 +19,7 @@ from genes.models import (
     ReleaseGeneSymbol,
     ReleaseGeneSymbolGene,
     ReleaseGeneVersion,
+    ReleaseTranscriptVersion,
     Transcript,
     TranscriptVersion,
 )
@@ -66,6 +67,7 @@ def insert_transcript_data(genome_build, data: dict, gene_version: GeneVersion,
         ReleaseGeneSymbolGene.objects.create(release_gene_symbol=release_symbol, gene=gene_version.gene)
         # What import_cdot_gene_annotation_release writes - which gene versions the release holds
         ReleaseGeneVersion.objects.get_or_create(release=release, gene_version=gene_version)
+        ReleaseTranscriptVersion.objects.get_or_create(release=release, transcript_version=transcript_version)
 
     return transcript_version
 

@@ -15,7 +15,10 @@ from annotation.enums import (
     PathogenicityImpact,
     VariantAnnotationPipelineType,
 )
-from annotation.fake_data import get_fake_annotation_settings_dict
+from annotation.fake_data import (
+    get_fake_annotation_settings_dict,
+    link_fake_gene_annotation_release,
+)
 from annotation.models import VariantAnnotation
 from annotation.models.models import VariantTranscriptAnnotation
 from annotation.models.models_annotation_run import AnnotationRun
@@ -61,6 +64,7 @@ class TestAnnotationVCF(TestCase):
             vav, created = VariantAnnotationVersion.objects.get_or_create(**kwargs)
             if not created:
                 vav.truncate_related_objects()
+            link_fake_gene_annotation_release(vav)
             cls.variant_annotation_versions_by_build[genome_build_name] = vav
 
             slowly_create_loci_and_variants_for_vcf(genome_build, vcf, get_variant_id_from_info=True)
