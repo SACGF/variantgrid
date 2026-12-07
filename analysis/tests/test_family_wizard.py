@@ -190,3 +190,10 @@ class DuoWizardViewTest(URLTestCase):
         self._post_roles(DuoSample.FATHER, name="")
         # The fixture names its relative sample "mother", whatever role it is posted as
         self.assertEqual(f"mother/proband from {self.cohort}", Duo.objects.get(cohort=self.cohort).name)
+
+    def test_same_samples_with_other_affected_status_get_a_distinct_name(self):
+        """ The name is suggested from the samples, so a second Duo over them needs telling apart """
+        self._post_roles(DuoSample.MOTHER, name="FAM123")
+        self._post_roles(DuoSample.MOTHER, name="FAM123", sample_2_affected="on")
+        names = set(Duo.objects.filter(cohort=self.cohort).values_list("name", flat=True))
+        self.assertEqual(2, len(names))
