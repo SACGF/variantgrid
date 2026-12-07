@@ -18,6 +18,7 @@ from library.django_utils import SortByPKMixin
 from library.django_utils.guardian_permissions_mixin import GuardianPermissionsAutoInitialSaveMixin
 from library.preview_request import PreviewData, PreviewModelMixin, SvgSymbolPreviewIconMixin
 from library.utils.json_utils import canonical_filter_key
+from library.utils.text_utils import join_with_commas_and_ampersand
 from patients.enums import Sex
 from snpdb.enums import DuoRelationship
 from snpdb.models.models_cohort import Cohort, CohortSample
@@ -80,6 +81,25 @@ class FamilyGroupMixin:
 
     def get_samples(self):
         return Sample.objects.filter(cohortsample__in=self.get_cohort_samples()).order_by("pk")
+
+    def member_label(self, member: str) -> str:
+        """ A pedigree_icon_members field as it reads in a sentence """
+        return member
+
+    @property
+    def affected_description(self) -> str:
+        """ Who besides the proband is affected - "mother & sibling affected" """
+        affected = [self.member_label(member) for member in self.pedigree_icon_members
+                    if getattr(self, f"{member}_affected")]
+        if not affected:
+            return "only proband affected"
+        return f"{join_with_commas_and_ampersand(affected)} affected"
+
+    def get_same_member_groups(self):
+        """ The other groups of this kind over the same cohort samples in the same roles - running an
+            analysis with and without a parent affected means one per set of affected flags """
+        members = {f"{field}_id": getattr(self, f"{field}_id") for field in self.MEMBER_FIELDS}
+        return type(self).objects.filter(cohort=self.cohort, **members).exclude(pk=self.pk)
 
     @property
     def effective_proband_sex(self) -> Sex:
@@ -249,6 +269,11 @@ class Duo(FamilyGroupMixin, GuardianPermissionsAutoInitialSaveMixin, SvgSymbolPr
     @property
     def relationship_label(self) -> str:
         return DuoRelationship(self.relationship).label
+
+    def member_label(self, member: str) -> str:
+        if member == "relative":
+            return self.relationship_label.lower()
+        return super().member_label(member)
 
     @property
     def missing_parent_label(self) -> str:

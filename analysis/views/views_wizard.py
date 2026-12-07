@@ -149,11 +149,18 @@ class FamilyWizardView(FormView):
         defaults = {"name": name or f"{names} from {self.cohort}", "proband_sex": proband_sex}
 
         family, created = self.get_or_create_family(form, cohort_samples, defaults)
+        needs_save = not created
         if not created:
             # The same roles find the family made before - what was asked for this time wins
             family.proband_sex = proband_sex
             if name:
                 family.name = name
+        # The suggested and default names come from the samples, so a family over the same samples with
+        # other relatives affected would otherwise be indistinguishable in pickers and analysis names
+        if family.get_same_member_groups().filter(name=family.name).exists():
+            family.name = f"{family.name} ({family.affected_description})"
+            needs_save = True
+        if needs_save:
             family.save()
         return redirect(family)
 
