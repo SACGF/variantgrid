@@ -21,7 +21,7 @@ class GeneTranscriptLookupTest(TestCase):
 
     def _lookups(self):
         for preload in (False, True):
-            lookup = GeneTranscriptLookup(self.vav, preload=preload)
+            lookup = GeneTranscriptLookup(self.vav.gene_annotation_release, preload=preload)
             lookup.fetch([self.tv.gene_version.gene_id, "ENSG_UNKNOWN"], [self.tv.transcript_id, "ENST_UNKNOWN"])
             yield preload, lookup
 

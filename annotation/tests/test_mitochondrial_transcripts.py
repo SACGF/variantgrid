@@ -9,7 +9,7 @@ class MitochondrialTranscriptLinkTest(SimpleTestCase):
 
     def setUp(self):
         self.inserter = BulkVEPVCFAnnotationInserter.__new__(BulkVEPVCFAnnotationInserter)
-        lookup = GeneTranscriptLookup(variant_annotation_version=None)
+        lookup = GeneTranscriptLookup(release=None)
         lookup.transcript_versions_by_id.update({
             "NM_001754": {4: 101},
             "fake-rna-ND4": {1: 202},

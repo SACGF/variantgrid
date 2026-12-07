@@ -11,7 +11,7 @@ from django.test.utils import override_settings
 
 from annotation.annotation_versions import get_annotation_range_lock_and_unannotated_count
 from annotation.enums import VEPSkippedReason
-from annotation.fake_data import get_fake_annotation_settings_dict
+from annotation.fake_data import get_fake_annotation_settings_dict, link_fake_gene_annotation_release
 from annotation.models import VariantAnnotation
 from annotation.models.models_annotation_run import AnnotationRun
 from annotation.models.models_version import VariantAnnotationVersion
@@ -47,6 +47,7 @@ class TruncatedVEPOutputTests(TestCase):
         kwargs = vep_dict_to_variant_annotation_version_kwargs(vep_config, vep_dict)
         kwargs["genome_build"] = cls.genome_build
         cls.vav, _ = VariantAnnotationVersion.objects.get_or_create(**kwargs)
+        link_fake_gene_annotation_release(cls.vav)
         slowly_create_loci_and_variants_for_vcf(cls.genome_build, TEST_ANNOTATION_VCF,
                                                 get_variant_id_from_info=True)
         with open(TEST_ANNOTATION_VCF, encoding="utf-8") as f:

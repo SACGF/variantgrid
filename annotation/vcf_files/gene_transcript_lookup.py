@@ -7,22 +7,22 @@ from collections.abc import Iterable
 from typing import Optional
 
 from annotation.models.models_annotation_run import AnnotationRun
-from annotation.models.models_version import VariantAnnotationVersion
 from genes.models.models_gene import GeneVersion, TranscriptVersion
+from genes.models.models_gene_annotation_release import GeneAnnotationRelease
 
 
 class GeneTranscriptLookup:
-    """ Transcript versions come from the annotation version's gene annotation release: VEP can only report
-        transcripts in the release it ran with (cdot's fake mitochondrial ones included), and the build holds about
-        three times as many on RefSeq. Most runs annotate a handful of variants (a new classification's), so a
+    """ Transcript versions come from the annotation version's gene annotation release, which a run can't start
+        without (VariantAnnotationVersion.get_annotation_run_blocker): VEP can only report transcripts in the release
+        it ran with (cdot's fake mitochondrial ones included), and the build holds about three times as many on RefSeq. Most runs annotate a handful of variants (a new classification's), so a
         small run looks up only the IDs its records name, as it reaches them - loading even the release reads
         thousands of wide cdot JSON rows, slow with a cold cache. A large run loads the release up front. """
     # Lazy lookup is a query of a few ms per record; preloading a release is under a second warm
     PRELOAD_MIN_RECORDS = 500
 
-    def __init__(self, variant_annotation_version: VariantAnnotationVersion, preload: bool = False):
+    def __init__(self, release: GeneAnnotationRelease, preload: bool = False):
         """ preload: load everything on the first fetch, rather than the IDs asked for """
-        self.variant_annotation_version = variant_annotation_version
+        self.release = release
         self.preload = preload
         self.gene_ids: set[str] = set()
         self.transcript_versions_by_id: dict[str, dict[int, int]] = defaultdict(dict)
@@ -35,19 +35,14 @@ class GeneTranscriptLookup:
         # dump_count is None on a legacy run retried upload-only, which could be any size
         dump_count = annotation_run.dump_count
         preload = dump_count is None or dump_count >= cls.PRELOAD_MIN_RECORDS
-        return cls(annotation_run.variant_annotation_version, preload=preload)
+        return cls(annotation_run.variant_annotation_version.gene_annotation_release, preload=preload)
 
     def _transcript_version_qs(self):
-        vav = self.variant_annotation_version
-        if release := vav.gene_annotation_release:
-            return TranscriptVersion.objects.filter(releasetranscriptversion__release=release)
-        return TranscriptVersion.objects.filter(genome_build=vav.genome_build,
-                                                transcript__annotation_consortium=vav.annotation_consortium)
+        return TranscriptVersion.objects.filter(releasetranscriptversion__release=self.release)
 
     def _gene_version_qs(self):
-        vav = self.variant_annotation_version
-        return GeneVersion.objects.filter(genome_build=vav.genome_build,
-                                          gene__annotation_consortium=vav.annotation_consortium)
+        return GeneVersion.objects.filter(genome_build=self.release.genome_build,
+                                          gene__annotation_consortium=self.release.annotation_consortium)
 
     def _add_transcript_versions(self, tv_qs):
         for pk, transcript_id, version in tv_qs.values_list("pk", "transcript_id", "version"):
