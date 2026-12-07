@@ -159,6 +159,14 @@ class NodeQueryMixin:
             return any(parent._has_common_variants() for parent in self.get_non_empty_parents())
         return True
 
+    def _get_annotation_kwargs_parents(self) -> list:
+        """ The parents whose annotations this node's queryset carries. An empty parent's queryset isn't
+            used, but a node that inherits its parent's grid columns (get_extra_columns) still needs the
+            annotations they read - eg a sub-cohort CohortNode's counts (#2973) """
+        if self.inherits_parent_columns():
+            return [self.get_single_parent()]
+        return self.get_non_empty_parents()
+
     def get_annotation_kwargs(self, **kwargs) -> dict:
         """ Passed to Variant QuerySet annotate()
             Can be used w/FilteredRelation to force a join to a partition, in which case you need to use
@@ -179,7 +187,7 @@ class NodeQueryMixin:
                 except AttributeError:
                     pass
 
-            for parent in self.get_non_empty_parents():
+            for parent in self._get_annotation_kwargs_parents():
                 a_kwargs.update(parent.get_annotation_kwargs(**kwargs))
 
         kwargs["existing_annotation_kwargs"] = set(a_kwargs.keys())
