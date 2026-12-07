@@ -18,7 +18,7 @@
 
     {% if sapath_enabled %}
         <!-- Do all as 1 big change -->
-        <!-- Last audited/updated: 19 October 2026 (includes features up to 19 October 2026) -->
+        <!-- Last audited/updated: 7 December 2026 (includes features up to 7 December 2026) -->
 
         <div class="card mt-4">
             <div class="card-header">VariantGrid 4.0 - FAQ</div>
@@ -81,7 +81,8 @@
                     <li>Trio/Duo/Quad nodes - new "Dominant (mosaic parent)" inheritance, which finds a parent carrying the
                         variant in a fraction of cells by their alt reads at a low allele frequency, rather than by
                         the germline caller's genotype</li>
-                    <li>Analysis templates can be configured to auto-launch when a sample is imported</li>
+                    <li>Analysis templates can be configured to auto-launch when a sample is imported, matching on variant caller / VCF source,
+                        and once per patient / specimen / extraction when all its files have arrived</li>
                     <li>Audit log - records which nodes were added/configured, by who and when</li>
                     <li>All Variants node - filter by variant type (eg symbolic) and by chromosome/contig</li>
                     <li>Analysis grid - sample column labels can show patient name. Much faster CSV export when using canonical transcripts</li>
@@ -89,6 +90,8 @@
                         don't auto-load their grid, and large grids no longer auto-sort</li>
                     <li>Node CSV/VCF exports are generated in the background, with progress shown on the analysis toolbar so
                         they survive clicking through to other nodes</li>
+                    <li>Trio/Duo/Quad nodes - "Shared by all affected" and "Recessive (≥1 parent HET)" (uniparental isodisomy) inheritance</li>
+                    <li>ACMG presets (PVS1, PP3, PP2, PM2, PP5) on the Effect, Population and ClinVar node editors</li>
                     <li>Nodes redesigned - cards with icons and info chips, clearer source/filter colours</li>
                     <li>Horizontal mode - nodes flow left to right, with the variant grid docked full width along the bottom
                         and variant details shown as tabs</li>
@@ -160,6 +163,7 @@
                     <li>New column - Open Targets GWAS L2G scores (one per record)</li>
                     <li>ClinVar somatic clinical impact and oncogenicity columns</li>
                     <li>gnomAD-SV population frequencies for structural variants</li>
+                    <li>New UTRAnnotator, SpliceVault, AVI and AlphaGenome splicing annotation (grid columns, variant page, Effect node filters)</li>
                 </ul>
 
                 <h4>Classification</h4>
@@ -288,6 +292,8 @@
                         A new Variant Types page (Variants menu) shows what each kind / size of variant gets</li>
                     <li>SpliceGirl splice VCFs imported as gene level splice variants</li>
                     <li>Gene level variants have IGV and CIViC quick links (splice breakpoints, fusion partners)</li>
+                    <li>Whole chromosome gains / losses (eg DRAGEN ploidy VCFs) are one variant per chromosome, named by ISCN (+21, -X)
+                        and found by searching "trisomy 21". The ploidy VCF's sex karyotype sets the sample's detected sex</li>
                 </ul>
 
                 <h4>Tagging</h4>
@@ -356,6 +362,44 @@
 
 
     {% else %}
+       <div class="card mt-4">
+            <div class="card-header">7 December 2026</div>
+            <div class="card-body">
+                <h4>Analysis</h4>
+                <ul>
+                    <li>#2921 - Duo / Trio / Quad nodes - "Shared by all affected" inheritance mode</li>
+                    <li>#321 - Trio / Quad nodes - "Recessive (≥1 parent HET)" inheritance mode, eg uniparental isodisomy</li>
+                    <li>#2920 - Quad node holds an affected sibling to their status in every inheritance mode</li>
+                    <li>Duo / Trio / Quad wizard - a family on the same samples as another gets who is affected added to its name</li>
+                    <li>#2898 - Auto-launch rules match on variant caller / VCF source, and can launch per patient / specimen / extraction</li>
+                    <li>#2906 - Vertical mode fits the variant grid under the node editor</li>
+                    <li>#2904 - Grid tags share the Tags column's width rather than being cut off</li>
+                    <li>#2893 - IGV icon in the variant grids' Variant cell</li>
+                    <li>#968 - Grids show an eye on rows you can view but not edit</li>
+                </ul>
+                <h4>Variants</h4>
+                <ul>
+                    <li>#2908 - Whole chromosome gains / losses are one variant per chromosome, shown as eg +21 and found by "trisomy 21"</li>
+                    <li>#2915 - DRAGEN ploidy VCFs record normal chromosomes too, so "tested and normal" can be found</li>
+                    <li>#2911 - DRAGEN ploidy VCF's sex karyotype sets the sample's detected sex</li>
+                    <li>#2953 - Real space between c.HGVS and p.HGVS, so a copied value can be searched</li>
+                </ul>
+                <h4>Samples / VCFs</h4>
+                <ul>
+                    <li>#2929 - A re-sent VCF is marked as replaced, and nodes still reading the earlier one warn</li>
+                    <li>#2844 - Sample Genes Of Interest tab - one table per gene list with coverage, genes needing attention first</li>
+                </ul>
+                <h4>Classification</h4>
+                <ul>
+                    <li>Classification exports are faster, and an exported VCF's header records the filters used</li>
+                </ul>
+                <h4>Genes</h4>
+                <ul>
+                    <li>#2937 - GRCh38.p14 patch contigs and latest cdot transcripts</li>
+                </ul>
+            </div>
+       </div>
+
        <div class="card mt-4">
             <div class="card-header">18 November 2026</div>
             <div class="card-body">
