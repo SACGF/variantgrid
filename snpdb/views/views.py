@@ -15,7 +15,7 @@ from django.http.response import (
 )
 from django.shortcuts import get_object_or_404, render
 from django.urls.base import reverse
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.http import require_POST
 from termsandconditions.decorators import terms_required
 
@@ -71,7 +71,14 @@ def staff_only(request):
     return render(request, 'snpdb/staff_only.html')
 
 
-def wait_for_task(request, celery_task, sleep_ms, redirect_url):
+def wait_for_task_url(celery_task, sleep_ms: int, redirect_url: str) -> str:
+    """ redirect_url goes in the query string: in the path, its leading '/' makes a '//' that proxies merge """
+    wait_url = reverse("wait_for_task", kwargs={"celery_task": celery_task, "sleep_ms": sleep_ms})
+    return wait_url + "?" + urlencode({"redirect_url": redirect_url})
+
+
+def wait_for_task(request, celery_task, sleep_ms):
+    redirect_url = request.GET.get("redirect_url", "")
     if not url_has_allowed_host_and_scheme(redirect_url, allowed_hosts={request.get_host()},
                                            require_https=request.is_secure()):
         raise BadRequest("redirect_url must be on this site")
@@ -79,8 +86,7 @@ def wait_for_task(request, celery_task, sleep_ms, redirect_url):
     if async_result.successful():
         return HttpResponseRedirect(redirect_url)
 
-    kwargs = {"celery_task": celery_task, "sleep_ms": sleep_ms, "redirect_url": redirect_url}
-    url = reverse("wait_for_task", kwargs=kwargs)
+    url = wait_for_task_url(celery_task, sleep_ms, redirect_url)
 
     context = {"url": url,
                "sleep_ms": sleep_ms,
