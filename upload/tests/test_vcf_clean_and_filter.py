@@ -19,7 +19,10 @@ from django.test import TestCase, override_settings
 
 from library.genomics.vcf_enums import UNDECLARED_FILTERS_INFO, VCFColumns
 from snpdb.models import GenomeBuild
-from upload.management.commands.vcf_clean_and_filter import REFERENCE_SPAN_SKIP_REASON
+from upload.management.commands.vcf_clean_and_filter import (
+    REFERENCE_SPAN_SKIP_REASON,
+    SYMBOLIC_ALT_WITHOUT_LENGTH_SKIP_REASON,
+)
 
 _TEST_DIR = tempfile.mkdtemp(prefix="test_vcf_clean_and_filter_")
 _TEST_FASTA = os.path.join(_TEST_DIR, "placeholder.fna")
@@ -267,6 +270,22 @@ class TestVCFCleanAndFilterReferenceSpans(TestCase):
     def test_symbolic_alts_unaffected(self):
         written, skipped = self._run([("<DUP>", "SVTYPE=CNV;END=104714"),
                                       ("<DEL>", "SVTYPE=CNV;END=104714")])
+        self.assertEqual(len(written.splitlines()), 2)
+        self.assertEqual(skipped, {})
+
+    def test_symbolic_alt_without_length_skipped(self):
+        """ Without SVLEN or END a symbolic alt has no length - skipped and counted, rather than failing
+            the whole import when the record is read (#2981). SVLEN alone or END alone is enough """
+        written, skipped = self._run([("<DEL>", "SVTYPE=DEL"),
+                                      ("<DUP>", "SVTYPE=DUP;SVLEN=0"),
+                                      ("<DEL>", "SVTYPE=DEL;SVLEN=-500"),
+                                      ("<DUP>", "SVTYPE=DUP;END=104714")])
+        self.assertEqual(len(written.splitlines()), 2)
+        self.assertEqual(skipped, {SYMBOLIC_ALT_WITHOUT_LENGTH_SKIP_REASON: 2})
+
+    def test_gvcf_non_ref_alt_kept(self):
+        """ <*> and <NON_REF> aren't alts we import - they're dropped after the split, keeping the real alt """
+        written, skipped = self._run([("G,<*>", "."), ("G,<NON_REF>", "DP=10")])
         self.assertEqual(len(written.splitlines()), 2)
         self.assertEqual(skipped, {})
 

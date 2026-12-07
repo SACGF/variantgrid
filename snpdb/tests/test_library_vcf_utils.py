@@ -3,7 +3,7 @@ import tempfile
 
 import cyvcf2
 from django.conf import settings
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from snpdb.models import GenomeBuild, Sequence, VariantCoordinate
 from snpdb.vcf_utils import (
@@ -130,17 +130,28 @@ class TestVCFUtils(TestCase):
                 else:
                     self.assertLess(svlen, 0)
 
+    @override_settings(VARIANT_SYMBOLIC_ALT_SVLEN_ALWAYS_POSITIVE=False)
     def test_vcf_manta_get_ref_alt_svlen_and_modification(self):
+        """ Manta writes a positive SVLEN for a <DEL>: the sign is corrected, and reported as a change to the file """
         filename = "snpdb/tests/test_data/manta.vcf"
+        modifications = []
         for v in cyvcf2.Reader(filename):
-            _ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+            _ref, alt, svlen, modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             self._assert_del_svlen(alt, svlen)
+            if alt == "<DEL>":
+                modifications.append(modification)
+        self.assertTrue(modifications)
+        self.assertTrue(all(modifications))
 
+    @override_settings(VARIANT_SYMBOLIC_ALT_SVLEN_ALWAYS_POSITIVE=False)
     def test_vcf_no_svlen_del_only_end_get_ref_alt_svlen_and_modification(self):
+        """ A <DEL> described by END alone has a deletion's length, and nothing in the file was wrong (#2981) """
         filename = "snpdb/tests/test_data/symbolic_alt_del_no_svlen_only_end.vcf"
         for v in cyvcf2.Reader(filename):
-            _ref, alt, svlen, _modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
+            _ref, alt, svlen, modification = vcf_get_ref_alt_svlen_and_modification(GenomeBuild.grch38(), v, old_variant_info=ModifiedImportedVariant.BCFTOOLS_OLD_VARIANT_TAG)
             self._assert_del_svlen(alt, svlen)
+            self.assertEqual(-svlen, v.INFO["END"] - v.POS)
+            self.assertIsNone(modification)
 
     def test_write_vcf_roundtrip(self):
         """ Round-trip real VCFs (a plain indel and Manta symbolic SVs) through

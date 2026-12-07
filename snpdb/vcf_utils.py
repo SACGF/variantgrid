@@ -222,8 +222,10 @@ def vcf_get_ref_alt_svlen_and_modification(genome_build: GenomeBuild, variant: c
                                      f"expected split multi-allelic by bcftools with that as --old-rec-tag")
 
             svlen = int(svlen_info)
+            svlen_from_file = True
         elif end_info := variant.INFO.get('END'):
             svlen = int(end_info) - variant.POS
+            svlen_from_file = False
         else:
             raise ValueError(f"SVLEN or END info field MUST be provided for symbolic (ie '<x>') {ref=},{alt=}")
 
@@ -233,9 +235,11 @@ def vcf_get_ref_alt_svlen_and_modification(genome_build: GenomeBuild, variant: c
                 modification = f"SVLEN - inverted negative (to internal always positive) for {alt=}"
         else:
             if alt == VCFSymbolicAllele.DEL and svlen > 0:
-                # issue #1245 - Manta SV produces <DEL> with positive SVLEN
                 svlen = -svlen
-                modification = f"SVLEN - inverted positive value for {alt=}"
+                # issue #1245 - Manta SV produces <DEL> with positive SVLEN. A length from END is always positive,
+                # so negating that one corrects nothing in the file (#2981)
+                if svlen_from_file:
+                    modification = f"SVLEN - inverted positive value for {alt=}"
     else:
         svlen = None
         is_reference_span = alt == Variant.REFERENCE_ALT and variant.INFO.get("SVTYPE") is None
