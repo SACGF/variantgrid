@@ -3812,9 +3812,9 @@ stream-zip==0.0.84 \
     --hash=sha256:32ba07c3c7fe947c0224a9f8e4a228f14080e01b17d8ffc78c16a6043b1fba12 \
     --hash=sha256:4e3a68aba1aba643035c4b9e219a61de519752693ff727c3268581a1e70f1376
     # via -r requirements.in
-svglib==2.2.0 \
-    --hash=sha256:b0f07af5f1c8c77fa4e5788825af9aa4e21e005127997f02031b11edadca96f9 \
-    --hash=sha256:bde5c5f9b0e091f1e210b8aafdda07a49bd8ebf21c0e90d67383a665c83597ac
+svglib==2.5.0 \
+    --hash=sha256:778a111c63100504c0b10381efdd999bf140cf96585c51714d407813ae1d54c5 \
+    --hash=sha256:d7c908f6c942ba0b60f494939a80a6f5db35d28f73dffcfbc4ecabc58a2c6394
     # via xhtml2pdf
 tabulate==0.10.0 \
     --hash=sha256:e2cfde8f79420f6deeffdeda9aaec3b6bc5abce947655d17ac662b126e48a60d \
