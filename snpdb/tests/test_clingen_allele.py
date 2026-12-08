@@ -1,8 +1,9 @@
 from django.test import TestCase
 
 from snpdb.clingen_allele import ClinGenAlleleServerException, get_clingen_allele, \
-    ClinGenAlleleAPIException, get_clingen_allele_for_variant, variant_allele_clingen
-from snpdb.models import Sequence, GenomeBuild, Variant, Locus
+    ClinGenAlleleAPIException, get_clingen_allele_for_variant, variant_allele_clingen, \
+    populate_clingen_alleles_for_variants
+from snpdb.models import Sequence, GenomeBuild, Variant, Locus, VariantAllele, ClinGenAllele
 from snpdb.tests.utils.mock_clingen_api import MockClinGenAlleleRegistryAPI, MockServerErrorClinGenAlleleRegistryAPI
 from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
 
@@ -53,3 +54,14 @@ class ClinGenAlleleTestCase(TestCase):
                                                 existing_variant_allele=variant_allele,
                                                 clingen_api=clingen_api_success)
         self.assertEqual(clingen_allele.allele, variant_allele.allele, "Alleles merged")
+
+    def test_populate_server_error_stored_for_retry(self):
+        """ A server error doesn't raise: the VariantAllele is created with a ServerError, which is retried """
+        grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        variant = slowly_create_test_variant("3", 128198980, 'A', 'T', grch37)
+        populate_clingen_alleles_for_variants(grch37, [variant], clingen_api=MockServerErrorClinGenAlleleRegistryAPI())
+
+        variant_allele = VariantAllele.objects.get(variant=variant, genome_build=grch37)
+        self.assertIsNone(variant_allele.allele.clingen_allele)
+        self.assertEqual(variant_allele.error["errorType"], ClinGenAllele.CLINGEN_ALLELE_SERVER_ERROR_TYPE)
+        self.assertTrue(variant_allele.needs_clingen_call())
