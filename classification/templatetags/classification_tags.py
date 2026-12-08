@@ -468,7 +468,7 @@ def hgvs(hgvs: Union[HGVSDisplay, HGVSComponents, ClassificationModification, st
     if show_genome_build is None:
         show_genome_build = hgvs.is_desired_build is False or hgvs.is_normalised is False
 
-    return {"hgvs": hgvs, "show_genome_build": show_genome_build and hgvs.genome_build is not None, "inline": inline}
+    return {"hgvs": hgvs,"show_genome_build": show_genome_build and hgvs.genome_build is not None, "inline": inline}
 
 
 @register.simple_tag

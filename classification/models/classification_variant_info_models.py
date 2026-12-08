@@ -945,7 +945,12 @@ class ImportedAlleleInfo(TimeStampedModel):
         if imported_c_hgvs := self.imported_c_hgvs:
             c_hgvs = HGVSComponents(imported_c_hgvs)
             if imported_genome_build := self.imported_genome_build:
-                return HGVSDisplay(dna_hgvs=c_hgvs, genome_build=imported_genome_build, is_normalised=False)
+                genome_build_patch_version = self.imported_genome_build_patch_version
+                return HGVSDisplay(
+                    dna_hgvs=c_hgvs,
+                    genome_build=imported_genome_build,
+                    genome_build_patch_version=genome_build_patch_version,
+                    is_normalised=False)
             return HGVSDisplay(dna_hgvs=c_hgvs)
         else:
             return None

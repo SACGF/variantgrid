@@ -7,10 +7,20 @@
     {% comment %}Specfically check for False rather than not as these properties default to None and are rarely populated{% endcomment %}
             <div class="text-info">
                 {% if hgvs.is_normalised == False %}Imported {% endif %}
-                {% if hgvs.is_desired_build == False or hgvs.is_normalised == False %}{{ hgvs.genome_build }}{% endif %}
+                {% if hgvs.is_desired_build == False or hgvs.is_normalised == False %}
+                    {% if hgvs.genome_build_patch_version %}
+                        <span class="text-info">{{ hgvs.genome_build_patch_version }}</span>&#32;
+                    {% else %}
+                        <span class="text-info">{{ hgvs.genome_build }}</span>&#32;
+                    {% endif %}
+                {% endif %}
             </div>
         {% elif show_genome_build %}
-            <span class="text-info">{{ hgvs.genome_build }}</span>&#32;
+            {% if hgvs.genome_build_patch_version %}
+                <span class="text-info">{{ hgvs.genome_build_patch_version }}</span>&#32;
+            {% else %}
+                <span class="text-info">{{ hgvs.genome_build }}</span>&#32;
+            {% endif %}
         {% endif %}
         {% if inline %}
             <span>{{ hgvs.transcript }}</span>

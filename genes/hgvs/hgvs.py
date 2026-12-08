@@ -10,6 +10,7 @@ from django.conf import settings
 from genes.hgvs.phgvs_canonical import short_p_hgvs
 from genes.transcript_parts import TranscriptParts, get_transcript_id_and_version
 from genes.transcripts_utils import clean_transcript_accession
+from snpdb.models import GenomeBuildPatchVersion
 from snpdb.models.models_genome import GenomeBuild
 
 
@@ -244,6 +245,7 @@ class HGVSDisplay:
     """
     dna_hgvs: HGVSComponents
     genome_build: Optional[GenomeBuild] = None
+    genome_build_patch_version: Optional[GenomeBuildPatchVersion] = None
     is_normalised: Optional[bool] = None
     is_desired_build: Optional[bool] = None
     is_resolved_without_hgvs: bool = False
