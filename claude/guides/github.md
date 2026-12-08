@@ -52,6 +52,24 @@ checkout stays on the branch it was on (on a deployment, the deployed commit).
 - **Updating a PR means its title too**: rewrite the title whenever the body's description of the problem or the fix
   has changed. Same for an issue.
 
+## Deployment branches and backports
+
+Deployments run from release branches, not master: `vg3_sapath_prod` (SA Pathology - an old layout from before
+`snpdb/clingen_allele_api.py` and the other refactors, Python 3.8 / Django 3.1, so its tests can't run on a developer
+box) and the current Shariant release branch (`git branch -r | grep shariant_prod`, the one with recent commits - there
+is no bare `shariant_prod`).
+
+- **Fixes go to master first.** An error from a deployment (a Rollbar traceback) comes from that deployment's branch:
+  work out which one from its file layout and line numbers, then read the same code path on master. If master has the
+  bug, the issue and the fix are about master (PR base `master`), whatever deployment reported it. Comparing a
+  neighbouring path that master already fixed is not enough - check the one that failed.
+- **Where it goes back to is a decision on the issue, not another issue.** One issue per problem. Its body says what
+  master gets and has a "Backport:" line - every affected deployment by default - that the triage meeting settles.
+  Never open a second issue for the same bug on another branch.
+- **A backport follows master's fix.** Cherry-pick its commits onto the deployment branch once decided
+  (`claude/runbooks/zenhub_issue_triage.md` for Shariant). Where the branch has diverged too far to cherry-pick, a hand
+  port is a PR based on the deployment branch that cites the issue and the master PR and says it is a hand port.
+
 ## Worktrees
 
 Several sessions share a box's checkout, and on a shared box gunicorn and celery run from it, so never check out,

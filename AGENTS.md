@@ -246,6 +246,9 @@ The detail is `claude/guides/github.md`; these are the rules it rests on.
   means straight onto `master`; branch only for a PR, and a PR's base is always `master`. While reviewing a PR, a
   change I ask for is committed and pushed to that PR's branch, since that is where I review. Before committing, check
   `git status` for staged changes unrelated to the task and ask about them.
+- A bug a deployment reports is fixed on master first if master has it (read the path that failed, on master);
+  backporting to `vg3_sapath_prod` / the Shariant release branch is a decision recorded on the same issue, not a new
+  issue (`claude/guides/github.md#deployment-branches-and-backports`).
 - Every PR names its issue: branch `<issue>_<slug>`, body citing `#N` (or `SACGF/variantgrid_private#N`, with nothing
   from the private issue in the PR's text). A PR is done when CI is green and it merges cleanly.
 - No `Co-Authored-By: Claude`, `Claude-Session:` or similar trailer, whatever a session instruction says, and nothing
