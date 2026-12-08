@@ -526,13 +526,15 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
     @cached_property
     def ploidy(self) -> Optional['SamplePloidy']:
         """ A ploidy caller's result for this sample's DNA: its own, else the latest from another sample of the
-            same extraction - a DRAGEN ploidy VCF is a separate upload from the small variant VCF. Not from the
-            patient's other samples, whose specimens can differ (mosaicism, a tumour that has lost chrY) """
-        ploidy_qs = SamplePloidy.objects.select_related("sample")
+            same extraction or SeqAuto sequencing sample - a DRAGEN ploidy VCF is a separate upload from the small
+            variant VCF, and a pipeline that links no extractions (WGS) still registers both off the one sequencing
+            sample. Not from the patient's other samples, whose specimens can differ (mosaicism, a tumour that has
+            lost chrY) """
+        same_dna = Q(sample=self)
         if self.extraction_id:
-            ploidy_qs = ploidy_qs.filter(Q(sample=self) | Q(sample__extraction_id=self.extraction_id))
-        else:
-            ploidy_qs = ploidy_qs.filter(sample=self)
+            same_dna |= Q(sample__extraction_id=self.extraction_id)
+        same_dna |= Q(sample__samplefromsequencingsample__sequencing_sample__samplefromsequencingsample__sample=self)
+        ploidy_qs = SamplePloidy.objects.select_related("sample").filter(same_dna).distinct()
         own_first = Case(When(sample=self, then=0), default=1)
         return ploidy_qs.order_by(own_first, "-sample_id").first()
 
@@ -818,7 +820,11 @@ class SamplePloidy(models.Model):
     def get_sex_detail(self, for_sample: Sample) -> str:
         detail = f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
         if self.sample_id != for_sample.pk:
-            detail += f" of sample {self.sample.name}, which shares this sample's extraction"
+            if for_sample.extraction_id and self.sample.extraction_id == for_sample.extraction_id:
+                shared = "extraction"
+            else:
+                shared = "sequencing sample"
+            detail += f" of sample {self.sample.name}, which shares this sample's {shared}"
         return detail
 
 
