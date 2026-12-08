@@ -197,7 +197,9 @@ Gotchas:
 - With `VARIANT_GENE_LEVEL_ENABLED` off (Shariant), `genes/gene_level_strings.py:looks_gene_level` is always False, so
   'BCR::ABL1' takes the HGVS path and fails as an HGVS - `cant_resolve_to_variant_coordinate`, never `gene_level_unresolved`.
 - Shariant records arrive through the API (`models/classification_inserter.py:BulkClassificationInserter`), already curated
-  elsewhere: every lab there is external, and the curating system is the source of truth. A data fix (a one-off command,
+  elsewhere: every lab there is external, and the curating system is the source of truth. Creating a classification
+  on Shariant from a variant works, but is an admin feature for making test data, not something labs do - so a change
+  to web creation alone is no reason for a Shariant backport. A data fix (a one-off command,
   a normalisation) runs on the curating deployment and reaches Shariant when its next upload re-sends the republished
   record, which keeps the two in sync. Changing records on Shariant itself is the exception - correcting an error made
   there, or a case decided explicitly. An unpublished edit there usually means an update the inserter saved but refused to share (`share_failure`:
