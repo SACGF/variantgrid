@@ -114,12 +114,10 @@ class ClassificationGroupingExportFormatterJSON(ClassificationGroupingExportForm
         # replace condition with resolved condition
         evidence_data[SpecialEKeys.CONDITION] = cg.conditions_obj.full_summary
 
-        # link to allele page
+        # link to allele page as classification grouping page is a bit dull
         evidence_data[SpecialEKeys.SOURCE_URL] = \
             get_url_from_view_path(cg.allele.get_absolute_url()) + \
             f"?refer=csv&seen={self.classification_grouping_filter.date_str}"
-
-        # TODO add SOURCE_URL back to source system
 
         return {
             "lab_record_id": f"CG_{cg.pk}",
