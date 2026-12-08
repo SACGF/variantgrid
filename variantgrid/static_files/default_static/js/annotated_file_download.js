@@ -8,7 +8,7 @@ class AnnotatedFileDownload {
 
 	setGenerateDownloadLink() {
 		const that = this;
-		const generateLink = $(`<a href="#" id="generate-${this.fileType}-download"><div class="icon24 left margin-r-5 ${this.fileType}-icon"></div> Annotated ${this.ucFileType}</a>`);
+		const generateLink = $(`<a href="#"><div class="icon24 left margin-r-5 ${this.fileType}-icon"></div> Annotated ${this.ucFileType}</a>`);
 		generateLink.click(function(event) {
 			event.preventDefault();
 			that.setPolling(true);
