@@ -73,7 +73,7 @@ sample's. Grids, the variant page title and its card show whole_chromosome_label
 Searching "trisomy 21", "monosomy X", "chr21 gain", "loss of chrX" or the ISCN ("+21", or as labelled "+21 GAIN")
 finds the build's whole-chromosome Variant (parse_whole_chromosome_search,
 variantopedia/signals/variant_search.py:search_variant_whole_chromosome), whose samples grid is everyone with
-that event.
+that event - or, when there isn't one, offers to create it like any other searched coordinate.
 """
 import re
 from typing import Optional
