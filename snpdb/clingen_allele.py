@@ -15,11 +15,13 @@ So to get out Variant coords it's easier to just use HGVS as we'd have to look u
 reference base anyway to construct it
 
 """
+import itertools
 import logging
 from typing import Optional
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 
 from library.genomics.vcf_enums import VCFSymbolicAllele
 from library.utils import get_single_element
@@ -57,7 +59,8 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
     va_qs = VariantAllele.objects.filter(genome_build=genome_build, variant__in=variants)
     variant_ids_with_allele = set(va_qs.values_list("variant_id", flat=True))
     allele_missing_clingen_by_variant_id = {}
-    for va in va_qs.filter(clingen_error__isnull=True, allele__clingen_allele__isnull=True):
+    retry_clingen_q = Q(clingen_error__isnull=True) | Q(clingen_error__errorType=ClinGenAllele.CLINGEN_ALLELE_SERVER_ERROR_TYPE)
+    for va in va_qs.filter(retry_clingen_q, allele__clingen_allele__isnull=True):
         allele_missing_clingen_by_variant_id[va.variant_id] = va
 
     if allele_missing_clingen_by_variant_id:
@@ -122,7 +125,7 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
         clingen_by_variant_id = {}
         clingen_errors_by_variant_id = {}
 
-        clingen_response = clingen_api.hgvs_put(variant_hgvs)
+        clingen_response = _hgvs_put_server_errors_as_responses(clingen_api, variant_hgvs)
         for variant_id, api_response in zip(variant_ids_without_alleles, clingen_response):
             existing_va = allele_missing_clingen_by_variant_id.get(variant_id)
             if "errorType" in api_response:
@@ -139,6 +142,9 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
                 clingen_allele_list.append(cga)
                 if existing_va:
                     existing_allele_clingen_ids.append((existing_va.allele, clingen_allele_id))
+                    if existing_va.clingen_error:  # Retried server error
+                        existing_va.clingen_error = None
+                        modified_variant_alleles_list.append(existing_va)
                 else:
                     clingen_by_variant_id[variant_id] = clingen_allele_id
                     allele = Allele(clingen_allele_id=clingen_allele_id)
@@ -148,7 +154,7 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
             ClinGenAllele.objects.bulk_create(clingen_allele_list, ignore_conflicts=True)
 
         if modified_variant_alleles_list:
-            logging.debug("Updating %d VariantAlleles w/Error", len(modified_variant_alleles_list))
+            logging.debug("Updating %d VariantAlleles clingen_error", len(modified_variant_alleles_list))
             VariantAllele.objects.bulk_update(modified_variant_alleles_list, ["clingen_error"], batch_size=2000)
 
         if existing_allele_clingen_ids:
@@ -193,6 +199,19 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
         # Another writer linking the variant first means our VariantAllele was dropped as a conflict,
         # leaving the empty Allele we made for it unused
         Allele.objects.filter(pk__in=new_empty_allele_ids, variantallele__isnull=True).delete()
+
+
+def _hgvs_put_server_errors_as_responses(clingen_api: ClinGenAlleleRegistryAPI, hgvs_list):
+    """ A server error fails a whole batch: give each of its lines a 'ServerError' response, which is stored on the
+        VariantAllele and retried (VariantAllele.needs_clingen_call) rather than losing the batch """
+    for hgvs_batch in itertools.batched(hgvs_list, settings.CLINGEN_ALLELE_REGISTRY_BATCH_SIZE):
+        try:
+            yield from clingen_api.hgvs_put(hgvs_batch)
+        except (ClinGenAlleleServerException, ClinGenAlleleRegistryUnavailableException) as cgse:
+            for g_hgvs in hgvs_batch:
+                api_response = cgse.get_fake_api_response()
+                api_response['inputLine'] = g_hgvs
+                yield api_response
 
 
 def _link_existing_alleles_to_clingen(existing_allele_clingen_ids: list[tuple[Allele, int]]):

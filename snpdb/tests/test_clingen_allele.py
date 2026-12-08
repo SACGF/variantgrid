@@ -106,6 +106,19 @@ class ClinGenAlleleTestCase(TestCase):
         variant_allele = self._populate_variant_with_allele_missing_clingen()
         self.assertEqual(str(variant_allele.allele.clingen_allele), "CA10617208")
 
+    def test_populate_server_error_stored_then_retried(self):
+        """ A server error doesn't raise: the VariantAllele stores a ServerError, and the next populate retries it """
+        grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        variant = slowly_create_test_variant("3", 128198980, 'A', 'T', grch37)
+        populate_clingen_alleles_for_variants(grch37, [variant], clingen_api=MockServerErrorClinGenAlleleRegistryAPI())
+        variant_allele = VariantAllele.objects.get(variant=variant, genome_build=grch37)
+        self.assertEqual(variant_allele.clingen_error["errorType"], ClinGenAllele.CLINGEN_ALLELE_SERVER_ERROR_TYPE)
+
+        populate_clingen_alleles_for_variants(grch37, [variant], clingen_api=MockClinGenAlleleRegistryAPI())
+        variant_allele.refresh_from_db()
+        self.assertEqual(str(variant_allele.allele.clingen_allele), "CA10617208")
+        self.assertIsNone(variant_allele.clingen_error)
+
     def test_populate_merges_into_allele_already_owning_clingen(self):
         # ClinGen ID is unique on Allele, so the one it returns for the Variant's Allele may already be taken
         clingen_allele = get_clingen_allele("CA10617208", clingen_api=MockClinGenAlleleRegistryAPI())
