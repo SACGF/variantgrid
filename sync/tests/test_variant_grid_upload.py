@@ -13,6 +13,8 @@ from sync.sync_runner import SyncRunInstance
 
 SYNC_DETAILS = {"test_shariant": {"host": "https://shariant.org.au"}}
 
+RECORD_DATA = {"allele_origin": "germline", "clinical_significance": "VUS", "c_hgvs": "NM_000059.3(BRCA2):c.36del"}
+
 
 @override_settings(CLASSIFICATION_MATCH_VARIANTS=False, SYNC_DETAILS=SYNC_DETAILS)
 class VariantGridUploadSyncerTestCase(TestCase):
@@ -33,7 +35,7 @@ class VariantGridUploadSyncerTestCase(TestCase):
             user=self.user,
             lab=self.lab,
             lab_record_id=None,
-            data={"allele_origin": "germline", "clinical_significance": "VUS"},
+            data=RECORD_DATA,
             save=True,
             source=SubmissionSource.API
         )
@@ -90,7 +92,7 @@ class VariantGridUploadSyncerTestCase(TestCase):
     def test_one_server_auth_for_all_batches(self):
         """ each ServerAuth logs in, so a run's batches must share one """
         other = Classification.create(user=self.user, lab=self.lab, lab_record_id=None,
-                                      data={"allele_origin": "germline", "clinical_significance": "VUS"},
+                                      data=RECORD_DATA,
                                       save=True, source=SubmissionSource.API)
         other.publish_latest(self.user, share_level=ShareLevel.ALL_USERS)
 

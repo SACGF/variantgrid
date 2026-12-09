@@ -1,3 +1,5 @@
+from typing import Optional
+
 from django.contrib.auth.models import User
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -13,7 +15,7 @@ from sync.classification_sync_status import ClassificationSyncState, classificat
 from sync.enums import SyncStatus
 from sync.models.models import SyncDestination, SyncRun
 from sync.models.models_classification_sync import ClassificationModificationSyncRecord
-from sync.shariant.variant_grid_upload import VariantGridUploadSyncer
+from sync.shariant.variant_grid_upload import NO_HGVS_EXCLUSION_REASON, VariantGridUploadSyncer
 
 REMOTE_HOST = "https://shariant.org.au"
 SYNC_DETAILS = {"test_shariant": {"host": REMOTE_HOST}}
@@ -45,14 +47,18 @@ class ClassificationSyncStatusTestCase(TestCase):
             share_level: ShareLevel = ShareLevel.ALL_USERS,
             allele_origin: str = "germline",
             lab: Lab = None,
-            user: User = None) -> Classification:
+            user: User = None,
+            hgvs: Optional[dict] = None) -> Classification:
+        if hgvs is None:
+            hgvs = {"c_hgvs": "NM_000059.3(BRCA2):c.36del"}
         vc = Classification.create(
             user=user or self.user,
             lab=lab or self.lab,
             lab_record_id=None,
             data={
                 "allele_origin": allele_origin,
-                "clinical_significance": "VUS"
+                "clinical_significance": "VUS",
+                **hgvs,
             },
             save=True,
             source=SubmissionSource.API
@@ -215,6 +221,34 @@ class ClassificationSyncStatusTestCase(TestCase):
         self.sync_destination.config["remote_gene_level"] = True
         self.sync_destination.save()
         vc = self._create_gene_level_classification()
+
+        status = self._only_status(vc)
+        self.assertEqual(status.state, ClassificationSyncState.PENDING)
+
+    def test_unmatched_gene_level_held_back_until_remote_is_upgraded(self):
+        """ A mistyped gene leaves no variant to read, but the imported text is still gene-level """
+        vc = self._create_classification()
+        vc.allele_info = ImportedAlleleInfo.objects.create(imported_c_hgvs="EGRF amplification")
+        vc.save()
+
+        status = self._only_status(vc)
+        self.assertEqual(status.state, ClassificationSyncState.EXCLUDED)
+        self.assertEqual(["Gene fusions and copy number events are not shared with Test Shariant until it is upgraded to accept them"],
+                         status.reasons)
+
+    def test_record_with_no_hgvs_held_back_whatever_the_remote(self):
+        """ The receiver identifies the variant from the c. or g.HGVS it is sent, so a record without one stays """
+        self.sync_destination.config["remote_gene_level"] = True
+        self.sync_destination.save()
+        expected_reason = NO_HGVS_EXCLUSION_REASON.format(destination=self.sync_destination)
+        for hgvs in [{}, {"c_hgvs": None}, {"c_hgvs": "", "g_hgvs": " "}]:
+            with self.subTest(hgvs=hgvs):
+                status = self._only_status(self._create_classification(hgvs=hgvs))
+                self.assertEqual(status.state, ClassificationSyncState.EXCLUDED)
+                self.assertEqual([expected_reason], status.reasons)
+
+    def test_record_with_only_g_hgvs_sent(self):
+        vc = self._create_classification(hgvs={"g_hgvs": "NC_000003.11:g.128200001_128220000del"})
 
         status = self._only_status(vc)
         self.assertEqual(status.state, ClassificationSyncState.PENDING)
