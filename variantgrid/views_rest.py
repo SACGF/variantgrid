@@ -24,6 +24,9 @@ API_FEATURES = (
     "alignment_files",  # SequencingFile, SingleSampleVCF and QC take an 'alignment_files' list (BAM/CRAM)
     "annotated_download_compression",  # Annotated CSV download takes ?compression=zip|none
     "symbolic_alts",  # VCF import stores <DEL>/<DUP>/<INV>/<CNV> alts (with SVLEN/END) as structural variants
+    # A DRAGEN ploidy VCF's calls are stored as whole-chromosome variants and its header's sex karyotype as the
+    # sample's detected sex (#2908) - an older server stores a trisomy as a chromosome-long <DUP> (#2992)
+    "ploidy_vcf",
 )
 
 # Import factories the server drives itself, rather than files a client uploads (UploadedFileTypes names, lower case)
