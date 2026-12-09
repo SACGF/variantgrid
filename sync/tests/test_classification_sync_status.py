@@ -7,8 +7,10 @@ from classification.models.classification import Classification
 from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from classification.tests.models.test_utils import ClassificationTestUtils
 from genes.fake_data import create_gene_level_variant
+from library.genomics.vcf_enums import VCFSymbolicAllele
 from snpdb.gene_level_variants import GENE_LEVEL_CONTIG_NAME, GENE_LEVEL_REF, GENE_LEVEL_SVLEN
-from snpdb.models import Lab, VariantCoordinate
+from snpdb.models import GenomeBuild, Lab, VariantCoordinate
+from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant_from_coordinate
 from sync.classification_sync_status import ClassificationSyncState, classification_sync_status
 from sync.enums import SyncStatus
 from sync.models.models import SyncDestination, SyncRun
@@ -67,6 +69,15 @@ class ClassificationSyncStatusTestCase(TestCase):
                                                               svlen=GENE_LEVEL_SVLEN))
         vc = self._create_classification()
         vc.allele_info = ImportedAlleleInfo.objects.create(imported_c_hgvs="EGFR amplification",
+                                                           matched_variant=variant)
+        vc.save()
+        return vc
+
+    def _create_symbolic_classification(self, alt: str) -> Classification:
+        variant = slowly_create_test_variant_from_coordinate(
+            VariantCoordinate(chrom="3", position=128200000, ref="A", alt=alt, svlen=20_000), GenomeBuild.grch37())
+        vc = self._create_classification()
+        vc.allele_info = ImportedAlleleInfo.objects.create(imported_g_hgvs="NC_000003.11:g.128200001_128220000del",
                                                            matched_variant=variant)
         vc.save()
         return vc
@@ -215,6 +226,32 @@ class ClassificationSyncStatusTestCase(TestCase):
         self.sync_destination.config["remote_gene_level"] = True
         self.sync_destination.save()
         vc = self._create_gene_level_classification()
+
+        status = self._only_status(vc)
+        self.assertEqual(status.state, ClassificationSyncState.PENDING)
+
+    def test_unmatched_gene_level_held_back_until_remote_is_upgraded(self):
+        """ A mistyped gene leaves no variant to read, but the imported text is still gene-level """
+        vc = self._create_classification()
+        vc.allele_info = ImportedAlleleInfo.objects.create(imported_c_hgvs="EGRF amplification")
+        vc.save()
+
+        status = self._only_status(vc)
+        self.assertEqual(status.state, ClassificationSyncState.EXCLUDED)
+        self.assertEqual(["Gene fusions and copy number events are not shared with Test Shariant until it is upgraded to accept them"],
+                         status.reasons)
+
+    def test_no_hgvs_variant_held_back_whatever_the_remote(self):
+        self.sync_destination.config["remote_gene_level"] = True
+        self.sync_destination.save()
+        vc = self._create_symbolic_classification(VCFSymbolicAllele.CNV)
+
+        status = self._only_status(vc)
+        self.assertEqual(status.state, ClassificationSyncState.EXCLUDED)
+        self.assertEqual(["<CNV> variants have no HGVS, which Test Shariant needs to match a record"], status.reasons)
+
+    def test_symbolic_variant_with_hgvs_sent(self):
+        vc = self._create_symbolic_classification(VCFSymbolicAllele.DEL)
 
         status = self._only_status(vc)
         self.assertEqual(status.state, ClassificationSyncState.PENDING)

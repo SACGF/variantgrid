@@ -527,7 +527,7 @@ class VariantCoordinate(FormerTuple, pydantic.BaseModel):
             sequence at all. """
         if not self.is_symbolic:
             return True
-        return self.alt in {VCFSymbolicAllele.DEL, VCFSymbolicAllele.DUP, VCFSymbolicAllele.INV}
+        return self.alt in VCF_COORDINATE_SYMBOLIC_ALTS
 
     @property
     def symbolic_hgvs_interval(self) -> Optional[tuple[int, int]]:
@@ -933,6 +933,13 @@ class Variant(PreviewModelMixin, models.Model):
             path_to_variant walks from another model, e.g. "classification__allele_info__matched_variant__" """
         return Q(**{f"{path_to_variant}locus__contig__role": SequenceRole.VG_GENE_LEVEL_FAKE_CONTIG})
 
+    @staticmethod
+    def get_no_g_hgvs_q(path_to_variant: str = "") -> Q:
+        """ Symbolic alts HGVS has no way to write (<CNV>, <INS>, whole chromosome, gene-level) - the queryset
+            twin of not can_make_g_hgvs. alt_id IN (subquery) rather than a join to Sequence (#1887) """
+        hgvs_symbolic_alts = Sequence.objects.filter(seq__in=VCF_COORDINATE_SYMBOLIC_ALTS)
+        return Q(**{f"{path_to_variant}svlen__isnull": False}) & ~Q(**{f"{path_to_variant}alt__in": hgvs_symbolic_alts})
+
     @cached_property
     def is_gene_level(self) -> bool:
         """ @see snpdb.gene_level_variants, and get_gene_level_q for the queryset form """
@@ -1099,7 +1106,7 @@ class Variant(PreviewModelMixin, models.Model):
 
     @property
     def can_make_g_hgvs(self) -> bool:
-        """ Can't form ones with some symbolic variants (eg <INS>) """
+        """ Can't form ones with some symbolic variants (eg <INS>) - get_no_g_hgvs_q for the queryset form """
         return self.coordinate.can_be_made_explicit
 
     @property

@@ -14,6 +14,7 @@ from classification.enums.classification_enums import ShareLevel, SpecialEKeys
 from classification.models.classification import ClassificationModification
 from classification.models.classification_ref import ClassificationRef
 from classification.models.classification_utils import ClassificationJsonParams
+from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from classification.models.evidence_key import EvidenceKey, EvidenceKeyMap
 from library.constants import MINUTE_SECS
 from library.guardian_utils import admin_bot
@@ -35,6 +36,9 @@ SHARIANT_PRIVATE_FIELDS = [
 UPLOAD_TIMEOUT_SECS = 5 * MINUTE_SECS
 
 GENE_LEVEL_EXCLUSION_REASON = "Gene fusions and copy number events are not shared with {destination} until it is upgraded to accept them"
+NO_HGVS_EXCLUSION_REASON = "{alt} variants have no HGVS, which {destination} needs to match a record"
+
+MATCHED_VARIANT_PATH = "classification__allele_info__matched_variant__"
 
 
 def insert_nones(data: dict) -> dict:
@@ -121,8 +125,14 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
         if apply_filters and self.filters:
             q = QueryJsonFilter.classification_value_filter().convert_to_q(self.filters)
             qs = qs.filter(q)
-        if apply_filters and not self.remote_gene_level:
-            qs = qs.exclude(Variant.get_gene_level_q(path_to_variant="classification__allele_info__matched_variant__"))
+        if apply_filters:
+            # gene-level has an identity a receiver can match once upgraded; a symbolic alt with no HGVS has none
+            no_hgvs_q = Variant.get_no_g_hgvs_q(path_to_variant=MATCHED_VARIANT_PATH)
+            gene_level_q = Variant.get_gene_level_q(path_to_variant=MATCHED_VARIANT_PATH)
+            qs = qs.exclude(no_hgvs_q & ~gene_level_q)
+            if not self.remote_gene_level:
+                qs = qs.exclude(gene_level_q)
+                qs = qs.exclude(classification__allele_info__in=self._unmatched_gene_level_allele_info_ids(qs))
 
         if not full_sync:
             qs = ClassificationModificationSyncRecord.filter_out_synced(
@@ -151,17 +161,25 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
                 if not single_record_qs.filter(q).exists():
                     reasons.append(self.describe_filter_clause(key, value, cm))
 
-        if not self.remote_gene_level and self._is_gene_level(cm):
-            reasons.append(GENE_LEVEL_EXCLUSION_REASON.format(destination=self.sync_destination))
+        if allele_info := cm.classification.allele_info:
+            variant = allele_info.matched_variant
+            if allele_info.is_gene_level or (variant and variant.is_gene_level):
+                if not self.remote_gene_level:
+                    reasons.append(GENE_LEVEL_EXCLUSION_REASON.format(destination=self.sync_destination))
+            elif variant and not variant.can_make_g_hgvs:
+                reasons.append(NO_HGVS_EXCLUSION_REASON.format(alt=variant.alt, destination=self.sync_destination))
 
         return reasons
 
     @staticmethod
-    def _is_gene_level(cm: ClassificationModification) -> bool:
-        if allele_info := cm.classification.allele_info:
-            if variant := allele_info.matched_variant:
-                return variant.is_gene_level
-        return False
+    def _unmatched_gene_level_allele_info_ids(qs: QuerySet[ClassificationModification]) -> list[int]:
+        """ A gene-level record that failed to match locally (eg a mistyped gene) has no variant to test, so is
+            known by its imported text - a shape check get_gene_level_q can't make in SQL """
+        unmatched_allele_info_ids = qs.filter(classification__allele_info__matched_variant__isnull=True) \
+            .values("classification__allele_info")
+        unmatched_allele_infos = ImportedAlleleInfo.objects.filter(pk__in=unmatched_allele_info_ids) \
+            .select_related("imported_genome_build_patch_version__genome_build")
+        return [allele_info.pk for allele_info in unmatched_allele_infos if allele_info.is_gene_level]
 
     def describe_filter_clause(self, key: str, value: Any, cm: ClassificationModification) -> str:
         if label := self.filter_labels.get(key):
