@@ -10,9 +10,14 @@ class FastaFileContigWrapper:
         self.contig = contig
 
     def __getitem__(self, _slice):
-        return self.fasta_file.fetch(reference=self.contig,
-                                     start=_slice.start,
-                                     end=_slice.stop)
+        """ pyhgvs's hgvs_justify_indel slices from -1 for an indel near the start of a contig (its window start is
+            1-based but floored at 0). pysam refuses a negative start, so pad with N to keep pyhgvs's offsets aligned """
+        start = _slice.start
+        padding = ""
+        if start is not None and start < 0:
+            padding = "N" * -start
+            start = 0
+        return padding + self.fasta_file.fetch(reference=self.contig, start=start, end=_slice.stop)
 
 
 class FastaFileWrapper:
