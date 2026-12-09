@@ -19,6 +19,11 @@ Patterns here:
   `library/django_utils/guardian_permissions_mixin.py:GuardianPermissionsAutoInitialSaveMixin` before `models.Model`;
   it needs a `user` field and calls `library/guardian_utils.py:assign_permission_to_user_and_groups` on first save,
   which reads the user's initial read/write groups from `UserSettings`.
+- A model given its owner and permissions after it has rows: the migration that adds them registers
+  `manage.py assign_owner_permissions <app_label.ModelName>` as a ManualOperation
+  (`snpdb/management/commands/assign_owner_permissions.py`, example
+  `genes/migrations/0009_canonical_transcript_collection_owner_permissions.py`), which grants each existing
+  record what the mixin grants a new one.
 - Check access through `library/django_utils/guardian_permissions_mixin.py:GuardianPermissionsMixin`
   (`can_view`, `check_can_write`, `filter_for_user`, `filter_writable_for_user`, `get_for_user`) rather than guardian
   shortcuts; a model may delegate to another object's permissions via `get_permission_class` /

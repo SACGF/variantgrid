@@ -45,3 +45,21 @@ class DynamicFieldsModelSerializer(serializers.ModelSerializer):
             for field_name in remove_fields:
                 # exclude lists can span a model hierarchy, so only some apply to any one serializer
                 self.fields.pop(field_name, None)
+
+
+class TextChoicesField(serializers.ChoiceField):
+    """ Takes a TextChoices member's value, label or name (any case), returns the label """
+
+    def __init__(self, text_choices, **kwargs):
+        self.text_choices = text_choices
+        super().__init__(choices=text_choices.choices, **kwargs)
+
+    def to_internal_value(self, data):
+        wanted = str(data).casefold()
+        for member in self.text_choices:
+            if wanted in (member.value.casefold(), member.label.casefold(), member.name.casefold()):
+                return member.value
+        return super().to_internal_value(data)
+
+    def to_representation(self, value):
+        return self.text_choices(value).label

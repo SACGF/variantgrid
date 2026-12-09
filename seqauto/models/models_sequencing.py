@@ -10,7 +10,7 @@ from library.preview_request import PreviewModelMixin
 from seqauto.enums import DataGeneration, EnrichmentKitType
 from seqauto.illumina import illumina_sequencers
 from snpdb.enums import VariantOrigin
-from snpdb.models import SET_NULL, GenomicIntervalsCollection, LabProject, Manufacturer
+from snpdb.models import SET_NULL, LabProject, Manufacturer
 
 
 class SequencerModel(models.Model):
@@ -79,16 +79,16 @@ class EnrichmentKit(PreviewModelMixin, models.Model):
     """ A lab method to enrich a sample (eg Capture Panel or Amplicon etc) """
     name = models.TextField()
     version = models.IntegerField(default=1)
-    enrichment_kit_type = models.CharField(max_length=1, choices=EnrichmentKitType.choices, null=True)
+    enrichment_kit_type = models.CharField(max_length=1, choices=EnrichmentKitType.choices, null=True, blank=True)
     manufacturer = models.ForeignKey(Manufacturer, null=True, blank=True, on_delete=CASCADE)
-    genomic_intervals = models.ForeignKey(GenomicIntervalsCollection, null=True, blank=True, on_delete=SET_NULL)
     gene_list = models.ForeignKey(GeneList, null=True, blank=True, on_delete=PROTECT)
     canonical_transcript_collection = models.ForeignKey(CanonicalTranscriptCollection, null=True, blank=True, on_delete=SET_NULL)
     # If configured to anything other than UNKNOWN - will set Sample.variants_type - used for e.g. a somatic panel
     # see also VCFSourceSettings (which does the same thing based on VCF header)
     sample_variants_type = models.CharField(max_length=1, choices=VariantOrigin.choices, default=VariantOrigin.UNKNOWN)
     variant_zygosity_count = models.BooleanField(default=True)
-    min_coverage = models.IntegerField(null=True)  # min required, settings.SEQAUTO_MIN_COVERAGE used if not set
+    # min required, settings.SEQAUTO_MIN_COVERAGE used if not set
+    min_coverage = models.IntegerField(null=True, blank=True)
     obsolete = models.BooleanField(default=False)
 
     @staticmethod

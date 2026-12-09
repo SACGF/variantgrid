@@ -29,6 +29,7 @@ from upload.upload_metadata import (
     validate_upload_metadata,
 )
 from upload.uploaded_file_type import (
+    get_upload_data_for_uploaded_file,
     get_uploaded_file_type,
     get_url_and_data_for_uploaded_file_data,
 )
@@ -113,8 +114,9 @@ def _cohort_export_templates_configured() -> bool:
 
 
 def get_upload_status_dict(file_upload) -> dict:
-    """ Token-API status payload for a FileUpload - import + annotation progress and, for VCFs,
-        the resulting vcf/samples plus whether annotated downloads are ready. """
+    """ Token-API status payload for a FileUpload - import + annotation progress, what the import made
+        ('data', for any file type) and, for VCFs, the resulting vcf/samples plus whether annotated
+        downloads are ready. """
     file_type = None
     if file_upload.file_type:
         file_type = UploadedFileTypes(file_upload.file_type).label
@@ -130,6 +132,7 @@ def get_upload_status_dict(file_upload) -> dict:
         "import_status": None,
         "remaining_annotation_runs": None,
         "annotation_complete": False,
+        "data": None,
         "vcf_id": None,
         "samples": [],
         "error": None,
@@ -149,6 +152,10 @@ def get_upload_status_dict(file_upload) -> dict:
     # What the VCF page asks the user to accept, eg REF bases that mostly mismatch the build (#2030)
     data["warnings"] = [{"severity": VCFImportInfoSeverity(vii.severity).label, "message": vii.message}
                         for vii in upload_pipeline.get_vcf_import_info()]
+
+    if upload_data := get_upload_data_for_uploaded_file(file_upload):
+        if imported := upload_data.get_data():
+            data["data"] = {"type": imported._meta.object_name, "pk": imported.pk}
 
     try:
         uploaded_vcf = file_upload.uploadedvcf

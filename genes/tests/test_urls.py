@@ -64,7 +64,8 @@ class Test(URLTestCase):
                                                         annotation_consortium=AnnotationConsortium.ENSEMBL)[0]
 
         ac = AnnotationConsortium.ENSEMBL
-        ctc, _ = CanonicalTranscriptCollection.objects.get_or_create(description="fake canonical transcripts",
+        ctc, _ = CanonicalTranscriptCollection.objects.get_or_create(user=cls.user_owner,
+                                                                     description="fake canonical transcripts",
                                                                      filename="/tmp/foo.txt",
                                                                      annotation_consortium=ac,
                                                                      file_sha256sum="not_a_real_hash",

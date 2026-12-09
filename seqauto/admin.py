@@ -7,7 +7,6 @@ from seqauto import models
 @admin.register(models.EnrichmentKit)
 class EnrichmentKitAdmin(ModelAdminBasics):
     autocomplete_fields = (
-        "genomic_intervals",
         "gene_list",
     )
 

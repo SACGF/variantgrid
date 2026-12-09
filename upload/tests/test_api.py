@@ -337,6 +337,7 @@ class UploadStatusAPITest(UploadAPITestBase):
         self.assertEqual(data["pipeline_status"], ProcessingStatus.PROCESSING.label)
         self.assertFalse(data["annotation_complete"])
         self.assertIsNotNone(data["vcf_id"])
+        self.assertEqual(data["data"], {"type": "VCF", "pk": data["vcf_id"]})
         self.assertTrue(data["samples"])
 
     def test_status_before_vcf_created(self):
