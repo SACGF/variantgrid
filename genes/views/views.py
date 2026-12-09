@@ -537,7 +537,7 @@ def create_gene_list_from_panel_app_latest(request, gene_list_id):
 
 
 def view_canonical_transcript_collection(request, pk):
-    canonical_transcript_collection = get_object_or_404(CanonicalTranscriptCollection, pk=pk)
+    canonical_transcript_collection = CanonicalTranscriptCollection.get_for_user(request.user, pk)
 
     summary = None
     qs = canonical_transcript_collection.genecoveragecanonicaltranscript_set.all()

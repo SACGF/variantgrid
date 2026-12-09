@@ -27,6 +27,11 @@ API_FEATURES = (
     # A DRAGEN ploidy VCF's calls are stored as whole-chromosome variants and its header's sex karyotype as the
     # sample's detected sex (#2908) - an older server stores a trisomy as a chromosome-long <DUP> (#2992)
     "ploidy_vcf",
+    # upload_status names what any upload made as 'data' ({type, pk}) - an older server only reports a VCF ('vcf_id')
+    "upload_status_data",
+    # api/v1/enrichment_kit writes a kit's settings (type, manufacturer, gene list, canonical transcripts...), the
+    # canonical transcripts being an uploaded GeneTable's 'data' (#3005) - an older server needs a kit set up by hand
+    "enrichment_kit_setup",
 )
 
 # Import factories the server drives itself, rather than files a client uploads (UploadedFileTypes names, lower case)

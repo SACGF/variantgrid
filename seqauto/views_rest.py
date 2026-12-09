@@ -44,6 +44,7 @@ from seqauto.models import (
 from seqauto.seqauto_permissions import can_write_seqauto
 from seqauto.serializers import (
     EnrichmentKitSerializer,
+    EnrichmentKitSettingsSerializer,
     EnrichmentKitSummarySerializer,
     GoldCoverageSummarySerializer,
 )
@@ -140,9 +141,14 @@ class EnrichmentKitSummaryView(RetrieveAPIView):
 
 
 class EnrichmentKitViewSet(SeqAutoModelViewSet):
+    """ Reads return EnrichmentKitSerializer. Writes take the kit's settings (EnrichmentKitSettingsSerializer) """
     queryset = EnrichmentKit.objects.all()
-    serializer_class = EnrichmentKitSerializer
     lookup_field = 'pk'
+
+    def get_serializer_class(self):
+        if self.action in ("create", "update", "partial_update"):
+            return EnrichmentKitSettingsSerializer
+        return EnrichmentKitSerializer
 
 
 class SequencerModelViewSet(SeqAutoModelViewSet):

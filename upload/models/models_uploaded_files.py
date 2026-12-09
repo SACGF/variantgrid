@@ -14,6 +14,7 @@ from annotation.models.models_clinvar import ClinVarVersion
 from annotation.models.models_manual_variant import ManualVariantEntryCollection
 from classification.models import ClassificationImport
 from genes.models import GeneCoverageCollection, GeneList
+from genes.models.models_gene_coverage import CanonicalTranscriptCollection
 from library.utils.file_utils import name_from_filename
 from patients.models import PatientRecords
 from pedigree.models import PedFile
@@ -107,6 +108,22 @@ def uploaded_patient_records_post_delete_handler(sender, instance, **kwargs):  #
     if instance.patient_records:
         logging.info("Deleting linked PatientRecords")
         instance.patient_records.delete()
+
+
+class UploadedGeneTable(UploadData):
+    """ The collection is identified by the file's contents, so uploads of the same GeneTable by users who can
+        read it share one, and it stays for the kits and analyses that use it when an upload is deleted """
+    file_upload = models.OneToOneField(FileUpload, on_delete=CASCADE)
+    canonical_transcript_collection = models.ForeignKey(CanonicalTranscriptCollection, null=True, on_delete=CASCADE)
+
+    def get_data(self):
+        return self.canonical_transcript_collection
+
+    @property
+    def genome_build(self) -> Optional[GenomeBuild]:
+        if self.canonical_transcript_collection:
+            return self.canonical_transcript_collection.genome_build
+        return None
 
 
 class UploadedGeneCoverage(UploadData):

@@ -24,7 +24,7 @@ class TestImportGeneCoverage(TestCase):
     def setUpTestData(cls):
         cls.user = User.objects.get_or_create(username='testuser')[0]
         cls.canonical_collection = CanonicalTranscriptCollection.objects.create(
-            genome_build=GenomeBuild.legacy_build(), annotation_consortium=AnnotationConsortium.REFSEQ)
+            user=cls.user, genome_build=GenomeBuild.legacy_build(), annotation_consortium=AnnotationConsortium.REFSEQ)
         for symbol, transcript in [("PLCXD1", "NM_018390.4"), ("KIF1B", "NM_183416.4")]:
             CanonicalTranscript.objects.create(collection=cls.canonical_collection,
                                                original_gene_symbol=symbol, original_transcript=transcript)

@@ -122,6 +122,7 @@ CELERY_TASK_ROUTES = {
     'upload.tasks.import_bedfile_task.ImportBedFileTask': WEB_WORKERS,
     'upload.tasks.import_gene_coverage_task.ImportGeneCoverageTask': WEB_WORKERS,
     'upload.tasks.import_gene_list_task.ImportGeneListTask': WEB_WORKERS,
+    'upload.tasks.import_gene_table_task.ImportGeneTableTask': WEB_WORKERS,
     'upload.tasks.import_patient_records_task.ImportPatientRecords': WEB_WORKERS,
     'upload.tasks.import_ped_task.ImportPedTask': WEB_WORKERS,
     'upload.tasks.retry_upload_pipelines_task.retry_upload_pipeline_task': WEB_WORKERS,  # removes processing files
@@ -204,6 +205,7 @@ CELERY_IMPORTS = (
     'upload.tasks.import_gene_level_cnv_task',
     'upload.tasks.import_splicegirl_vcf_task',
     'upload.tasks.import_gene_list_task',
+    'upload.tasks.import_gene_table_task',
     'upload.tasks.import_patient_records_task',
     'upload.tasks.import_ped_task',
     'upload.tasks.import_variant_tags_task',

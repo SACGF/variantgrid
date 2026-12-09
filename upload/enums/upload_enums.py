@@ -20,6 +20,8 @@ class UploadedFileTypes(models.TextChoices):
     DRAGEN_TSO500_METRICS_OUTPUT = 'Q', 'DRAGEN TSO500 Metrics Output'
     GENE_LIST = 'G', 'Gene List'
     GENE_COVERAGE = 'O', 'Gene Coverage'
+    # Genes and the transcript to use for each, imported as a CanonicalTranscriptCollection
+    GENE_TABLE = 'T', 'GeneTable'
     LIFTOVER = 'I', 'Liftover'
     MANUAL_VARIANT_ENTRY = 'M', 'Manual Variant Entry'
     # Manual Variant Entry imported as a VCF with one sample, so the list can be analysed

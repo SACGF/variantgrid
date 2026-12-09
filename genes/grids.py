@@ -398,7 +398,7 @@ class CanonicalTranscriptCollectionColumns(DatatableConfig[CanonicalTranscriptCo
         return AnnotationConsortium(row["annotation_consortium"]).label
 
     def get_initial_queryset(self) -> QuerySet[GeneList]:
-        qs = CanonicalTranscriptCollection.objects.all()
+        qs = CanonicalTranscriptCollection.filter_for_user(self.user)
         return qs.annotate(enrichment_kits=StringAgg("enrichmentkit__name", Value(','), output_field=TextField()),
                            num_transcripts=Count("canonicaltranscript"))
 
@@ -424,7 +424,7 @@ class CanonicalTranscriptColumns(DatatableConfig[CanonicalTranscript]):
         return AnnotationConsortium(row["annotation_consortium"]).label
 
     def get_initial_queryset(self) -> QuerySet[GeneList]:
-        return CanonicalTranscript.objects.all()
+        return CanonicalTranscript.objects.filter(collection__in=CanonicalTranscriptCollection.filter_for_user(self.user))
 
     def filter_queryset(self, qs: QuerySet[GeneList]) -> QuerySet[GeneList]:
         if collection_id := self.get_query_param('collection_id'):

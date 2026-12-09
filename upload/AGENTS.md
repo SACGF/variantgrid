@@ -19,7 +19,7 @@ Start with:
 - vcf/vcf_preprocess.py (bcftools pipe + split) · tasks/vcf/unknown_variants_task.py (variant creation) ·
   vcf/bulk_genotype_vcf_processor.py (genotype insert) · vcf/vcf_import.py (VCF from header, import loop)
 Patterns here:
-- Two task bases. Single-shot file types (BED, gene list, PED, patient records) subclass
+- Two task bases. Single-shot file types (BED, gene list, GeneTable, PED, patient records) subclass
   upload/tasks/import_task.py:ImportTask and return an item count from process_items(file_upload). Every VCF pipeline
   step subclasses upload/tasks/vcf/import_vcf_step_task.py:ImportVCFStepTask, takes an upload_step_id and returns
   items_processed (None skips the items_to_process == items_processed check). Register each task instance at module
@@ -182,6 +182,9 @@ Gotchas:
 - library/django_utils/django_file_utils.py:get_import_processing_dir creates the directory; use
   import_processing_dir_path when you only want to name one, and remove_import_processing_dir to remove it.
   manage.py import_processing_cleanup --dry-run reports what is reclaimable under settings.IMPORT_PROCESSING_DIR.
+- The status API (upload/views/views_json.py:get_upload_status_dict) names what any file type's import made as
+  `data` ({type, pk}, the factory's UploadData.get_data()), so a new file type needs nothing there. `vcf_id` and
+  `samples` are the VCF's own keys, which existing clients read.
 - upload/views/views_json.py:get_remaining_annotation_runs gates the status API's annotation_complete (and so
   whether vg_api ever calls download) and the VCF page's "still annotating" notice. It counts only unfinished
   AnnotationRuns of the build's active VariantAnnotationVersion: a run left CREATED on a retired version would

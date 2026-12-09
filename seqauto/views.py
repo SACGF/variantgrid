@@ -24,8 +24,14 @@ from library.log_utils import log_traceback
 from patients.enums import NucleicAcid
 from patients.models import Extraction, Patient
 from seqauto import forms
+from seqauto.enrichment_kit_setup import reload_coverage_for_canonical_transcripts
 from seqauto.enums import QCCompareType
-from seqauto.forms import AllEnrichmentKitForm, AutocompleteSequencingRunForm, SequencingRunForm
+from seqauto.forms import (
+    AllEnrichmentKitForm,
+    AutocompleteSequencingRunForm,
+    EnrichmentKitSettingsForm,
+    SequencingRunForm,
+)
 from seqauto.illumina.run_parameters import get_run_parameters
 from seqauto.models import (
     QC,
@@ -711,7 +717,24 @@ def view_enrichment_kit(request, pk):
     enrichment_kit = get_object_or_404(EnrichmentKit, pk=pk)
     default_canonical_transcript_collection = CanonicalTranscriptCollection.get_default()
 
+    settings_form = None
+    if request.user.is_superuser:
+        old_collection_id = enrichment_kit.canonical_transcript_collection_id
+        # Its own instance, as an invalid form leaves its values on it and the page shows the saved kit
+        settings_form = EnrichmentKitSettingsForm(request.POST or None, instance=EnrichmentKit.objects.get(pk=pk),
+                                                  user=request.user)
+        if request.method == "POST" and settings_form.is_valid():
+            enrichment_kit = settings_form.save()
+            messages.add_message(request, messages.INFO, "Enrichment kit saved")
+            if num_coverage_reloads := reload_coverage_for_canonical_transcripts(enrichment_kit, old_collection_id):
+                msg = f"Reloading {num_coverage_reloads} gene coverage files for the new canonical transcripts"
+                messages.add_message(request, messages.INFO, msg)
+            return HttpResponseRedirect(enrichment_kit.get_absolute_url())
+    elif request.method == "POST":
+        raise PermissionDenied("Only admin users can set up enrichment kits")
+
     context = {"enrichment_kit": enrichment_kit,
                "gold_sequencing_runs_qs": enrichment_kit.get_gold_sequencing_runs_qs(),
-               "default_canonical_transcript_collection": default_canonical_transcript_collection}
+               "default_canonical_transcript_collection": default_canonical_transcript_collection,
+               "settings_form": settings_form}
     return render(request, 'seqauto/view_enrichment_kit.html', context)
