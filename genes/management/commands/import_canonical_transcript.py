@@ -12,8 +12,7 @@ from snpdb.models import GenomeBuild
 
 
 class Command(BaseCommand):
-    """ Imports a GeneTable as a CanonicalTranscriptCollection. An enrichment kit's GeneTable can also be
-        uploaded from the kit's page or api/v1/enrichment_kit/<pk>/gene_table, which links it to the kit """
+    """ Imports a GeneTable as a CanonicalTranscriptCollection, as uploading it (upload page or API) does """
     category = "import"
 
     def add_arguments(self, parser):

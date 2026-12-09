@@ -5,6 +5,7 @@ import pandas as pd
 from django.conf import settings
 from pandas.errors import EmptyDataError
 
+from genes.canonical_transcripts.create_canonical_transcripts import is_gene_table
 from library.django_utils.django_file_utils import get_import_processing_filename
 from library.utils import full_class_name, import_class
 from patients.models import PatientColumns
@@ -19,6 +20,7 @@ from upload.models import (
     UploadedClassificationImport,
     UploadedGeneCoverage,
     UploadedGeneList,
+    UploadedGeneTable,
     UploadedLiftover,
     UploadedManualVariantEntryCollection,
     UploadedPatientRecords,
@@ -41,6 +43,7 @@ from upload.tasks.import_gene_level_cnv_task import (
     GeneLevelCNVInsertTask,
 )
 from upload.tasks.import_gene_list_task import ImportGeneListTask
+from upload.tasks.import_gene_table_task import ImportGeneTableTask
 from upload.tasks.import_patient_records_task import ImportPatientRecords
 from upload.tasks.import_ped_task import ImportPedTask
 from upload.tasks.import_splicegirl_vcf_task import SpliceGirlCreateVCFTask
@@ -75,7 +78,7 @@ from upload.tasks.vcf.import_vcf_tasks import (
     ProcessVCFSetMaxVariantTask,
 )
 from upload.tso500 import dragen_all_fusions_parser
-from upload.upload_metadata import SEQUENCING_RUN, VCF_METADATA_KEYS
+from upload.upload_metadata import GENOME_BUILD, SEQUENCING_RUN, VCF_METADATA_KEYS
 
 
 def _csv_header_columns(filename) -> list[str]:
@@ -118,6 +121,33 @@ class GeneListImportTaskFactory(ImportTaskFactory):
 
     def create_import_task(self, upload_pipeline):
         return ImportGeneListTask.si(upload_pipeline.pk)
+
+
+class GeneTableImportTaskFactory(ImportTaskFactory):
+    """ The genes on a panel and the transcript to use for each, imported as a CanonicalTranscriptCollection.
+
+        A tsv full of gene symbols, so GeneListImportTaskFactory would otherwise claim it on its
+        default ability of 1 """
+
+    def get_uploaded_file_type(self):
+        return UploadedFileTypes.GENE_TABLE
+
+    def get_possible_extensions(self):
+        return ['tsv', 'txt']
+
+    def get_metadata_keys(self):
+        return frozenset({GENOME_BUILD})
+
+    def get_data_classes(self):
+        return [UploadedGeneTable]
+
+    def get_processing_ability(self, user, filename, file_extension):
+        if is_gene_table(filename):
+            return 1000
+        return 0
+
+    def create_import_task(self, upload_pipeline):
+        return ImportGeneTableTask.si(upload_pipeline.pk)
 
 
 class DragenTSO500AllFusionsImportTaskFactory(AbstractVCFImportTaskFactory):

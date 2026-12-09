@@ -6,10 +6,10 @@ from genes.models import GeneList
 from library.django_utils.autocomplete_utils import ModelSelect2
 from library.forms import ROFormMixin
 from seqauto import models
+from seqauto.enrichment_kit_setup import set_gene_list_from_canonical_transcripts
 from seqauto.enums import QCCompareType, QCGraphTypes2
 from seqauto.models import EnrichmentKit, QCColumn, QCType, SequencingRun
 from snpdb.forms import BaseDeclareForm
-from snpdb.models import GenomeBuild
 
 
 class QCCompareTypeForm(forms.Form):
@@ -73,6 +73,12 @@ class AllEnrichmentKitForm(forms.Form):
 
 
 class EnrichmentKitSettingsForm(forms.ModelForm):
+    gene_list_from_canonical_transcripts = forms.BooleanField(
+        required=False, label="Gene list from canonical transcripts",
+        help_text="Replace the gene list with a new one of the canonical transcripts' genes")
+    field_order = ("enrichment_kit_type", "manufacturer", "canonical_transcript_collection", "gene_list",
+                   "gene_list_from_canonical_transcripts")
+
     class Meta:
         model = EnrichmentKit
         fields = ("enrichment_kit_type", "manufacturer", "gene_list", "canonical_transcript_collection",
@@ -87,13 +93,18 @@ class EnrichmentKitSettingsForm(forms.ModelForm):
         readable = Q(pk__in=GeneList.filter_for_user(user).values("pk"))
         self.fields["gene_list"].queryset = GeneList.objects.filter(readable | Q(pk=self.instance.gene_list_id))
 
+    def clean(self):
+        cleaned_data = super().clean()
+        if (cleaned_data.get("gene_list_from_canonical_transcripts")
+                and not cleaned_data.get("canonical_transcript_collection")):
+            self.add_error("gene_list_from_canonical_transcripts", "Choose the kit's canonical transcripts first")
+        return cleaned_data
 
-class GeneTableUploadForm(forms.Form):
-    gene_table = forms.FileField(label="GeneTable",
-                                 help_text="TSV with columns: #gene, ChosenTranscript, CanonicalTranscript, AllTranscripts")
-    genome_build = forms.ModelChoiceField(queryset=GenomeBuild.builds_with_annotation())
-    create_gene_list = forms.BooleanField(required=False, label="Set gene list",
-                                          help_text="Also set the kit's gene list to the GeneTable's genes")
+    def save(self, commit=True):
+        enrichment_kit = super().save(commit=commit)
+        if self.cleaned_data["gene_list_from_canonical_transcripts"]:
+            set_gene_list_from_canonical_transcripts(enrichment_kit)
+        return enrichment_kit
 
 
 class AutocompleteSequencingRunForm(forms.Form):

@@ -1,14 +1,18 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from genes.models import CanonicalTranscriptCollection, GeneList
 from genes.serializers import GeneListSerializer
 from library.django_utils.change_tracking import get_or_create_recorded, update_or_create_if_changed
 from library.django_utils.django_rest_utils import TextChoicesField
-from seqauto.enrichment_kit_setup import reload_coverage_for_canonical_transcripts
+from seqauto.enrichment_kit_setup import (
+    reload_coverage_for_canonical_transcripts,
+    set_gene_list_from_canonical_transcripts,
+)
 from seqauto.enums import EnrichmentKitType
 from seqauto.models import EnrichmentKit
 from snpdb.enums import VariantOrigin
-from snpdb.models import GenomeBuild, Manufacturer
+from snpdb.models import Manufacturer
 
 
 class EnrichmentKitSerializer(serializers.ModelSerializer):
@@ -89,18 +93,22 @@ class ManufacturerNameField(serializers.CharField):
 
 class EnrichmentKitSettingsSerializer(serializers.ModelSerializer):
     """ Writes a kit's settings on api/v1/enrichment_kit: a POST of an existing name/version updates the
-        settings it sends. Responds as EnrichmentKitSerializer """
+        settings it sends. gene_list_from_canonical_transcripts replaces the gene list with a new one of the
+        canonical transcripts' genes. Responds as EnrichmentKitSerializer, plus how many of the canonical
+        transcripts' rows matched this server's genes and transcripts """
     enrichment_kit_type = TextChoicesField(EnrichmentKitType, required=False, allow_null=True)
     manufacturer = ManufacturerNameField(required=False, allow_null=True)
     gene_list = serializers.PrimaryKeyRelatedField(queryset=GeneList.objects.all(), required=False, allow_null=True)
     canonical_transcript_collection = serializers.PrimaryKeyRelatedField(
         queryset=CanonicalTranscriptCollection.objects.all(), required=False, allow_null=True)
     sample_variants_type = TextChoicesField(VariantOrigin, required=False)
+    gene_list_from_canonical_transcripts = serializers.BooleanField(write_only=True, required=False)
 
     class Meta:
         model = EnrichmentKit
         fields = ('name', 'version', 'enrichment_kit_type', 'manufacturer', 'gene_list',
-                  'canonical_transcript_collection', 'min_coverage', 'sample_variants_type', 'obsolete')
+                  'canonical_transcript_collection', 'min_coverage', 'sample_variants_type', 'obsolete',
+                  'gene_list_from_canonical_transcripts')
         validators = []  # name/version is the lookup, not a uniqueness error
 
     def validate_gene_list(self, gene_list):
@@ -108,7 +116,23 @@ class EnrichmentKitSettingsSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(f"You don't have permission to read gene list {gene_list.pk}")
         return gene_list
 
+    def validate(self, attrs):
+        if attrs.get("gene_list_from_canonical_transcripts") and attrs.get("gene_list"):
+            raise serializers.ValidationError("Send 'gene_list' or 'gene_list_from_canonical_transcripts', not both")
+        return attrs
+
+    @staticmethod
+    def _after_save(instance, old_collection_id, gene_list_from_canonical_transcripts: bool):
+        if gene_list_from_canonical_transcripts:
+            try:
+                set_gene_list_from_canonical_transcripts(instance)
+            except ValueError as ve:
+                raise serializers.ValidationError({"gene_list_from_canonical_transcripts": [str(ve)]}) from ve
+        reload_coverage_for_canonical_transcripts(instance, old_collection_id)
+
+    @transaction.atomic
     def create(self, validated_data):
+        gene_list_from_canonical_transcripts = validated_data.pop("gene_list_from_canonical_transcripts", False)
         name = validated_data.pop('name')
         version = validated_data.pop('version', 1)
         old_collection_ids = EnrichmentKit.objects.filter(name=name, version=version).values_list(
@@ -116,27 +140,19 @@ class EnrichmentKitSettingsSerializer(serializers.ModelSerializer):
         old_collection_id = next(iter(old_collection_ids), None)
         instance, _outcome = update_or_create_if_changed(EnrichmentKit, name=name, version=version,
                                                          defaults=validated_data)
-        reload_coverage_for_canonical_transcripts(instance, old_collection_id)
+        self._after_save(instance, old_collection_id, gene_list_from_canonical_transcripts)
         return instance
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        gene_list_from_canonical_transcripts = validated_data.pop("gene_list_from_canonical_transcripts", False)
         old_collection_id = instance.canonical_transcript_collection_id
         instance = super().update(instance, validated_data)
-        reload_coverage_for_canonical_transcripts(instance, old_collection_id)
+        self._after_save(instance, old_collection_id, gene_list_from_canonical_transcripts)
         return instance
 
     def to_representation(self, instance):
-        return EnrichmentKitSerializer(instance, context=self.context).data
-
-
-class GeneTableUploadSerializer(serializers.Serializer):
-    gene_table = serializers.FileField()
-    genome_build = serializers.CharField()
-
-    def validate_genome_build(self, value):
-        try:
-            return GenomeBuild.get_name_or_alias(value)
-        except GenomeBuild.DoesNotExist as exc:
-            raise serializers.ValidationError(f"Unknown genome build '{value}'") from exc
-    create_gene_list = serializers.BooleanField(required=False, allow_null=True, default=None,
-                                                help_text="Default: when the kit has no gene list")
+        data = EnrichmentKitSerializer(instance, context=self.context).data
+        collection = instance.canonical_transcript_collection
+        data["canonical_transcripts_matched"] = collection.get_match_counts().as_dict() if collection else None
+        return data

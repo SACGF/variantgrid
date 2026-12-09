@@ -39,7 +39,7 @@ the metadata keys it accepts, and `create_import_task` returns a celery signatur
 Command-line and SeqAuto imports enter one level down at `upload/upload_processing.py:process_vcf_file`, which builds the
 FileUpload from a server path with `import_source` set to where it really came from.
 
-Single-shot file types (BED, gene list, PED, patient records, gene coverage, variant tags, wiki, analysis) return one task
+Single-shot file types (BED, gene list, GeneTable, PED, patient records, gene coverage, variant tags, wiki, analysis) return one task
 built on `upload/tasks/import_task.py:ImportTask`: `ImportTask.run` starts the pipeline, calls `process_items(file_upload)`,
 and records success with the item count or error with the traceback. Everything VCF-shaped - plain VCF, variants-only,
 gene-level, manual variant entry, liftover, ClinVar, DRAGEN TSO500 fusions - subclasses

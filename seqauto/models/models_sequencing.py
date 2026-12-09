@@ -79,7 +79,7 @@ class EnrichmentKit(PreviewModelMixin, models.Model):
     """ A lab method to enrich a sample (eg Capture Panel or Amplicon etc) """
     name = models.TextField()
     version = models.IntegerField(default=1)
-    enrichment_kit_type = models.CharField(max_length=1, choices=EnrichmentKitType.choices, null=True)
+    enrichment_kit_type = models.CharField(max_length=1, choices=EnrichmentKitType.choices, null=True, blank=True)
     manufacturer = models.ForeignKey(Manufacturer, null=True, blank=True, on_delete=CASCADE)
     gene_list = models.ForeignKey(GeneList, null=True, blank=True, on_delete=PROTECT)
     canonical_transcript_collection = models.ForeignKey(CanonicalTranscriptCollection, null=True, blank=True, on_delete=SET_NULL)
@@ -87,7 +87,8 @@ class EnrichmentKit(PreviewModelMixin, models.Model):
     # see also VCFSourceSettings (which does the same thing based on VCF header)
     sample_variants_type = models.CharField(max_length=1, choices=VariantOrigin.choices, default=VariantOrigin.UNKNOWN)
     variant_zygosity_count = models.BooleanField(default=True)
-    min_coverage = models.IntegerField(null=True)  # min required, settings.SEQAUTO_MIN_COVERAGE used if not set
+    # min required, settings.SEQAUTO_MIN_COVERAGE used if not set
+    min_coverage = models.IntegerField(null=True, blank=True)
     obsolete = models.BooleanField(default=False)
 
     @staticmethod

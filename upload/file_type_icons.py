@@ -46,6 +46,7 @@ FILE_TYPE_ICONS: dict[UploadedFileTypes, FileTypeIcon] = {
                                                                  css="file-type-icon-muted"),
     UploadedFileTypes.GENE_LIST: FileTypeIcon(symbol="file-icon-list", css="file-type-icon-muted", badge=_GENE_LIST_G),
     UploadedFileTypes.GENE_COVERAGE: FileTypeIcon(symbol="file-icon-gene-coverage"),
+    UploadedFileTypes.GENE_TABLE: FileTypeIcon(fa="fa-solid fa-table-list"),
     UploadedFileTypes.LIFTOVER: FileTypeIcon(symbol="file-icon-liftover"),
     UploadedFileTypes.MANUAL_VARIANT_ENTRY: FileTypeIcon(symbol=_VCF.symbol,
                                                          badge=FileTypeIcon(fa="fa-solid fa-pen", css="file-type-badge-manual")),

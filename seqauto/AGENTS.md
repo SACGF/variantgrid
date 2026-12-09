@@ -72,7 +72,10 @@ imports to those records (BackendVCF, `seqauto/upload_links.py`) with the DRAGEN
 API:
 - A kit's settings are written through `seqauto/serializers/enrichment_kit_serializers.py:EnrichmentKitSettingsSerializer`
   (api/v1/enrichment_kit create/update), not `EnrichmentKitSerializer`: that one is nested in sample sheet and
-  sequencing run posts, which name a kit by name/version, so its settings stay read-only there.
+  sequencing run posts, which name a kit by name/version, so its settings stay read-only there. The kit page's
+  settings form is for superusers only. A kit's canonical transcripts are chosen, not uploaded against it: a GeneTable
+  goes through upload (`upload/tasks/import_gene_table_task.py:ImportGeneTableTask`) and its collection, which other
+  kits and analyses can share, is `data` in the upload's status.
 - Reads are open to any logged-in user; writes need a superuser or a member of `SEQAUTO_API_WRITE_GROUP` (the
   pipeline's token user). A new write endpoint subclasses `seqauto/views_rest.py:SeqAutoModelViewSet` or
   `seqauto/views_rest.py:SeqAutoWriteAPIView`; a POST that only reads (batch lookups) stays a plain `APIView`.

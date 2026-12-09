@@ -4,7 +4,7 @@
     A collection is identified by the file's contents: importing the same file again returns the existing
     collection, and a changed file makes a new one, leaving the old one for the kits and analyses that use it.
 
-    Entry point: import_gene_table (kit setup from the web and API in seqauto/enrichment_kit_setup.py, and the
+    Entry point: import_gene_table (an uploaded GeneTable in upload/tasks/import_gene_table_task.py, and the
     import_canonical_transcript command) """
 
 import hashlib
@@ -17,6 +17,7 @@ from django.db import transaction
 from genes.enums import AnnotationConsortium
 from genes.gene_matching import GeneSymbolMatcher
 from genes.models import CanonicalTranscript, CanonicalTranscriptCollection, TranscriptVersion
+from library.utils.file_utils import open_handle_gzip
 from snpdb.models import GenomeBuild
 
 GENE_SYMBOL_COLUMN = "#gene"
@@ -24,6 +25,16 @@ GENE_SYMBOL_COLUMN = "#gene"
 CHOSEN_TRANSCRIPT_COLUMN = "ChosenTranscript"
 CANONICAL_TRANSCRIPT_COLUMN = "CanonicalTranscript"
 GENE_TABLE_COLUMNS = [GENE_SYMBOL_COLUMN, CHOSEN_TRANSCRIPT_COLUMN, CANONICAL_TRANSCRIPT_COLUMN, "AllTranscripts"]
+
+
+def is_gene_table(filename: str) -> bool:
+    """ Whether the file has a GeneTable's header """
+    try:
+        with open_handle_gzip(filename, "rt") as f:
+            header = f.readline()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return header.rstrip("\r\n").split("\t") == GENE_TABLE_COLUMNS
 
 
 def read_gene_table(data: bytes) -> pd.DataFrame:
