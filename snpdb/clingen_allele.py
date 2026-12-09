@@ -37,8 +37,12 @@ class ClinGenAlleleRegistryException(Exception):
 
 class ClinGenAlleleServerException(ClinGenAlleleRegistryException):
     """ Could not contact server """
-    def __init__(self, method, status_code, reason):
+    def __init__(self, method, status_code, reason, url=None, response_text=None):
         msg = f"Error contacting ClinGen Allele Registry. Method: '{method}', Response: {status_code}"
+        if url:
+            msg += f", {url=}"
+        if response_text:
+            msg += f". Body: {response_text[:1000]}"
         super().__init__(msg)
         self.description = f'Error connecting to server: {reason}'
 
@@ -54,6 +58,10 @@ class ClinGenAlleleServerException(ClinGenAlleleRegistryException):
 
 class ClinGenAlleleAPIException(ClinGenAlleleRegistryException):
     """ API returned response, but was an error """
+
+
+class ClinGenAlleleTooLargeException(ClinGenAlleleAPIException):
+    """ Variant is too large for ClinGen to register, so it can only have an Allele without ClinGen """
 
 
 class ClinGenAlleleRegistryAPI:
@@ -76,7 +84,9 @@ class ClinGenAlleleRegistryAPI:
     def _check_response(response: requests.Response):
         """ Throws Exception if response status code is not 200 OK """
         if response.status_code != 200:
-            raise ClinGenAlleleServerException(response.request.method, response.status_code, response.reason)
+            url = response.url.split("&gbLogin=")[0]  # Leave out the request signature
+            raise ClinGenAlleleServerException(response.request.method, response.status_code, response.reason,
+                                               url=url, response_text=response.text)
 
     def _put(self, url, data):
         logging.debug("Calling ClinGen API")
@@ -140,8 +150,12 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
             if v.is_reference:
                 reference_variant_ids_without_alleles.append(variant_id)
             else:
-                variant_ids_without_alleles.append(variant_id)
-                variant_hgvs.append(hgvs_matcher.variant_to_g_hgvs(v))
+                g_hgvs = hgvs_matcher.variant_to_g_hgvs(v)
+                if len(g_hgvs) > ClinGenAllele.CLINGEN_ALLELE_MAX_REPRESENTATION_SIZE:
+                    reference_variant_ids_without_alleles.append(variant_id)  # Too large: Allele without ClinGen
+                else:
+                    variant_ids_without_alleles.append(variant_id)
+                    variant_hgvs.append(g_hgvs)
         else:
             num_existing_records += 1
 
@@ -170,7 +184,7 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
         clingen_by_variant_id = {}
         clingen_errors_by_variant_id = {}
 
-        clingen_response = clingen_api.hgvs_put(variant_hgvs)
+        clingen_response = _hgvs_put_server_errors_as_responses(clingen_api, variant_hgvs)
         for variant_id, api_response in zip(variant_ids_without_alleles, clingen_response):
             if "errorType" in api_response:
                 clingen_errors_by_variant_id[variant_id] = api_response
@@ -224,6 +238,19 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
         VariantAllele.objects.bulk_create(variant_allele_list, ignore_conflicts=True)
 
 
+def _hgvs_put_server_errors_as_responses(clingen_api: ClinGenAlleleRegistryAPI, hgvs_list):
+    """ A server error fails a whole chunk: give each of its lines a 'ServerError' response, which is stored on the
+        VariantAllele and retried (VariantAllele.needs_clingen_call) rather than losing the batch """
+    for hgvs_chunk in iter_fixed_chunks(hgvs_list, settings.CLINGEN_ALLELE_REGISTRY_MAX_RECORDS):
+        try:
+            yield from clingen_api.hgvs_put(hgvs_chunk)
+        except ClinGenAlleleServerException as cgse:
+            for g_hgvs in hgvs_chunk:
+                api_response = cgse.get_fake_api_response()
+                api_response['inputLine'] = g_hgvs
+                yield api_response
+
+
 def get_variant_allele_for_variant(genome_build: GenomeBuild, variant: Variant,
                                    clingen_api: ClinGenAlleleRegistryAPI = None) -> VariantAllele:
     """ Retrieves from DB or calls API then caches in DB
@@ -237,11 +264,18 @@ def get_variant_allele_for_variant(genome_build: GenomeBuild, variant: Variant,
     # In a very rare race condition, we may have 2 VariantAlleles created, in which case just use 1st
     if va := VariantAllele.objects.filter(variant=variant, genome_build=genome_build).order_by("pk").first():
         if va.needs_clingen_call():
-            va = variant_allele_clingen(genome_build, variant, existing_variant_allele=va, clingen_api=clingen_api)
+            try:
+                va = variant_allele_clingen(genome_build, variant, existing_variant_allele=va, clingen_api=clingen_api)
+            except ClinGenAlleleTooLargeException:
+                pass  # Has an Allele, which can never have ClinGen
     else:
         if settings.CLINGEN_ALLELE_REGISTRY_LOGIN:
-            va = variant_allele_clingen(genome_build, variant, clingen_api=clingen_api)
-        else:
+            try:
+                va = variant_allele_clingen(genome_build, variant, clingen_api=clingen_api)
+            except ClinGenAlleleTooLargeException:
+                pass  # only recoverable exception
+
+        if va is None:
             logging.debug("Not using ClinGen")
             allele = Allele.objects.create()
             va = VariantAllele.objects.create(variant_id=variant.pk,
@@ -262,7 +296,7 @@ def variant_allele_clingen(genome_build, variant, existing_variant_allele=None,
     max_size = ClinGenAllele.CLINGEN_ALLELE_MAX_REPRESENTATION_SIZE
     if ca_rep_size > max_size:
         msg = f"Representation has size {ca_rep_size} which exceeds ClinGen max of {max_size}"
-        raise ClinGenAlleleAPIException(msg)
+        raise ClinGenAlleleTooLargeException(msg)
 
     try:
         api_response = get_single_element(list(clingen_api.hgvs_put([g_hgvs])))
