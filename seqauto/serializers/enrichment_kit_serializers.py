@@ -81,9 +81,7 @@ class ManufacturerNameField(serializers.CharField):
 
     def to_internal_value(self, data):
         name = super().to_internal_value(data)
-        if manufacturer := Manufacturer.objects.filter(name=name).order_by("pk").first():
-            return manufacturer
-        return Manufacturer.objects.create(name=name)
+        return get_or_create_recorded(Manufacturer, name=name)[0]
 
     def to_representation(self, value):
         return str(value)
