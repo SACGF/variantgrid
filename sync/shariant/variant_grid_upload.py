@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import Any, Optional, TypeVar, Union
 from urllib.parse import urljoin
 
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.urls import reverse
 
 from classification.enums.classification_enums import ShareLevel, SpecialEKeys
@@ -36,9 +36,11 @@ SHARIANT_PRIVATE_FIELDS = [
 UPLOAD_TIMEOUT_SECS = 5 * MINUTE_SECS
 
 GENE_LEVEL_EXCLUSION_REASON = "Gene fusions and copy number events are not shared with {destination} until it is upgraded to accept them"
-NO_HGVS_EXCLUSION_REASON = "{alt} variants have no HGVS, which {destination} needs to match a record"
+NO_HGVS_EXCLUSION_REASON = "The record has no c.HGVS or g.HGVS, which {destination} needs to identify its variant"
 
-MATCHED_VARIANT_PATH = "classification__allele_info__matched_variant__"
+# What is uploaded names its variant: the receiver keys a record on its c.HGVS, else its g.HGVS
+# (Classification.ensure_allele_info_with_created), and fails one that has neither
+HAS_HGVS_FILTER = {"or": [{SpecialEKeys.C_HGVS: {"regex": r"\S"}}, {SpecialEKeys.G_HGVS: {"regex": r"\S"}}]}
 
 
 def insert_nones(data: dict) -> dict:
@@ -126,12 +128,9 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
             q = QueryJsonFilter.classification_value_filter().convert_to_q(self.filters)
             qs = qs.filter(q)
         if apply_filters:
-            # gene-level has an identity a receiver can match once upgraded; a symbolic alt with no HGVS has none
-            no_hgvs_q = Variant.get_no_g_hgvs_q(path_to_variant=MATCHED_VARIANT_PATH)
-            gene_level_q = Variant.get_gene_level_q(path_to_variant=MATCHED_VARIANT_PATH)
-            qs = qs.exclude(no_hgvs_q & ~gene_level_q)
+            qs = qs.filter(self._has_hgvs_q())
             if not self.remote_gene_level:
-                qs = qs.exclude(gene_level_q)
+                qs = qs.exclude(Variant.get_gene_level_q(path_to_variant="classification__allele_info__matched_variant__"))
                 qs = qs.exclude(classification__allele_info__in=self._unmatched_gene_level_allele_info_ids(qs))
 
         if not full_sync:
@@ -152,8 +151,8 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
         if not self.mapped_lab_name(lab):
             reasons.append(f"{lab.name} is not configured to share with {self.sync_destination}")
 
+        single_record_qs = ClassificationModification.objects.filter(pk=cm.pk)
         if self.filters:
-            single_record_qs = ClassificationModification.objects.filter(pk=cm.pk)
             json_filter = QueryJsonFilter.classification_value_filter()
             for key, value in self.filters.items():
                 # convert_to_q_w_key strips nulls out of list values, so give it a copy to chew on
@@ -161,15 +160,25 @@ class VariantGridUploadSyncer(ClassificationUploadSyncRunner):
                 if not single_record_qs.filter(q).exists():
                     reasons.append(self.describe_filter_clause(key, value, cm))
 
-        if allele_info := cm.classification.allele_info:
-            variant = allele_info.matched_variant
-            if allele_info.is_gene_level or (variant and variant.is_gene_level):
-                if not self.remote_gene_level:
-                    reasons.append(GENE_LEVEL_EXCLUSION_REASON.format(destination=self.sync_destination))
-            elif variant and not variant.can_make_g_hgvs:
-                reasons.append(NO_HGVS_EXCLUSION_REASON.format(alt=variant.alt, destination=self.sync_destination))
+        if not single_record_qs.filter(self._has_hgvs_q()).exists():
+            reasons.append(NO_HGVS_EXCLUSION_REASON.format(destination=self.sync_destination))
+
+        if not self.remote_gene_level and self._is_gene_level(cm):
+            reasons.append(GENE_LEVEL_EXCLUSION_REASON.format(destination=self.sync_destination))
 
         return reasons
+
+    @staticmethod
+    def _has_hgvs_q() -> Q:
+        return QueryJsonFilter.classification_value_filter().convert_to_q(HAS_HGVS_FILTER)
+
+    @staticmethod
+    def _is_gene_level(cm: ClassificationModification) -> bool:
+        """ Off the allele info as well as its variant: a gene-level record that failed to match has no variant """
+        if allele_info := cm.classification.allele_info:
+            variant = allele_info.matched_variant
+            return allele_info.is_gene_level or bool(variant and variant.is_gene_level)
+        return False
 
     @staticmethod
     def _unmatched_gene_level_allele_info_ids(qs: QuerySet[ClassificationModification]) -> list[int]:

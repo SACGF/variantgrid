@@ -1,3 +1,5 @@
+from typing import Optional
+
 from django.contrib.auth.models import User
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -7,15 +9,13 @@ from classification.models.classification import Classification
 from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from classification.tests.models.test_utils import ClassificationTestUtils
 from genes.fake_data import create_gene_level_variant
-from library.genomics.vcf_enums import VCFSymbolicAllele
 from snpdb.gene_level_variants import GENE_LEVEL_CONTIG_NAME, GENE_LEVEL_REF, GENE_LEVEL_SVLEN
-from snpdb.models import GenomeBuild, Lab, VariantCoordinate
-from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant_from_coordinate
+from snpdb.models import Lab, VariantCoordinate
 from sync.classification_sync_status import ClassificationSyncState, classification_sync_status
 from sync.enums import SyncStatus
 from sync.models.models import SyncDestination, SyncRun
 from sync.models.models_classification_sync import ClassificationModificationSyncRecord
-from sync.shariant.variant_grid_upload import VariantGridUploadSyncer
+from sync.shariant.variant_grid_upload import NO_HGVS_EXCLUSION_REASON, VariantGridUploadSyncer
 
 REMOTE_HOST = "https://shariant.org.au"
 SYNC_DETAILS = {"test_shariant": {"host": REMOTE_HOST}}
@@ -47,14 +47,18 @@ class ClassificationSyncStatusTestCase(TestCase):
             share_level: ShareLevel = ShareLevel.ALL_USERS,
             allele_origin: str = "germline",
             lab: Lab = None,
-            user: User = None) -> Classification:
+            user: User = None,
+            hgvs: Optional[dict] = None) -> Classification:
+        if hgvs is None:
+            hgvs = {"c_hgvs": "NM_000059.3(BRCA2):c.36del"}
         vc = Classification.create(
             user=user or self.user,
             lab=lab or self.lab,
             lab_record_id=None,
             data={
                 "allele_origin": allele_origin,
-                "clinical_significance": "VUS"
+                "clinical_significance": "VUS",
+                **hgvs,
             },
             save=True,
             source=SubmissionSource.API
@@ -69,15 +73,6 @@ class ClassificationSyncStatusTestCase(TestCase):
                                                               svlen=GENE_LEVEL_SVLEN))
         vc = self._create_classification()
         vc.allele_info = ImportedAlleleInfo.objects.create(imported_c_hgvs="EGFR amplification",
-                                                           matched_variant=variant)
-        vc.save()
-        return vc
-
-    def _create_symbolic_classification(self, alt: str) -> Classification:
-        variant = slowly_create_test_variant_from_coordinate(
-            VariantCoordinate(chrom="3", position=128200000, ref="A", alt=alt, svlen=20_000), GenomeBuild.grch37())
-        vc = self._create_classification()
-        vc.allele_info = ImportedAlleleInfo.objects.create(imported_g_hgvs="NC_000003.11:g.128200001_128220000del",
                                                            matched_variant=variant)
         vc.save()
         return vc
@@ -241,17 +236,19 @@ class ClassificationSyncStatusTestCase(TestCase):
         self.assertEqual(["Gene fusions and copy number events are not shared with Test Shariant until it is upgraded to accept them"],
                          status.reasons)
 
-    def test_no_hgvs_variant_held_back_whatever_the_remote(self):
+    def test_record_with_no_hgvs_held_back_whatever_the_remote(self):
+        """ The receiver identifies the variant from the c. or g.HGVS it is sent, so a record without one stays """
         self.sync_destination.config["remote_gene_level"] = True
         self.sync_destination.save()
-        vc = self._create_symbolic_classification(VCFSymbolicAllele.CNV)
+        expected_reason = NO_HGVS_EXCLUSION_REASON.format(destination=self.sync_destination)
+        for hgvs in [{}, {"c_hgvs": None}, {"c_hgvs": "", "g_hgvs": " "}]:
+            with self.subTest(hgvs=hgvs):
+                status = self._only_status(self._create_classification(hgvs=hgvs))
+                self.assertEqual(status.state, ClassificationSyncState.EXCLUDED)
+                self.assertEqual([expected_reason], status.reasons)
 
-        status = self._only_status(vc)
-        self.assertEqual(status.state, ClassificationSyncState.EXCLUDED)
-        self.assertEqual(["<CNV> variants have no HGVS, which Test Shariant needs to match a record"], status.reasons)
-
-    def test_symbolic_variant_with_hgvs_sent(self):
-        vc = self._create_symbolic_classification(VCFSymbolicAllele.DEL)
+    def test_record_with_only_g_hgvs_sent(self):
+        vc = self._create_classification(hgvs={"g_hgvs": "NC_000003.11:g.128200001_128220000del"})
 
         status = self._only_status(vc)
         self.assertEqual(status.state, ClassificationSyncState.PENDING)
