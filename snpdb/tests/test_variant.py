@@ -6,6 +6,7 @@ from annotation.fake_data import get_fake_annotation_version
 from library.genomics.vcf_enums import VCFSymbolicAllele
 from snpdb.enums import AlleleOrigin
 from snpdb.models import GenomeBuild, Variant, VariantAllele, VariantCoordinate
+from snpdb.models.models_variant import HGVS_TOO_LONG_MESSAGE
 from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_create_test_variant
 from snpdb.variant_filters import GENE_LEVEL_VARIANT_TYPES, get_all_variant_types
 
@@ -220,6 +221,23 @@ class VariantTestCase(TestCase):
 
         vc_dup = VariantCoordinate(chrom='1', position=1000000, ref='T', alt=VCFSymbolicAllele.DUP, svlen=999)
         self.assertTrue(vc_dup.can_be_made_explicit)
+
+    def test_hgvs_skip_reason(self):
+        """ No HGVS for an alt HGVS can't write, or for explicit sequence over the limit - a symbolic
+            del/dup/inv is HGVS from its coordinates, whatever its size """
+        max_length = 10
+        vc_cnv = VariantCoordinate(chrom='1', position=1000000, ref='T', alt=VCFSymbolicAllele.CNV, svlen=5)
+        self.assertIsNotNone(vc_cnv.hgvs_skip_reason(max_length))
+
+        vc_long_explicit = VariantCoordinate(chrom='1', position=1000000, ref='T', alt='T' + 'A' * max_length)
+        self.assertEqual(HGVS_TOO_LONG_MESSAGE, vc_long_explicit.hgvs_skip_reason(max_length))
+
+        vc_long_del = VariantCoordinate(chrom='1', position=1000000, ref='T', alt=VCFSymbolicAllele.DEL,
+                                        svlen=-100 * max_length)
+        self.assertIsNone(vc_long_del.hgvs_skip_reason(max_length))
+
+        vc_snv = VariantCoordinate(chrom='1', position=1000000, ref='T', alt='A')
+        self.assertIsNone(vc_snv.hgvs_skip_reason(max_length))
 
     def test_cnv_canonical_form_stays_symbolic(self):
         """ Even a small <CNV> (below VARIANT_SYMBOLIC_ALT_SIZE) has no explicit form, so the

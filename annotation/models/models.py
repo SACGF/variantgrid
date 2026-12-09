@@ -64,9 +64,6 @@ from snpdb.models.models_cached_web_resource import CachedWebResource
 class AbstractVariantAnnotation(models.Model):
     """ Common fields between VariantAnnotation and VariantTranscriptAnnotation
         These fields are PER-TRANSCRIPT """
-    SV_HGVS_TOO_LONG_MESSAGE = "HGVS not calculated due to length"
-    SV_HGVS_ERROR_MESSAGE = "Error creating HGVS"
-
     # DO_NOTHING as records are deleted by dropping the partition (a CASCADE locks every other version's)
     version = models.ForeignKey(VariantAnnotationVersion, on_delete=DO_NOTHING)
     variant = models.ForeignKey(Variant, on_delete=CASCADE)
@@ -173,10 +170,6 @@ class AbstractVariantAnnotation(models.Model):
         abstract = True
 
     @property
-    def has_hgvs_c(self) -> bool:
-        return self.hgvs_c and self.hgvs_c != self.SV_HGVS_TOO_LONG_MESSAGE
-
-    @property
     def transcript_accession(self):
         """ Get transcript_id (with version if possible) """
         if self.transcript_version:
@@ -239,7 +232,7 @@ class AbstractVariantAnnotation(models.Model):
             # Already VICC gene-level nomenclature, which names both genes - there is no HGVS here to
             # parse, and nothing to graft a symbol onto. @see genes.models.fusion_canonical_str
             return hgvs_c
-        if self.has_hgvs_c and self.symbol:
+        if self.hgvs_c and self.symbol:
             hgvs_matcher = HGVSMatcher.instance(self.version.genome_build)
             hgvs_variant = hgvs_matcher.create_hgvs_variant(hgvs_c)
             hgvs_variant.gene = self.symbol
@@ -252,7 +245,7 @@ class AbstractVariantAnnotation(models.Model):
         change = None
         if self.hgvs_p:
             change = self.hgvs_p.split(":", 1)[-1]
-        elif self.has_hgvs_c:
+        elif self.hgvs_c:
             change = self.hgvs_c.split(":", 1)[-1]
 
         if change is None:
@@ -265,6 +258,7 @@ class AbstractVariantAnnotation(models.Model):
 class VariantAnnotation(AbstractVariantAnnotation):
     """ This is the "representative transcript" chosen (1 per variant/annotation version) """
     GENE_COLUMN = "variantannotation__gene"
+    HGVS_G_ERROR_MESSAGE = "Error creating HGVS"
 
     # Only need this once per variant
     hgvs_g = models.TextField(null=True, blank=True)
@@ -799,7 +793,7 @@ class VariantAnnotation(AbstractVariantAnnotation):
         """ Falls back to g.HGVS, which only this (per-variant) annotation has - calculated for a row
             VEP skipped (eg an SV over its size cap), which has none of its own. A whole chromosome has
             neither, and is named by its ISCN ("+21 GAIN") """
-        if self.hgvs_p or self.has_hgvs_c:
+        if self.hgvs_p or self.hgvs_c:
             return super().get_short_label()
         return (self.hgvs_g or self.variant.whole_chromosome_label or VariantAnnotation.get_hgvs_g(self.variant)
                 or str(self.variant))
@@ -831,13 +825,24 @@ class VariantAnnotation(AbstractVariantAnnotation):
         return hgvs_g_by_variant_id
 
     @staticmethod
+    def get_hgvs_g_missing_reason(variant: Variant) -> str:
+        """ What a page shows where get_hgvs_g has nothing to give """
+        skip_reason = variant.coordinate.hgvs_skip_reason(settings.HGVS_MAX_SEQUENCE_LENGTH_REPRESENTATIVE_TRANSCRIPT)
+        return skip_reason or VariantAnnotation.HGVS_G_ERROR_MESSAGE
+
+    @staticmethod
     def _generate_hgvs_g(variant: Variant) -> Optional[str]:
-        """ Reference variants have no annotation - so we'll have to fall back to generating it.
-            None for what has no g.HGVS to write - <CNV>/<INS> and gene-level """
-        if not variant.can_make_g_hgvs:
+        """ Reference variants have no annotation, and annotation stores no g.HGVS where it couldn't make one -
+            so we'll have to fall back to generating it. None for what has none to give - <CNV>/<INS>,
+            gene-level, sequence over the length limit, or one that fails (@see get_hgvs_g_missing_reason) """
+        if variant.coordinate.hgvs_skip_reason(settings.HGVS_MAX_SEQUENCE_LENGTH_REPRESENTATIVE_TRANSCRIPT):
             return None
         matcher = HGVSMatcher.instance(variant.any_genome_build)
-        return matcher.variant_to_g_hgvs(variant)
+        try:
+            return matcher.variant_to_g_hgvs(variant)
+        except Exception as e:
+            logging.warning("Error calculating g.HGVS for '%s': %s", variant, e)
+            return None
 
     def __str__(self):
         return f"{self.variant}: {self.version}"

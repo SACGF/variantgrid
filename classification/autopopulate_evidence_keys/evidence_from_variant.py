@@ -322,7 +322,7 @@ def get_evidence_fields_for_variant(genome_build: GenomeBuild, variant: Variant,
 
         # Should be populated from VariantAnnotation, but this is mandatory so add if not there
         obj = data[SpecialEKeys.G_HGVS]
-        if not obj.get("value"):
+        if not obj.get("value") and variant.can_make_g_hgvs:
             obj["value"] = hgvs_matcher.variant_to_g_hgvs(variant)
 
         if gene_level_data := get_evidence_fields_from_gene_level_event(variant):

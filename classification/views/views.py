@@ -21,7 +21,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_not_required
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import BadRequest, PermissionDenied
 from django.db import transaction
 from django.db.models import QuerySet
 from django.http import Http404, StreamingHttpResponse
@@ -393,6 +393,8 @@ def create_classification_object(request, populate_async: bool = False) -> Class
 
     if variant_id:
         variant = get_object_or_404(Variant, pk=variant_id)
+        if not_classifiable_reason := Classification.variant_not_classifiable_reason(variant):
+            raise BadRequest(not_classifiable_reason)
     else:
         Classification.check_can_create_no_classification_via_web_form(request.user)
         variant = None
@@ -825,6 +827,8 @@ class CreateClassificationForVariantView(TemplateView):
         if variant.is_reference:
             msg = "We only classify variants - not reference alleles"
             raise ValueError(msg)
+        if not_classifiable_reason := Classification.variant_not_classifiable_reason(variant):
+            raise BadRequest(not_classifiable_reason)
 
         genome_build = self._get_genome_build()
         vts = VariantTranscriptSelections(variant, genome_build)

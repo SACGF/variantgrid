@@ -298,7 +298,9 @@ class BulkVEPVCFAnnotationInserter:
                 self.annotation_run.variant_annotation_version)
         self.sv_overlap_processor = sv_overlap_processor
         self.sv_gene_overlap_resolver = sv_gene_overlap_resolver
+        # Outcome (OK / error / VariantCoordinate.hgvs_skip_reason) of each HGVS the SV pipeline had to make itself
         self._generated_hgvs_c = Counter()
+        self._generated_hgvs_g = Counter()
         # Reported once in finish() - a gene/transcript set behind VEP's misses on most records
         self._missing_gene_ids: set[str] = set()
         self._missing_transcript_ids: set[str] = set()
@@ -808,19 +810,15 @@ class BulkVEPVCFAnnotationInserter:
         if transcript_data.get('hgvs_c'):
             return
 
-        # The limit caps reading sequence out of the reference - symbolic DEL/DUP/INV are HGVS from
-        # coordinates alone (#1571), so it only applies to coordinates carrying explicit sequence
-        if variant_coordinate.symbolic_hgvs_interval is None:
-            if transcript_data.get(VEPColumns.PICK):
-                max_length = settings.HGVS_MAX_SEQUENCE_LENGTH_REPRESENTATIVE_TRANSCRIPT
-            else:
-                max_length = settings.HGVS_MAX_SEQUENCE_LENGTH
+        # Only calculate very long HGVS for representative transcripts
+        if transcript_data.get(VEPColumns.PICK):
+            max_length = settings.HGVS_MAX_SEQUENCE_LENGTH_REPRESENTATIVE_TRANSCRIPT
+        else:
+            max_length = settings.HGVS_MAX_SEQUENCE_LENGTH
 
-            # Only calculate very long HGVS for representative transcripts
-            if variant_coordinate.max_sequence_length > max_length:
-                transcript_data['hgvs_c'] = VariantAnnotation.SV_HGVS_TOO_LONG_MESSAGE
-                self._generated_hgvs_c["too_long"] += 1
-                return
+        if skip_reason := variant_coordinate.hgvs_skip_reason(max_length):
+            self._generated_hgvs_c[skip_reason] += 1
+            return
 
         if transcript_accession:
 
@@ -851,16 +849,16 @@ class BulkVEPVCFAnnotationInserter:
             return
 
         max_length = settings.HGVS_MAX_SEQUENCE_LENGTH_REPRESENTATIVE_TRANSCRIPT  # VariantAnnotation
-        if variant_coordinate.symbolic_hgvs_interval is None and variant_coordinate.max_sequence_length > max_length:
-            hgvs_g = VariantAnnotation.SV_HGVS_TOO_LONG_MESSAGE
-        else:
-            try:
-                hgvs_g = self.hgvs_matcher.variant_coordinate_to_g_hgvs(variant_coordinate)
-            except Exception as e:
-                logging.warning("Error calculating g.HGVS for '%s': %s", variant_coordinate.format_short(), e)
-                hgvs_g = VariantAnnotation.SV_HGVS_ERROR_MESSAGE
+        if skip_reason := variant_coordinate.hgvs_skip_reason(max_length):
+            self._generated_hgvs_g[skip_reason] += 1
+            return
 
-        transcript_data['hgvs_g'] = hgvs_g
+        try:
+            transcript_data['hgvs_g'] = self.hgvs_matcher.variant_coordinate_to_g_hgvs(variant_coordinate)
+            self._generated_hgvs_g["OK"] += 1
+        except Exception as e:
+            logging.warning("Error calculating g.HGVS for '%s': %s", variant_coordinate.format_short(), e)
+            self._generated_hgvs_g["error"] += 1
 
     def process_entry(self, v: VCFVariant):
         if len(self.variant_transcript_annotation_list) >= settings.SQL_BATCH_INSERT_SIZE:
@@ -908,8 +906,7 @@ class BulkVEPVCFAnnotationInserter:
                 if gene_id:
                     overlapping_gene_ids.add(gene_id)
                 self.add_calculated_transcript_columns(variant_coordinate, transcript_accession, transcript_data)
-                if refseq_mitochondrial and transcript_data.get("hgvs_c") \
-                        and transcript_data["hgvs_c"] != VariantAnnotation.SV_HGVS_TOO_LONG_MESSAGE:
+                if refseq_mitochondrial and transcript_data.get("hgvs_c"):
                     transcript_data["hgvs_c"] = mitochondrial_hgvs
                 self.variant_transcript_annotation_list.append(transcript_data)
 
@@ -972,6 +969,8 @@ class BulkVEPVCFAnnotationInserter:
         self.bulk_insert()
         if self._generated_hgvs_c:
             logging.info("Generated HGVS C results: %s" % self._generated_hgvs_c)
+        if self._generated_hgvs_g:
+            logging.info("Generated HGVS G results: %s", self._generated_hgvs_g)
         for kind, missing in [("gene_ids", self._missing_gene_ids), ("transcripts", self._missing_transcript_ids)]:
             if missing:
                 examples = ", ".join(sorted(missing)[:5])
