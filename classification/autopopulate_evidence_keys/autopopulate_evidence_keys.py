@@ -86,7 +86,16 @@ def classification_populate_from_variant(
     if classification.variant is None:
         return
 
-    allele_info, allele_info_created = classification.ensure_allele_info_with_created()
+    link_allele_info_to_variant(classification, genome_build)
+
+
+def link_allele_info_to_variant(classification: Classification, genome_build: GenomeBuild,
+                                force_allele_info_update_check: bool = False):
+    """ Keys the record's allele info on its HGVS and, when that gives it a different allele info, matches it to the
+        record's variant (no HGVS resolution) and lifts it over. force_allele_info_update_check re-keys a record
+        that already has one """
+    allele_info, allele_info_created = classification.ensure_allele_info_with_created(
+        force_allele_info_update_check=force_allele_info_update_check)
     if allele_info and allele_info_created:
         vc_import = ClassificationImport.objects.create(user=classification.user, genome_build=genome_build)
         allele_info.set_variant_and_save(matched_variant=classification.variant)
