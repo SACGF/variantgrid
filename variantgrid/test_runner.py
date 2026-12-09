@@ -40,8 +40,12 @@ class VariantGridTestRunner(DiscoverRunner):
         if self.keepdb and self.parallel > 1:
             self._drop_test_db_clones()
         keepdb = self.keepdb
+        interactive = self.interactive
         if keepdb and self._kept_test_dbs_not_matching_disk(kwargs.get("aliases", {DEFAULT_DB_ALIAS})):
-            self.keepdb = False  # Django's own drop and recreate, as a run without --keepdb does
+            # Django's own drop and recreate, as a run without --keepdb does. Not interactive, as that asks before
+            # dropping, and CI has nobody to answer
+            self.keepdb = False
+            self.interactive = False
         parallel = self.parallel
         self.parallel = 1  # create the main test database only - we clone it ourselves, after seeding
         try:
@@ -49,6 +53,7 @@ class VariantGridTestRunner(DiscoverRunner):
         finally:
             self.parallel = parallel
             self.keepdb = keepdb  # teardown still keeps the recreated database
+            self.interactive = interactive
         test_connections = [connection for connection, _old_name, _created in old_config]
         # A run of SimpleTestCase-only modules sets up no database at all - seeding then would write the
         # fixture rows into the real one
