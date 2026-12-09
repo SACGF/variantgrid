@@ -150,9 +150,15 @@ def populate_clingen_alleles_for_variants(genome_build: GenomeBuild, variants,
             if v.is_reference:
                 reference_variant_ids_without_alleles.append(variant_id)
             else:
-                g_hgvs = hgvs_matcher.variant_to_g_hgvs(v)
-                if len(g_hgvs) > ClinGenAllele.CLINGEN_ALLELE_MAX_REPRESENTATION_SIZE:
-                    reference_variant_ids_without_alleles.append(variant_id)  # Too large: Allele without ClinGen
+                try:
+                    g_hgvs = hgvs_matcher.variant_to_g_hgvs(v)
+                except ValueError:
+                    # pyhgvs can't make HGVS for an indel within ~100bp of a contig start (pysam refuses its
+                    # window), and its HGVS there is wrong anyway - so make an Allele without ClinGen
+                    logging.warning("Variant %s: no g.HGVS, creating Allele without ClinGen", v, exc_info=True)
+                    g_hgvs = None
+                if g_hgvs is None or len(g_hgvs) > ClinGenAllele.CLINGEN_ALLELE_MAX_REPRESENTATION_SIZE:
+                    reference_variant_ids_without_alleles.append(variant_id)  # Allele without ClinGen
                 else:
                     variant_ids_without_alleles.append(variant_id)
                     variant_hgvs.append(g_hgvs)
