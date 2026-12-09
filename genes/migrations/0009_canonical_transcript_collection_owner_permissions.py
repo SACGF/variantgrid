@@ -23,6 +23,6 @@ class Migration(migrations.Migration):
             name='user',
             field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to=settings.AUTH_USER_MODEL),
         ),
-        ManualOperation.operation_manage(["one_off_canonical_transcript_collection_permissions"],
+        ManualOperation.operation_manage(["assign_owner_permissions", "genes.CanonicalTranscriptCollection"],
                                          test=_test_has_canonical_transcript_collections),
     ]
