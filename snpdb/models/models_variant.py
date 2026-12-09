@@ -73,6 +73,8 @@ VCF_REFERENCE_ALT = "."
 # The symbolic alts hgvs's VCFCoordinate represents
 VCF_COORDINATE_SYMBOLIC_ALTS = {VCFSymbolicAllele.DEL, VCFSymbolicAllele.DUP, VCFSymbolicAllele.INV}
 
+HGVS_TOO_LONG_MESSAGE = "HGVS not calculated due to length"
+
 
 LOCUS_PATTERN = re.compile(r"^([^:]+)\s*:\s*(\d+)[,\s]*([GATC]+)$", re.IGNORECASE)
 LOCUS_NO_REF_PATTERN = re.compile(r"^([^:]+)\s*:\s*(\d+)$")
@@ -572,6 +574,17 @@ class VariantCoordinate(FormerTuple, pydantic.BaseModel):
             return abs(self.svlen)
         else:
             return max(len(self.ref), len(self.alt))
+
+    def hgvs_skip_reason(self, max_sequence_length: int) -> Optional[str]:
+        """ Why no HGVS is calculated for this coordinate, or None when one can be. Annotation stores no HGVS
+            for these, so it is also what a page shows in place of one.
+            The limit caps reading sequence out of the reference - symbolic DEL/DUP/INV are HGVS from
+            coordinates alone (#1571), so it only applies to coordinates carrying explicit sequence """
+        if not self.can_be_made_explicit:
+            return f"{self.alt} has no HGVS representation"
+        if self.symbolic_hgvs_interval is None and self.max_sequence_length > max_sequence_length:
+            return HGVS_TOO_LONG_MESSAGE
+        return None
 
     def as_internal_symbolic(self, genome_build: GenomeBuild) -> 'VariantCoordinate':
         """ Internal format - a del, dup or inv of at least VARIANT_SYMBOLIC_ALT_SIZE becomes <DEL>/<DUP>/<INV>

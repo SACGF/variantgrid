@@ -473,17 +473,20 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
         hgvs_g = variant_annotation.hgvs_g
     else:
         hgvs_g = VariantAnnotation.get_hgvs_g(variant)  # Calculate for reference variants
+    hgvs_g_missing_reason = None if hgvs_g else VariantAnnotation.get_hgvs_g_missing_reason(variant)
 
     context = {
         "annotation_description": annotation_description,
         "annotation_version": annotation_version,
         "can_create_classification": Classification.can_create_via_web_form(request.user),
+        "variant_not_classifiable_reason": Classification.variant_not_classifiable_reason(variant),
         "genes_canonical_transcripts": genes_canonical_transcripts,
         "genome_build": genome_build,
         "has_classifications": has_classifications,
         "has_tags": has_tags,
         "show_resolved_tags": show_resolved_variant_tags(request),
         "hgvs_g": hgvs_g,
+        "hgvs_g_missing_reason": hgvs_g_missing_reason,
         "latest_annotation_version": latest_annotation_version,
         "modified_normalised_variants": modified_normalised_variants,
         "num_variant_annotation_versions": num_variant_annotation_versions,

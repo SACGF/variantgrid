@@ -46,7 +46,8 @@ class VariantCard:
                 except CreateManualVariantForbidden:
                     pass
 
-        can_create_classification = Classification.can_create_via_web_form(user) and bool(variant)
+        can_create_classification = Classification.can_create_via_web_form(user) and bool(variant) \
+            and not Classification.variant_not_classifiable_reason(variant)
         self.allele = allele
         self.genome_build = genome_build
         self.can_create_classification = can_create_classification

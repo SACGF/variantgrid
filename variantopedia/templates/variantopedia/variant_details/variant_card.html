@@ -51,7 +51,7 @@
             {% elif variant.is_whole_chromosome %}
                 {% labelled id="whole-chromosome" label="Chromosome" help="Measured at the expected copy number for the sample's karyotype - a ploidy caller's reference call, kept so a sample tested and found euploid can be found" %}chr{{ variant.locus.contig.name }} {% variant_kind_badge variant %}{% endlabelled %}
             {% else %}
-                {% labelled id="g-hgvs" label="g.HGVS" value_css="variant-coordinate variant_coordinate" %}{% hgvs hgvs_g %}{% endlabelled %}
+                {% labelled id="g-hgvs" label="g.HGVS" value_css="variant-coordinate variant_coordinate" %}{% if hgvs_g %}{% hgvs hgvs_g %}{% else %}<span class="text-muted">{{ hgvs_g_missing_reason }}</span>{% endif %}{% endlabelled %}
             {% endif %}
             {% if gene_fusion %}
                 {% labelled label="Fusion" %}{% gene_fusion gene_fusion %}{% endlabelled %}
@@ -77,9 +77,13 @@
 
         {% if variant.can_have_annotation and can_create_classification %}
             <div class="card-footer">
-                <a class="btn btn-primary" href="{% url 'create_classification_for_variant' variant.pk genome_build.pk %}">
-                    <i class="fas fa-plus-circle"></i> New Classification
-                </a>
+                {% if variant_not_classifiable_reason %}
+                    <span class="text-muted">{{ variant_not_classifiable_reason }}</span>
+                {% else %}
+                    <a class="btn btn-primary" href="{% url 'create_classification_for_variant' variant.pk genome_build.pk %}">
+                        <i class="fas fa-plus-circle"></i> New Classification
+                    </a>
+                {% endif %}
             </div>
         {% endif %}
     </div>

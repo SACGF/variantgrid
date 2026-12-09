@@ -100,6 +100,9 @@ Gotchas:
 - VEP's `--custom … reciprocal=1` is one-way since VEP 116 (Ensembl/ensembl-vep#2074), so gnomAD-SV's
   `overlap_cutoff` only bounds the gnomAD side: annotation/vcf_files/bulk_vep_vcf_annotation_inserter.py:SVOverlapProcessor
   checks both directions from the `coords=1` custom (#2589), and gnomad_sv_overlap_percent is its share of our SV.
+- hgvs_c / hgvs_g are NULL where annotation has no HGVS to store (an alt HGVS can't write, explicit sequence over
+  HGVS_MAX_SEQUENCE_LENGTH*, a failure) - never a message (#3002). Why is snpdb/models/models_variant.py:VariantCoordinate.hgvs_skip_reason,
+  which the inserter and annotation/models/models.py:VariantAnnotation.get_hgvs_g_missing_reason (what a page shows) both ask.
 - Every VEP value in the inserter is still a string until PostgreSQL parses the COPY CSV, and gnomAD mixes notations
   ('9.1e-06', '0.25'): picking one of several values (max/min/sort) must convert with float(), or string order wins.
 - A VAV must match the VEP that will run: annotation/vep_annotation.py:vep_check_command_line_version_match raises
