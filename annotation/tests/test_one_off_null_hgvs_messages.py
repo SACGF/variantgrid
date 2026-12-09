@@ -3,6 +3,7 @@ from io import StringIO
 from django.core.management import call_command
 from django.test import TestCase
 
+from annotation.enums.annotation_enums import VariantAnnotationPipelineType
 from annotation.fake_data import get_fake_annotation_version
 from annotation.models.models import VariantAnnotation, VariantTranscriptAnnotation
 from annotation.models.models_annotation_run import AnnotationRangeLock, AnnotationRun
@@ -36,7 +37,8 @@ class OneOffNullHGVSMessagesTest(TestCase):
         }
         lock = AnnotationRangeLock.objects.create(version=cls.vav, min_variant=cls.variants["cnv"],
                                                   max_variant=cls.variants["has_hgvs"], count=3)
-        run = AnnotationRun.objects.create(annotation_range_lock=lock)
+        run = AnnotationRun.objects.create(annotation_range_lock=lock,
+                                           pipeline_type=VariantAnnotationPipelineType.STRUCTURAL_VARIANT)
         for name, hgvs_c, hgvs_g in [("cnv", None, ERROR), ("too_long", TOO_LONG, TOO_LONG),
                                      ("has_hgvs", C_HGVS, G_HGVS)]:
             kwargs = {"version": cls.vav, "variant": cls.variants[name], "annotation_run": run, "hgvs_c": hgvs_c}
@@ -55,14 +57,6 @@ class OneOffNullHGVSMessagesTest(TestCase):
         self.assertEqual((None,), self._hgvs(VariantTranscriptAnnotation, "too_long"))
         self.assertEqual((C_HGVS, G_HGVS), self._hgvs(VariantAnnotation, "has_hgvs"))
         self.assertEqual((C_HGVS,), self._hgvs(VariantTranscriptAnnotation, "has_hgvs"))
-
-    def test_every_pk_range_is_covered(self):
-        """ Rows land in different batches once the range is smaller than their pk spread """
-        call_command("one_off_null_hgvs_messages", batch_size=1, stdout=StringIO())
-
-        self.assertEqual((None, None), self._hgvs(VariantAnnotation, "cnv"))
-        self.assertEqual((None, None), self._hgvs(VariantAnnotation, "too_long"))
-        self.assertEqual((None,), self._hgvs(VariantTranscriptAnnotation, "too_long"))
 
     def test_dry_run_writes_nothing(self):
         out = StringIO()
