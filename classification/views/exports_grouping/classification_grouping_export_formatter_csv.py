@@ -11,6 +11,7 @@ from classification.views.exports_grouping.classification_grouping_export_filter
     ClassificationGroupingExportFormat, ClassificationGroupingExportFormatProperties, \
     ClassificationGroupingExportFilter, OverlapStatusSummary
 from library.django_utils import get_url_from_view_path
+from library.django_utils.database_utils import iter_ordered
 from library.utils import delimited_row, ExportRow, export_column, ExportTweak
 from snpdb.models import GenomeBuild
 
@@ -182,7 +183,7 @@ class ClassificationGroupingExportFormatterCSV(ClassificationGroupingExportForma
 
     def single_row_generator(self) -> Iterator[str]:
         queryset = self.queryset().prefetch_related("overlapcontribution_set")
-        for row in queryset.iterator(chunk_size=500):
+        for row in iter_ordered(queryset):
             cm = row.latest_classification_modification
             row_data = []
             row_data.extend(CSVNonEvidence(
