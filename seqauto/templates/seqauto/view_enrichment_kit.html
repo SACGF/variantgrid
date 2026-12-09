@@ -2,6 +2,7 @@
 {% load static %}
 {% load tz %}
 {% load model_helpers %}
+{% load crispy_forms_tags %}
 {% block title %}{{ enrichment_kit }}{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{% static 'css/seqauto.css' %}" />
@@ -23,11 +24,8 @@
             <td>{{ enrichment_kit.version }}</td>
         <tr><th>Manufacturer</th>
             <td>{{ enrichment_kit.manufacturer }}</td>
-        <tr><th>Genomic Intervals</th>
-            <td>{% if enrichment_kit.genomic_intervals %}
-                    <a href="{% url 'view_genomic_intervals' enrichment_kit.genomic_intervals.pk %}">{{ enrichment_kit.genomic_intervals }}</a>
-                {% endif %}
-            </td>
+        <tr><th>Type</th>
+            <td>{{ enrichment_kit.get_enrichment_kit_type_display|default_if_none:"" }}</td>
         <tr><th>Gene List</th>
             <td>{% if enrichment_kit.gene_list %}
                     <a href="{% url 'view_gene_list' enrichment_kit.gene_list.pk %}">{{ enrichment_kit.gene_list }}</a>
@@ -38,6 +36,7 @@
             <td>
             {% if enrichment_kit.canonical_transcript_collection %}
                 <a href="{% url 'view_canonical_transcript_collection' enrichment_kit.canonical_transcript_collection.pk %}">{{ enrichment_kit.canonical_transcript_collection }}</a>
+                <div class="text-muted">Matched: {{ enrichment_kit.canonical_transcript_collection.get_match_counts }}</div>
             {% else %}
                 Canonical Transcripts not set.
 
@@ -49,7 +48,32 @@
             {% endif %}
             </td>
         </tr>
+        <tr><th>Min Coverage</th>
+            <td>{{ enrichment_kit.min_coverage|default_if_none:"server default" }}</td>
+        <tr><th>Sample Variants Type</th>
+            <td>{{ enrichment_kit.get_sample_variants_type_display }}</td>
+        <tr><th>Obsolete</th>
+            <td>{{ enrichment_kit.obsolete }}</td>
     </table>
+
+    {% if settings_form %}
+        <h4>Settings</h4>
+        <form method="post" action="{{ enrichment_kit.get_absolute_url }}">
+            {% csrf_token %}
+            {% crispy settings_form form_helper.horizontal_nested %}
+            {{ settings_form.media }}
+            <div class="text-muted mb-2">Changing canonical transcripts reloads gene coverage already imported for this kit.</div>
+            <button type="submit" name="save-settings" class="btn btn-primary">Save</button>
+        </form>
+
+        <h4 class="mt-4">Upload GeneTable</h4>
+        <p>Imports the kit's canonical transcripts and sets them on the kit. Uploading the same file again re-uses its existing import.</p>
+        <form method="post" enctype="multipart/form-data" action="{{ enrichment_kit.get_absolute_url }}">
+            {% csrf_token %}
+            {% crispy gene_table_form form_helper.horizontal_nested %}
+            <button type="submit" name="upload-gene-table" class="btn btn-primary">Upload</button>
+        </form>
+    {% endif %}
 
     <h4>Gold Standard Runs</h4>
     {% if enrichment_kit.goldreference %}

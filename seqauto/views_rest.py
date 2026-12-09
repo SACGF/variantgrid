@@ -13,7 +13,9 @@ from django.views.decorators.cache import cache_page
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status
+from rest_framework.decorators import action
 from rest_framework.generics import RetrieveAPIView, get_object_or_404
+from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,6 +26,7 @@ from genes.models import GeneVersion
 from genes.views.views_coverage import get_coverage_stats
 from library.constants import WEEK_SECS
 from library.utils import defaultdict_to_dict
+from seqauto.enrichment_kit_setup import upload_gene_table
 from seqauto.models import (
     EnrichmentKit,
     Experiment,
@@ -44,7 +47,9 @@ from seqauto.models import (
 from seqauto.seqauto_permissions import can_write_seqauto
 from seqauto.serializers import (
     EnrichmentKitSerializer,
+    EnrichmentKitSettingsSerializer,
     EnrichmentKitSummarySerializer,
+    GeneTableUploadSerializer,
     GoldCoverageSummarySerializer,
 )
 from seqauto.serializers.seqauto_qc_serializers import (
@@ -140,9 +145,36 @@ class EnrichmentKitSummaryView(RetrieveAPIView):
 
 
 class EnrichmentKitViewSet(SeqAutoModelViewSet):
+    """ Reads return EnrichmentKitSerializer. Writes take the kit's settings (EnrichmentKitSettingsSerializer),
+        and a GeneTable is uploaded against a kit at <pk>/gene_table """
     queryset = EnrichmentKit.objects.all()
-    serializer_class = EnrichmentKitSerializer
     lookup_field = 'pk'
+
+    def get_serializer_class(self):
+        if self.action in ("create", "update", "partial_update"):
+            return EnrichmentKitSettingsSerializer
+        if self.action == "gene_table":
+            return GeneTableUploadSerializer
+        return EnrichmentKitSerializer
+
+    @extend_schema(request={"multipart/form-data": GeneTableUploadSerializer}, responses=OpenApiTypes.OBJECT)
+    @action(detail=True, methods=["post"], parser_classes=[MultiPartParser])
+    def gene_table(self, request, pk=None):
+        """ Imports a GeneTable as the kit's canonical transcripts (and optionally its gene list), returning
+            how many rows matched this server's genes and transcripts """
+        enrichment_kit = self.get_object()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        gene_table = serializer.validated_data["gene_table"]
+        try:
+            upload = upload_gene_table(enrichment_kit, serializer.validated_data["genome_build"],
+                                       gene_table.read(), gene_table.name,
+                                       create_gene_list=serializer.validated_data["create_gene_list"])
+        except ValueError as ve:
+            return Response({"gene_table": [str(ve)]}, status=status.HTTP_400_BAD_REQUEST)
+        data = upload.as_dict()
+        data["enrichment_kit"] = EnrichmentKitSerializer(enrichment_kit, context=self.get_serializer_context()).data
+        return Response(data)
 
 
 class SequencerModelViewSet(SeqAutoModelViewSet):

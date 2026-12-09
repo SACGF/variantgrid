@@ -70,6 +70,9 @@ imports to those records (BackendVCF, `seqauto/upload_links.py`) with the DRAGEN
   (a control, another assay on the flowcell) keeps its rows with the claim parked saying so, and an unresolvable
   accession parks like a VCF sample's, with reconcile_pending_extractions fired after the writes.
 API:
+- A kit's settings are written through `seqauto/serializers/enrichment_kit_serializers.py:EnrichmentKitSettingsSerializer`
+  (api/v1/enrichment_kit create/update), not `EnrichmentKitSerializer`: that one is nested in sample sheet and
+  sequencing run posts, which name a kit by name/version, so its settings stay read-only there.
 - Reads are open to any logged-in user; writes need a superuser or a member of `SEQAUTO_API_WRITE_GROUP` (the
   pipeline's token user). A new write endpoint subclasses `seqauto/views_rest.py:SeqAutoModelViewSet` or
   `seqauto/views_rest.py:SeqAutoWriteAPIView`; a POST that only reads (batch lookups) stays a plain `APIView`.

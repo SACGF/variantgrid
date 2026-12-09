@@ -24,8 +24,18 @@ from library.log_utils import log_traceback
 from patients.enums import NucleicAcid
 from patients.models import Extraction, Patient
 from seqauto import forms
+from seqauto.enrichment_kit_setup import (
+    reload_coverage_for_canonical_transcripts,
+    upload_gene_table,
+)
 from seqauto.enums import QCCompareType
-from seqauto.forms import AllEnrichmentKitForm, AutocompleteSequencingRunForm, SequencingRunForm
+from seqauto.forms import (
+    AllEnrichmentKitForm,
+    AutocompleteSequencingRunForm,
+    EnrichmentKitSettingsForm,
+    GeneTableUploadForm,
+    SequencingRunForm,
+)
 from seqauto.illumina.run_parameters import get_run_parameters
 from seqauto.models import (
     QC,
@@ -49,6 +59,7 @@ from seqauto.models import (
 )
 from seqauto.qc.library_qc_summary import summarise_library_qc
 from seqauto.qc.sequencing_run_utils import SEQUENCING_RUN_QC_COLUMNS
+from seqauto.seqauto_permissions import can_write_seqauto
 from snpdb.enums import ProcessingStatus
 from snpdb.models import VCF, Sample, UserSettings
 from upload.enums import UploadedFileTypes
@@ -707,11 +718,58 @@ def enrichment_kits_list(request):
     return render(request, 'seqauto/enrichment_kits_list.html')
 
 
+def _coverage_reloads_message(request, num_coverage_reloads: int):
+    if num_coverage_reloads:
+        messages.add_message(request, messages.INFO,
+                             f"Reloading {num_coverage_reloads} gene coverage files for the new canonical transcripts")
+
+
 def view_enrichment_kit(request, pk):
     enrichment_kit = get_object_or_404(EnrichmentKit, pk=pk)
     default_canonical_transcript_collection = CanonicalTranscriptCollection.get_default()
 
+    settings_form = None
+    gene_table_form = None
+    if can_write_seqauto(request.user):
+        old_collection_id = enrichment_kit.canonical_transcript_collection_id
+        is_settings_post = request.method == "POST" and "save-settings" in request.POST
+        is_gene_table_post = request.method == "POST" and "upload-gene-table" in request.POST
+        # Its own instance, as an invalid form leaves its values on it and the page shows the saved kit
+        settings_form = EnrichmentKitSettingsForm(request.POST if is_settings_post else None,
+                                                  instance=EnrichmentKit.objects.get(pk=pk), user=request.user)
+        gene_table_form = GeneTableUploadForm(request.POST if is_gene_table_post else None,
+                                              request.FILES if is_gene_table_post else None,
+                                              initial={"create_gene_list": enrichment_kit.gene_list is None})
+        if is_settings_post and settings_form.is_valid():
+            enrichment_kit = settings_form.save()
+            messages.add_message(request, messages.INFO, "Enrichment kit saved")
+            _coverage_reloads_message(request,
+                                      reload_coverage_for_canonical_transcripts(enrichment_kit, old_collection_id))
+            return HttpResponseRedirect(enrichment_kit.get_absolute_url())
+
+        if is_gene_table_post and gene_table_form.is_valid():
+            gene_table = gene_table_form.cleaned_data["gene_table"]
+            try:
+                upload = upload_gene_table(enrichment_kit, gene_table_form.cleaned_data["genome_build"],
+                                           gene_table.read(), gene_table.name,
+                                           create_gene_list=gene_table_form.cleaned_data["create_gene_list"])
+            except ValueError as ve:
+                gene_table_form.add_error("gene_table", str(ve))
+            else:
+                collection = upload.canonical_transcript_collection
+                imported = "Imported" if upload.created else "Already imported"
+                messages.add_message(request, messages.INFO,
+                                     f"{imported} GeneTable as canonical transcripts: {collection.get_match_counts()}")
+                if upload.gene_list:
+                    messages.add_message(request, messages.INFO, f"Gene list set to '{upload.gene_list}'")
+                _coverage_reloads_message(request, upload.num_coverage_reloads)
+                return HttpResponseRedirect(enrichment_kit.get_absolute_url())
+    elif request.method == "POST":
+        raise PermissionDenied("Setting up enrichment kits requires sequencing write permission")
+
     context = {"enrichment_kit": enrichment_kit,
                "gold_sequencing_runs_qs": enrichment_kit.get_gold_sequencing_runs_qs(),
-               "default_canonical_transcript_collection": default_canonical_transcript_collection}
+               "default_canonical_transcript_collection": default_canonical_transcript_collection,
+               "settings_form": settings_form,
+               "gene_table_form": gene_table_form}
     return render(request, 'seqauto/view_enrichment_kit.html', context)

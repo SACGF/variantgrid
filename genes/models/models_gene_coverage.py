@@ -40,6 +40,26 @@ from upload.vcf.sql_copy_files import (
 GENE_COVERAGE_IMPORT_PROCESSING_PREFIX = os.path.join("gene_coverage", "gene_coverage_collection")
 
 
+@dataclass(frozen=True)
+class CanonicalTranscriptMatchCounts:
+    """ How many of a GeneTable's rows matched this server's genes and transcripts """
+    rows: int
+    gene_symbols: int
+    transcripts: int
+    transcript_versions: int
+
+    def as_dict(self) -> dict:
+        return {"rows": self.rows, "gene_symbols": self.gene_symbols, "transcripts": self.transcripts,
+                "transcript_versions": self.transcript_versions}
+
+    def __str__(self):
+        def percent(count) -> str:
+            return f"{count} ({100 * count / self.rows:.1f}%)" if self.rows else str(count)
+
+        return (f"{self.rows} rows: gene symbols matched {percent(self.gene_symbols)}, "
+                f"transcripts {percent(self.transcripts)}, transcript versions {percent(self.transcript_versions)}")
+
+
 class CanonicalTranscriptCollection(TimeStampedModel):
     description = models.TextField(blank=True)
     filename = models.TextField(blank=True)
@@ -57,6 +77,13 @@ class CanonicalTranscriptCollection(TimeStampedModel):
             except CanonicalTranscriptCollection.DoesNotExist:
                 logging.error("setting.GENES_DEFAULT_CANONICAL_TRANSCRIPT_COLLECTION_ID=%s - record not found", ctc_id)
         return ctc
+
+    def get_match_counts(self) -> CanonicalTranscriptMatchCounts:
+        counts = self.canonicaltranscript_set.aggregate(rows=Count("pk"),
+                                                        gene_symbols=Count("gene_symbol"),
+                                                        transcripts=Count("transcript"),
+                                                        transcript_versions=Count("transcript_version"))
+        return CanonicalTranscriptMatchCounts(**counts)
 
     def get_absolute_url(self):
         return reverse('view_canonical_transcript_collection', kwargs={"pk": self.pk})

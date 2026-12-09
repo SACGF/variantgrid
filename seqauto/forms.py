@@ -1,12 +1,15 @@
 from dal import forward
 from django import forms
+from django.db.models import Q
 
+from genes.models import GeneList
 from library.django_utils.autocomplete_utils import ModelSelect2
 from library.forms import ROFormMixin
 from seqauto import models
 from seqauto.enums import QCCompareType, QCGraphTypes2
 from seqauto.models import EnrichmentKit, QCColumn, QCType, SequencingRun
 from snpdb.forms import BaseDeclareForm
+from snpdb.models import GenomeBuild
 
 
 class QCCompareTypeForm(forms.Form):
@@ -67,6 +70,30 @@ class AllEnrichmentKitForm(forms.Form):
                                             widget=ModelSelect2(url='enrichment_kit_autocomplete',
                                                                 forward=(forward.Const(True, 'show_obsolete'),),
                                                                 attrs={'data-placeholder': 'Enrichment Kit...'}))
+
+
+class EnrichmentKitSettingsForm(forms.ModelForm):
+    class Meta:
+        model = EnrichmentKit
+        fields = ("enrichment_kit_type", "manufacturer", "gene_list", "canonical_transcript_collection",
+                  "min_coverage", "sample_variants_type", "obsolete")
+        widgets = {"gene_list": ModelSelect2(url='gene_list_autocomplete',
+                                             attrs={'data-placeholder': 'Gene List...'})}
+        help_texts = {"min_coverage": "Leave blank for the server default",
+                      "sample_variants_type": "Sets the variant origin of samples sequenced with this kit"}
+
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        readable = Q(pk__in=GeneList.filter_for_user(user).values("pk"))
+        self.fields["gene_list"].queryset = GeneList.objects.filter(readable | Q(pk=self.instance.gene_list_id))
+
+
+class GeneTableUploadForm(forms.Form):
+    gene_table = forms.FileField(label="GeneTable",
+                                 help_text="TSV with columns: #gene, ChosenTranscript, CanonicalTranscript, AllTranscripts")
+    genome_build = forms.ModelChoiceField(queryset=GenomeBuild.builds_with_annotation())
+    create_gene_list = forms.BooleanField(required=False, label="Set gene list",
+                                          help_text="Also set the kit's gene list to the GeneTable's genes")
 
 
 class AutocompleteSequencingRunForm(forms.Form):
