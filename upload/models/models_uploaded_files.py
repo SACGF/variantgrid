@@ -111,8 +111,8 @@ def uploaded_patient_records_post_delete_handler(sender, instance, **kwargs):  #
 
 
 class UploadedGeneTable(UploadData):
-    """ The collection is identified by the file's contents, so uploads of the same GeneTable share one, and it
-        stays for the kits and analyses that use it when an upload is deleted """
+    """ The collection is identified by the file's contents, so uploads of the same GeneTable by users who can
+        read it share one, and it stays for the kits and analyses that use it when an upload is deleted """
     file_upload = models.OneToOneField(FileUpload, on_delete=CASCADE)
     canonical_transcript_collection = models.ForeignKey(CanonicalTranscriptCollection, null=True, on_delete=CASCADE)
 

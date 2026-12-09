@@ -22,13 +22,13 @@ class EnrichmentKitSetupTestMixin:
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        genome_build = GenomeBuild.grch38()
-        create_fake_transcript_version(genome_build)  # RUNX1 ENST00000300305.7
-        cls.collection, _ = import_gene_table(genome_build, GENE_TABLE, "agent_test_kit.tsv")
+        cls.genome_build = GenomeBuild.grch38()
+        create_fake_transcript_version(cls.genome_build)  # RUNX1 ENST00000300305.7
         cls.reader = User.objects.create_user(username="kit_setup_reader")
         public_group().user_set.add(cls.reader)  # As a new user is outside tests (snpdb's user_post_save_handler)
         cls.pipeline_user = User.objects.create_user(username="kit_setup_pipeline")
         cls.pipeline_user.groups.add(Group.objects.get_or_create(name=settings.SEQAUTO_API_WRITE_GROUP)[0])
+        cls.collection, _ = import_gene_table(cls.pipeline_user, cls.genome_build, GENE_TABLE, "agent_test_kit.tsv")
 
     def setUp(self):
         super().setUp()
@@ -86,10 +86,13 @@ class EnrichmentKitSetupAPITest(EnrichmentKitSetupTestMixin, APITestCase):
         self.assertTrue(self.enrichment_kit.obsolete)
         self.assertEqual(self.enrichment_kit.min_coverage, 50)
 
-    def test_settings_gene_list_must_be_readable(self):
+    def test_gene_list_and_canonical_transcripts_must_be_readable(self):
         private_gene_list = GeneList.objects.create(name="agent_test_private_list", user=self.reader)
-        response = self.client.patch(self.url, {"gene_list": private_gene_list.pk}, format="json")
-        self.assertEqual(response.status_code, 400)
+        private_collection, _ = import_gene_table(self.reader, self.genome_build, GENE_TABLE, "agent_test_private.tsv")
+        for private_setting in [{"gene_list": private_gene_list.pk},
+                                {"canonical_transcript_collection": private_collection.pk}]:
+            response = self.client.patch(self.url, private_setting, format="json")
+            self.assertEqual(response.status_code, 400, private_setting)
 
     def test_reader_cannot_change_settings(self):
         self.client.force_authenticate(user=self.reader)

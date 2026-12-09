@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import Count, F, FloatField, Min, QuerySet, Sum
@@ -25,6 +26,7 @@ from library.django_utils.django_file_utils import (
 )
 from library.django_utils.django_partition import RelatedModelsPartitionModel
 from library.django_utils.django_queryset_sql_transformer import get_queryset_with_transformer_hook
+from library.django_utils.guardian_permissions_mixin import GuardianPermissionsAutoInitialSaveMixin
 from library.log_utils import log_traceback
 from snpdb.enums import DataState
 from snpdb.models.models_genome import GenomeBuild
@@ -60,7 +62,10 @@ class CanonicalTranscriptMatchCounts:
                 f"transcripts {percent(self.transcripts)}, transcript versions {percent(self.transcript_versions)}")
 
 
-class CanonicalTranscriptCollection(TimeStampedModel):
+class CanonicalTranscriptCollection(GuardianPermissionsAutoInitialSaveMixin, TimeStampedModel):
+    """ A GeneTable's genes and the transcript to use for each. Its owner and their groups can choose it for an
+        analysis or (as an admin) an enrichment kit; what already points at one reads it whoever is looking """
+    user = models.ForeignKey(User, on_delete=CASCADE)
     description = models.TextField(blank=True)
     filename = models.TextField(blank=True)
     genome_build = models.ForeignKey(GenomeBuild, on_delete=CASCADE)

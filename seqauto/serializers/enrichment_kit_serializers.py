@@ -116,6 +116,11 @@ class EnrichmentKitSettingsSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(f"You don't have permission to read gene list {gene_list.pk}")
         return gene_list
 
+    def validate_canonical_transcript_collection(self, collection):
+        if collection and not collection.can_view(self.context["request"].user):
+            raise serializers.ValidationError(f"You don't have permission to read canonical transcripts {collection.pk}")
+        return collection
+
     def validate(self, attrs):
         if attrs.get("gene_list_from_canonical_transcripts") and attrs.get("gene_list"):
             raise serializers.ValidationError("Send 'gene_list' or 'gene_list_from_canonical_transcripts', not both")

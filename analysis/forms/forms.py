@@ -43,6 +43,7 @@ from analysis.models.nodes.sources.sample_node import SampleNode
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_version import VariantAnnotationVersion
 from genes.models.models_gene import GeneSymbol
+from genes.models.models_gene_coverage import CanonicalTranscriptCollection
 from library.django_utils import get_models_dict_by_column
 from library.django_utils.autocomplete_utils import ModelSelect2, Select2Multiple
 from library.forms import NumberInput, ROFormMixin
@@ -308,6 +309,10 @@ class AnalysisForm(forms.ModelForm, ROFormMixin):
             # Keep what it's set to selectable, otherwise saving any other setting clears it
             tag_config_qs |= TagConfigCollection.objects.filter(pk=tag_config_collection_id)
         self.fields['tag_config_collection'].queryset = tag_config_qs
+        canonical_transcripts_qs = CanonicalTranscriptCollection.filter_for_user(user)
+        if canonical_transcript_collection_id := self.instance.canonical_transcript_collection_id:
+            canonical_transcripts_qs |= CanonicalTranscriptCollection.objects.filter(pk=canonical_transcript_collection_id)
+        self.fields['canonical_transcript_collection'].queryset = canonical_transcripts_qs
 
     def clean_custom_columns_collection(self):
         ccc = self.cleaned_data["custom_columns_collection"]

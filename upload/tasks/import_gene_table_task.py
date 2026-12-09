@@ -1,12 +1,8 @@
-""" Imports an uploaded GeneTable as a CanonicalTranscriptCollection (genes/canonical_transcripts/
+""" Imports an uploaded GeneTable as the uploader's CanonicalTranscriptCollection (genes/canonical_transcripts/
     create_canonical_transcripts.py:import_gene_table), which an enrichment kit or analysis is then pointed at. """
 
-from django.conf import settings
-
 from genes.canonical_transcripts.create_canonical_transcripts import import_gene_table
-from library.guardian_utils import user_in_group_or_superuser
 from library.utils.file_utils import open_handle_gzip
-from snpdb.enums import ImportSource
 from snpdb.models.models_genome import GenomeBuild
 from upload.models.models import FileUpload, UploadUserError
 from upload.models.models_uploaded_files import UploadedGeneTable
@@ -18,29 +14,18 @@ from variantgrid.celery import app
 class ImportGeneTableTask(ImportTask):
 
     def process_items(self, file_upload):
-        self._check_may_upload(file_upload)
         genome_build = self._get_genome_build(file_upload)
         uploaded_gene_table, _ = UploadedGeneTable.objects.get_or_create(file_upload=file_upload)
         with open_handle_gzip(file_upload.get_filename(), "rb") as f:
             data = f.read()
         try:
-            collection, _created = import_gene_table(genome_build, data, file_upload.name)
+            collection, _created = import_gene_table(file_upload.user, genome_build, data, file_upload.name)
         except ValueError as ve:
             raise UploadUserError(str(ve)) from ve
 
         uploaded_gene_table.canonical_transcript_collection = collection
         uploaded_gene_table.save()
         return collection.canonicaltranscript_set.count()
-
-    @staticmethod
-    def _check_may_upload(file_upload: FileUpload):
-        """ A collection has no owner and every analysis can choose it, so a file sent through the upload page or
-            API needs an admin or the sequencing pipeline's API user """
-        user = file_upload.user
-        if (file_upload.import_source == ImportSource.WEB_UPLOAD
-                and not user_in_group_or_superuser(user, settings.SEQAUTO_API_WRITE_GROUP)):
-            raise UploadUserError("Only admins can upload a GeneTable, as its canonical transcripts are shared "
-                                  "with every user", summary="No permission to upload a GeneTable")
 
     @staticmethod
     def _get_genome_build(file_upload: FileUpload) -> GenomeBuild:

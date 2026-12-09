@@ -1,8 +1,9 @@
 """ Imports a GeneTable - the TSV of genes and the transcript to use for each (#gene, ChosenTranscript,
     CanonicalTranscript, AllTranscripts) - as a CanonicalTranscriptCollection.
 
-    A collection is identified by the file's contents: importing the same file again returns the existing
-    collection, and a changed file makes a new one, leaving the old one for the kits and analyses that use it.
+    A collection is identified by the file's contents: importing a file the user can already read a collection
+    of returns that collection, and a changed file makes a new one, leaving the old one for the kits and analyses
+    that use it.
 
     Entry point: import_gene_table (an uploaded GeneTable in upload/tasks/import_gene_table_task.py, and the
     import_canonical_transcript command) """
@@ -12,6 +13,7 @@ import io
 from typing import Optional
 
 import pandas as pd
+from django.contrib.auth.models import User
 from django.db import transaction
 
 from genes.enums import AnnotationConsortium
@@ -61,18 +63,19 @@ def infer_annotation_consortium(transcript_accessions) -> AnnotationConsortium:
     return consortia.pop()
 
 
-def import_gene_table(genome_build: GenomeBuild, data: bytes, filename: str,
+def import_gene_table(user: User, genome_build: GenomeBuild, data: bytes, filename: str,
                       annotation_consortium: Optional[AnnotationConsortium] = None,
                       gene_matcher: Optional[GeneSymbolMatcher] = None) -> tuple[CanonicalTranscriptCollection, bool]:
-    """ Returns (collection, created). annotation_consortium is read from the transcript accessions if not given """
+    """ Returns (collection, created) - a new collection is user's.
+        annotation_consortium is read from the transcript accessions if not given """
     df = read_gene_table(data)
     if annotation_consortium is None:
         annotation_consortium = infer_annotation_consortium(df["transcript"])
 
     file_sha256sum = hashlib.sha256(data).hexdigest()
-    existing = CanonicalTranscriptCollection.objects.filter(genome_build=genome_build,
-                                                            annotation_consortium=annotation_consortium,
-                                                            file_sha256sum=file_sha256sum).order_by("pk").first()
+    readable = CanonicalTranscriptCollection.filter_for_user(user)
+    existing = readable.filter(genome_build=genome_build, annotation_consortium=annotation_consortium,
+                               file_sha256sum=file_sha256sum).order_by("pk").first()
     if existing:
         return existing, False
 
@@ -82,7 +85,8 @@ def import_gene_table(genome_build: GenomeBuild, data: bytes, filename: str,
     transcript_versions_by_id = TranscriptVersion.transcript_versions_by_id(genome_build, annotation_consortium)
 
     with transaction.atomic():
-        collection = CanonicalTranscriptCollection.objects.create(filename=filename,
+        collection = CanonicalTranscriptCollection.objects.create(user=user,
+                                                                  filename=filename,
                                                                   description="",
                                                                   genome_build=genome_build,
                                                                   annotation_consortium=annotation_consortium,

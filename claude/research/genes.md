@@ -165,8 +165,9 @@ wholesale on each load), linking a symbol, HGNC and both consortia's gene and tr
 `genes/models/models_gene_coverage.py:CanonicalTranscriptCollection`, a lab's TSV of one transcript per gene
 (`genes/canonical_transcripts/create_canonical_transcripts.py:import_gene_table` reads it, identified by its
 contents so a re-import of the same file is a no-op; `ChosenTranscript` overrides `CanonicalTranscript`). It comes
-in as an uploaded GeneTable (`upload/tasks/import_gene_table_task.py:ImportGeneTableTask`), is chosen in an enrichment
-kit's or an analysis's settings, and is defaulted by
+in as an uploaded GeneTable (`upload/tasks/import_gene_table_task.py:ImportGeneTableTask`) owned by its uploader
+(the seqauto user from the command line), who with their groups can choose it in an analysis's or, as an admin, an
+enrichment kit's settings - what already points at one reads it without a permission check. It is defaulted by
 `settings.GENES_DEFAULT_CANONICAL_TRANSCRIPT_COLLECTION_ID` through
 `genes/canonical_transcripts/canonical_transcript_manager.py:CanonicalTranscriptManager.get_canonical_collection_for_enrichment_kit`.
 

@@ -75,7 +75,7 @@ API:
   sequencing run posts, which name a kit by name/version, so its settings stay read-only there. The kit page's
   settings form is for superusers only. A kit's canonical transcripts are chosen, not uploaded against it: a GeneTable
   goes through upload (`upload/tasks/import_gene_table_task.py:ImportGeneTableTask`) and its collection, which other
-  kits and analyses can share, is `data` in the upload's status.
+  kits and analyses can share, is `data` in the upload's status. The API refuses a collection its caller can't read.
 - Reads are open to any logged-in user; writes need a superuser or a member of `SEQAUTO_API_WRITE_GROUP` (the
   pipeline's token user). A new write endpoint subclasses `seqauto/views_rest.py:SeqAutoModelViewSet` or
   `seqauto/views_rest.py:SeqAutoWriteAPIView`; a POST that only reads (batch lookups) stays a plain `APIView`.

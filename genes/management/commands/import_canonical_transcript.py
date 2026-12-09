@@ -3,6 +3,8 @@
 import logging
 import os
 
+from django.conf import settings
+from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 
 from genes.canonical_transcripts.create_canonical_transcripts import import_gene_table
@@ -12,7 +14,8 @@ from snpdb.models import GenomeBuild
 
 
 class Command(BaseCommand):
-    """ Imports a GeneTable as a CanonicalTranscriptCollection, as uploading it (upload page or API) does """
+    """ Imports a GeneTable as a CanonicalTranscriptCollection, as uploading it (upload page or API) does.
+        The collection is the seqauto user's """
     category = "import"
 
     def add_arguments(self, parser):
@@ -33,7 +36,8 @@ class Command(BaseCommand):
 
         with open(filename, "rb") as f:
             data = f.read()
-        collection, created = import_gene_table(genome_build, data, os.path.basename(filename),
+        user, _ = User.objects.get_or_create(username=settings.SEQAUTO_USER)
+        collection, created = import_gene_table(user, genome_build, data, os.path.basename(filename),
                                                 annotation_consortium=annotation_consortium)
         if created:
             logging.info("Created CanonicalTranscriptCollection %s", collection.pk)
