@@ -873,7 +873,6 @@ VariantGridFormat.spliceCalls = (call) => {
 // hgvs_c / hgvs_p / hgvs_g are "ACCESSION:change" or "ACCESSION(SYMBOL):change". The change has to
 // start with an HGVS kind so gene-level fusion nomenclature ("BCR::ABL1") isn't split as one
 const HGVS_REGEX = /^([^:(]+)(?:\(([^)]+)\))?:([cgmnopr]\..+)$/;
-const HGVS_NOT_CALCULATED = "HGVS not calculated due to length";  // VariantAnnotation.SV_HGVS_TOO_LONG_MESSAGE
 const REPRESENTATIVE_MAX_ALLELE_BASES = 10;   // longer ref/alt collapse to "[52bp]"
 const REPRESENTATIVE_MAX_HGVS_CHARS = 40;     // longer g.HGVS (inserted sequence spelled out) fall through to the coordinate
 const REPRESENTATIVE_MAX_NAMED_GENES = 3;     // an SV over more genes names the pick and counts the rest
@@ -1062,7 +1061,7 @@ VariantGridFormat.representativeVariantLabel = (variantId, rowData) => {
 
     // 1. c.HGVS on the representative transcript - gene symbol leads, transcript is in the expanded row.
     // A small variant is named for the pick alone; an SV for the genes it spans, as in 2
-    if (hgvsC && hgvsC !== HGVS_NOT_CALCULATED) {
+    if (hgvsC) {
         const c = _splitHgvs(hgvsC);
         if (!c) {
             // Gene-level nomenclature has no accession prefix. A copy number call is "RAF1 loss" - the

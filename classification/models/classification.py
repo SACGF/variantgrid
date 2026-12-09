@@ -459,6 +459,15 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
         can_create = settings.CLASSIFICATION_WEB_FORM_CREATE
         return can_create and (user.is_superuser or settings.CLASSIFICATION_WEB_FORM_CREATE_BY_NON_ADMIN)
 
+    @staticmethod
+    def variant_not_classifiable_reason(variant: Variant) -> Optional[str]:
+        """ A record is identified by its c. or g.HGVS (ensure_allele_info_with_created), so a variant HGVS has
+            no way to write - <CNV>, <INS>, a whole chromosome - can't be classified (#2999). None when it can:
+            a gene-level variant is named by its gene-level nomenclature where the HGVS would go """
+        if variant.is_gene_level or variant.can_make_g_hgvs:
+            return None
+        return f"{variant.alt} variants have no HGVS, which a classification needs to identify its variant"
+
     def can_reassign_sample(self, user: User) -> bool:
         """ Moving a record to another sample re-writes its sample-derived evidence, so it is for the head of
             the (internal) owning lab. Needs a variant, which the genotype fields come from """
