@@ -1,5 +1,6 @@
 from typing import Optional
 
+from django.conf import settings
 from hgvs.enums import Datum
 from hgvs.sequencevariant import SequenceVariant
 
@@ -82,12 +83,13 @@ class HGVSVariant:
         pos = self._sequence_variant.posedit.pos
         return any(p.datum == Datum.CDS_END or p.base < 0 for p in (pos.start, pos.end))
 
-    def format(self, max_ref_length=None):
-        sv: SequenceVariant = self._sequence_variant
-        conf = {}
-        if max_ref_length:
-            conf["max_ref_length"] = max_ref_length
-        return sv.format(conf)
+    def format(self, max_ref_length: Optional[int] = None) -> str:
+        """ A del/dup/delins reference sequence longer than max_ref_length is omitted whole, not truncated
+            (at 10: c.984delC keeps its C, an 11 base deletion is written "del").
+            Defaults to settings.HGVS_MAX_REF_ALLELE_LENGTH """
+        if max_ref_length is None:
+            max_ref_length = settings.HGVS_MAX_REF_ALLELE_LENGTH
+        return self._sequence_variant.format({"max_ref_length": max_ref_length})
 
     def get_gene_symbol_if_no_transcript(self) -> Optional[str]:
         # Biocommons SequenceVariant works like:

@@ -111,6 +111,13 @@ class TestHGVS(TestCase):
             hgvs_actual_no_trim = hgvs_variant.format(max_ref_length=100)
             self.assertEqual(hgvs_actual_no_trim, hgvs_string)  # No change
 
+    def test_format_max_ref_length_setting(self):
+        """ format() with no max_ref_length follows settings.HGVS_MAX_REF_ALLELE_LENGTH (#1477) """
+        hgvs_variant = HGVSVariant(Parser().parse("NM_001145661.2:c.984delC"))
+        for max_ref_length, expected in [(0, "NM_001145661.2:c.984del"), (10, "NM_001145661.2:c.984delC")]:
+            with override_settings(HGVS_MAX_REF_ALLELE_LENGTH=max_ref_length):
+                self.assertEqual(hgvs_variant.format(), expected)
+
     def test_in_utr(self):
         IN_UTR = {
             "NM_001021.6:c.47T>A": False,

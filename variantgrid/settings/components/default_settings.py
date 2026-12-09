@@ -449,7 +449,9 @@ COMPANY = None  # Used for gene list categories
 
 GENERATED_DIR = os.path.join(MEDIA_ROOT, 'generated')
 
-HGVS_MAX_REF_ALLELE_LENGTH = 10  # Set to 0 for "del" instead of "delC" etc
+# A del/dup/delins reference sequence longer than this is omitted whole, not truncated: 0 always gives "del",
+# 10 gives "delC" and plain "del" for 11 bases or more
+HGVS_MAX_REF_ALLELE_LENGTH = 0
 HGVS_VALIDATE_REFSEQ_TRANSCRIPT_LENGTH = True
 HGVS_MAX_SEQUENCE_LENGTH = 50_000
 HGVS_MAX_SEQUENCE_LENGTH_REPRESENTATIVE_TRANSCRIPT = 200_000
