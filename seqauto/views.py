@@ -59,7 +59,6 @@ from seqauto.models import (
 )
 from seqauto.qc.library_qc_summary import summarise_library_qc
 from seqauto.qc.sequencing_run_utils import SEQUENCING_RUN_QC_COLUMNS
-from seqauto.seqauto_permissions import can_write_seqauto
 from snpdb.enums import ProcessingStatus
 from snpdb.models import VCF, Sample, UserSettings
 from upload.enums import UploadedFileTypes
@@ -730,7 +729,7 @@ def view_enrichment_kit(request, pk):
 
     settings_form = None
     gene_table_form = None
-    if can_write_seqauto(request.user):
+    if request.user.is_superuser:
         old_collection_id = enrichment_kit.canonical_transcript_collection_id
         is_settings_post = request.method == "POST" and "save-settings" in request.POST
         is_gene_table_post = request.method == "POST" and "upload-gene-table" in request.POST
@@ -765,7 +764,7 @@ def view_enrichment_kit(request, pk):
                 _coverage_reloads_message(request, upload.num_coverage_reloads)
                 return HttpResponseRedirect(enrichment_kit.get_absolute_url())
     elif request.method == "POST":
-        raise PermissionDenied("Setting up enrichment kits requires sequencing write permission")
+        raise PermissionDenied("Only admin users can set up enrichment kits")
 
     context = {"enrichment_kit": enrichment_kit,
                "gold_sequencing_runs_qs": enrichment_kit.get_gold_sequencing_runs_qs(),

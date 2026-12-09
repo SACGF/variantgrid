@@ -134,7 +134,7 @@ class EnrichmentKitSetupAPITest(EnrichmentKitSetupTestMixin, APITestCase):
 class EnrichmentKitSetupPageTest(EnrichmentKitSetupTestMixin, TestCase):
 
     def test_upload_gene_table(self):
-        self.client.force_login(self.pipeline_user)
+        self.client.force_login(User.objects.create_superuser(username="kit_setup_admin"))
         url = reverse("view_enrichment_kit", kwargs={"pk": self.enrichment_kit.pk})
         response = self.client.post(url, {"upload-gene-table": "", "genome_build": self.genome_build.pk,
                                           "gene_table": gene_table_upload("gene_table_ensembl.tsv")})
@@ -143,8 +143,8 @@ class EnrichmentKitSetupPageTest(EnrichmentKitSetupTestMixin, TestCase):
         self.assertIsNotNone(self.enrichment_kit.canonical_transcript_collection)
         self.assertIsNone(self.enrichment_kit.gene_list)  # Box left unticked
 
-    def test_reader_cannot_change_settings(self):
-        self.client.force_login(self.reader)
+    def test_only_admin_can_change_settings(self):
+        self.client.force_login(self.pipeline_user)  # Writes kits through the API, not the page
         url = reverse("view_enrichment_kit", kwargs={"pk": self.enrichment_kit.pk})
         response = self.client.post(url, {"save-settings": "", "obsolete": "on"})
         self.assertEqual(response.status_code, 403)
