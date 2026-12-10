@@ -68,6 +68,26 @@ class ClassificationTestCaseViews(TestCase):
         self.assertIn("share_failure", self._codes(response["patch_messages"]))
 
     @override_settings(CLASSIFICATION_MATCH_VARIANTS=False)
+    def test_null_for_unregistered_key_stores_nothing(self):
+        """ Deployments that still have a retired key send it as null until they upgrade (#2570) """
+        lab, _user = ClassificationTestUtils.lab_and_user()
+        response = self.request_post({
+            "id": f"{lab.group_name}/test_retired_key",
+            "data": {
+                "c_hgvs": "NM_000059.3(BRCA2):c.3G>C",
+                "genome_build": "GRCh37",
+                "pubmed_search_terms": None,
+            },
+            "return_data": True,
+            "publish": "lab"
+        }).data
+
+        self.assertNotIn("pubmed_search_terms", response["data"])
+        self.assertNotIn("unknown_key", self._codes(response["patch_messages"]))
+        classification = Classification.objects.get(pk=response["id"])
+        self.assertNotIn("pubmed_search_terms", classification.evidence)
+
+    @override_settings(CLASSIFICATION_MATCH_VARIANTS=False)
     def test_test_mode(self):
         lab, _user = ClassificationTestUtils.lab_and_user()
         response = self.request_post({

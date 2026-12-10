@@ -466,8 +466,6 @@ ANNOTATION_ANNOTSV_WORKER_QUEUE = "heavy_workers"
 ANNOTATION_ENTREZ_EMAIL = get_secret("ENTREZ.email")  # Automatically set in in annotation.apps.AnnotationConfig
 ANNOTATION_ENTREZ_API_KEY = get_secret("ENTREZ.api_key")
 
-ANNOTATION_PUBMED_SEARCH_TERMS_ENABLED = False
-
 
 # These need to be able to be passed to URLS so no slashes
 CACHED_WEB_RESOURCE_CLINVAR_CITATIONS = "ClinVarCitations"
