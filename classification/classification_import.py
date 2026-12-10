@@ -183,22 +183,16 @@ def reattempt_variant_matching(user: User, queryset: QuerySet[ImportedAlleleInfo
     from classification.models.variant_resolver import VariantResolver
     qs: QuerySet[ImportedAlleleInfo] = queryset.order_by('imported_genome_build_patch_version')
     variant_matcher = VariantResolver(user=user)
-    queue_count = 0
+    with ClassificationImportRun.running("admin-variant-rematch") as import_run:
+        try:
+            for allele_info in qs:
+                if clear_existing:
+                    allele_info.hard_reset_matching_info()
+                queued = variant_matcher.queue_resolve(allele_info)
+                if queued:
+                    import_run.heartbeat()
 
-    ClassificationImportRun.record_classification_import("admin-variant-rematch")
-    try:
-        for allele_info in qs:
-            if clear_existing:
-                allele_info.hard_reset_matching_info()
-            queued = variant_matcher.queue_resolve(allele_info)
-            if queued:
-                queue_count += 1
-                if queue_count % 100 == 0:
-                    ClassificationImportRun.record_classification_import("admin-variant-rematch", queue_count)
-                    queue_count = 0
-
-        return variant_matcher.process_queue()
-    finally:
-        # got to give time for variant matching to complete, a bit hacky
-        sleep(10)
-        ClassificationImportRun.record_classification_import("admin-variant-rematch", queue_count, is_complete=True)
+            return variant_matcher.process_queue()
+        finally:
+            # got to give time for variant matching to complete, a bit hacky
+            sleep(10)

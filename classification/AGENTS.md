@@ -112,6 +112,9 @@ Gotchas:
   clinical-context recalc) is skipped and caught up on classification_imports_complete_signal
   (models/classification_import_run.py:ClassificationImportRun.ongoing_imports). A run not added to for MAX_IMPORT_AGE (5 minutes) is closed as UNFINISHED by the next import or the
   `close_abandoned_classification_import_runs_task` beat, so an abandoned run stalls that work for minutes, not until the next import.
+  Bulk work that isn't an import (relinking ImportedAlleleInfos, a backfill that saves many records) holds its own run with
+  `with ClassificationImportRun.running(identifier, notify=False) as run:` and calls `run.heartbeat()` per row, as
+  models/classification_variant_info_models.py:ImportedAlleleInfo.relink_variants does (#3010).
 - /classification/api/* holds DRF views (views/classification_view.py:ClassificationView is the model), which the login
   middleware skips so token and basic auth reach DRF's IsAuthenticated. A plain Django view under that prefix still needs a
   session login - the path exempts nothing.

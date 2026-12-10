@@ -1,6 +1,8 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import cached_property
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from django import dispatch
 from django.contrib.postgres.fields import ArrayField
@@ -12,9 +14,11 @@ from django.utils.timezone import now
 from model_utils.models import TimeStampedModel
 
 from classification.enums import ClassificationImportRunStatus, ClassificationPatchStatus
-from classification.models.classification_utils import ClassificationPatchResponse
 from classification.models.uploaded_classifications_unmapped import UploadedClassificationsUnmapped
 from eventlog.notifications import NotificationBuilder
+
+if TYPE_CHECKING:
+    from classification.models.classification_utils import ClassificationPatchResponse
 
 classification_imports_complete_signal = dispatch.Signal()
 """
@@ -33,6 +37,7 @@ re-derive) as an import run spans processes - whichever process closes the run i
 
 
 MAX_IMPORT_AGE = timedelta(minutes=5)
+HEARTBEAT_AGE = timedelta(minutes=1)  # well inside MAX_IMPORT_AGE, so a long loop is never closed as abandoned
 MAX_LAB_RECORD_IDS_ALREADY_WITHDRAWN = 1000  # row_count_already_withdrawn keeps counting past this
 
 
@@ -56,6 +61,8 @@ class ClassificationImportRun(TimeStampedModel):
     row_count_unknown = models.IntegerField(default=0)
     missing_row_count = models.IntegerField(null=True, blank=True)
     logging_version = models.IntegerField(default=0)
+    # False for internal runs (relinking after liftover etc.) which would otherwise post a pair of notifications each
+    notify = models.BooleanField(default=True)
 
     @cached_property
     def import_time(self) -> timedelta:
@@ -82,7 +89,7 @@ class ClassificationImportRun(TimeStampedModel):
     def lab_record_ids_already_withdrawn_truncated(self) -> bool:
         return self.row_count_already_withdrawn > len(self.lab_record_ids_already_withdrawn)
 
-    def increment_status(self, response: ClassificationPatchResponse):
+    def increment_status(self, response: 'ClassificationPatchResponse'):
         status = response.status
         self.row_count += 1
         if status == ClassificationPatchStatus.NEW:
@@ -103,6 +110,37 @@ class ClassificationImportRun(TimeStampedModel):
             # shouldn't happen, but it's here if we need it
             self.row_count_unknown += 1
 
+    def heartbeat(self, add_row_count: int = 1):
+        """ Counts rows done, saving at most every HEARTBEAT_AGE so a loop of any length keeps its run ongoing
+            without a write per row """
+        self.row_count += add_row_count
+        if self.modified < now() - HEARTBEAT_AGE:
+            # update_fields so a run closed by cleanup() isn't put back to ONGOING
+            self.save(update_fields=["row_count", "modified"])
+
+    @staticmethod
+    @contextmanager
+    def running(identifier: str, notify: bool = True) -> Iterator['ClassificationImportRun']:
+        """ Holds a run of its own open for the block, so the expensive per-classification signal receivers defer
+            their work, and completing it (even on error) fires classification_imports_complete_signal which catches
+            it all up in one batch. Call heartbeat() in any loop that could outlast MAX_IMPORT_AGE.
+            A run is never shared, so a nested or concurrent block can't close another's early.
+            @see classification_imports_complete_signal """
+        import_run = ClassificationImportRun.objects.create(identifier=identifier, logging_version=1, notify=notify)
+        if notify:
+            ClassificationImportRun._notify_started(identifier)
+        try:
+            yield import_run
+        finally:
+            import_run.status = ClassificationImportRunStatus.COMPLETED
+            import_run.save()
+
+    @staticmethod
+    def _notify_started(identifier: str):
+        nb = NotificationBuilder("Import started")
+        nb.add_markdown(f":golfer: Import Started {identifier}")
+        nb.send()
+
     @staticmethod
     def record_classification_import(identifier: str, add_row_count: int = 0, is_complete: bool = False) -> 'ClassificationImportRun':
         """
@@ -119,9 +157,7 @@ class ClassificationImportRun(TimeStampedModel):
 
         if not use_me:
             use_me = ClassificationImportRun(identifier=identifier, logging_version=1)
-            nb = NotificationBuilder("Import started")
-            nb.add_markdown(f":golfer: Import Started {identifier}")
-            nb.send()
+            ClassificationImportRun._notify_started(identifier)
 
         use_me.row_count += add_row_count
         if is_complete:
@@ -153,34 +189,38 @@ class ClassificationImportRun(TimeStampedModel):
 def outstanding_import_check(sender, instance: ClassificationImportRun, **kwargs):
     if instance.status != ClassificationImportRunStatus.ONGOING:
         ongoing_imports = ClassificationImportRun.ongoing_imports()
-
-        nb = NotificationBuilder("Import started")
-        emoji = ":golfer:" if instance.status == ClassificationImportRunStatus.COMPLETED else ":skunk:"
-        ongoing_message = f" ongoing imports {ongoing_imports}" if ongoing_imports else ""
-        nb.add_markdown(f"{emoji} Import {instance.get_status_display()} {instance.identifier} {instance.row_count} rows{ongoing_message if ongoing_imports else ''}")
-        # provide full details of import numbers in notification
-        if instance.row_count_new:
-            nb.add_field("New", instance.row_count_new)
-        if instance.row_count_update:
-            nb.add_field("Updated", instance.row_count_update)
-        if instance.row_count_no_change:
-            nb.add_field("No Change", instance.row_count_no_change)
-        # less likely, but still report them just in case
-        if instance.row_count_un_withdrawn:
-            nb.add_field("Un-Withdrawn", instance.row_count_un_withdrawn)
-        if instance.row_count_already_withdrawn:
-            nb.add_field("Already Withdrawn", instance.row_count_already_withdrawn)
-        if instance.row_count_withdrawn:
-            nb.add_field("Withdrawn", instance.row_count_withdrawn)
-        if instance.row_count_delete:
-            nb.add_field("Deleted", instance.row_count_delete)
-        if instance.row_count_unknown:
-            nb.add_field("Unknown", instance.row_count_unknown)
-        # and always end with
-        if instance.from_file:
-            # can only count missing rows if we're from a file and can inject last file data
-            nb.add_field("Pre-existing not in import", instance.missing_row_count)
-
-        nb.send()
+        if instance.notify:
+            _notify_finished(instance, ongoing_imports)
         if not ongoing_imports:
             classification_imports_complete_signal.send(sender=ClassificationImportRun)
+
+
+def _notify_finished(instance: ClassificationImportRun, ongoing_imports: Optional[str]):
+    nb = NotificationBuilder("Import started")
+    emoji = ":golfer:" if instance.status == ClassificationImportRunStatus.COMPLETED else ":skunk:"
+    ongoing_message = f" ongoing imports {ongoing_imports}" if ongoing_imports else ""
+    nb.add_markdown(f"{emoji} Import {instance.get_status_display()} {instance.identifier} {instance.row_count} rows{ongoing_message if ongoing_imports else ''}")
+    # provide full details of import numbers in notification
+    if instance.row_count_new:
+        nb.add_field("New", instance.row_count_new)
+    if instance.row_count_update:
+        nb.add_field("Updated", instance.row_count_update)
+    if instance.row_count_no_change:
+        nb.add_field("No Change", instance.row_count_no_change)
+    # less likely, but still report them just in case
+    if instance.row_count_un_withdrawn:
+        nb.add_field("Un-Withdrawn", instance.row_count_un_withdrawn)
+    if instance.row_count_already_withdrawn:
+        nb.add_field("Already Withdrawn", instance.row_count_already_withdrawn)
+    if instance.row_count_withdrawn:
+        nb.add_field("Withdrawn", instance.row_count_withdrawn)
+    if instance.row_count_delete:
+        nb.add_field("Deleted", instance.row_count_delete)
+    if instance.row_count_unknown:
+        nb.add_field("Unknown", instance.row_count_unknown)
+    # and always end with
+    if instance.from_file:
+        # can only count missing rows if we're from a file and can inject last file data
+        nb.add_field("Pre-existing not in import", instance.missing_row_count)
+
+    nb.send()

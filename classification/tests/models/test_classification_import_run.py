@@ -1,10 +1,13 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.db.models import F
+from django.dispatch import receiver
 from django.test import TestCase
 from django.urls import reverse
 from django.utils.timezone import now
 
+from annotation.fake_data import get_fake_annotation_version
 from classification.enums import ClassificationImportRunStatus, SubmissionSource
 from classification.models.classification import Classification
 from classification.models.classification_import_run import (
@@ -13,6 +16,10 @@ from classification.models.classification_import_run import (
     classification_imports_complete_signal,
 )
 from classification.models.classification_inserter import BulkClassificationInserter
+from classification.models.classification_variant_info_models import (
+    ImportedAlleleInfo,
+    allele_info_changed_signal,
+)
 from classification.models.uploaded_classifications_unmapped import (
     UploadedClassificationsUnmapped,
     UploadedClassificationsUnmappedStatus,
@@ -21,6 +28,9 @@ from classification.tasks.classification_import_task import (
     close_abandoned_classification_import_runs_task,
 )
 from classification.tests.models.test_utils import ClassificationTestUtils
+from eventlog.models import Event
+from snpdb.models import GenomeBuild, GenomeBuildPatchVersion
+from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
 
 
 class ClassificationImportRunAlreadyWithdrawnTest(TestCase):
@@ -78,3 +88,72 @@ class ClassificationImportRunAbandonedTest(TestCase):
         with patch.object(classification_imports_complete_signal, "send") as complete_signal:
             close_abandoned_classification_import_runs_task()
         complete_signal.assert_called_once()
+
+
+class ClassificationImportRunRunningTest(TestCase):
+    """ #3010 - work that isn't an import holds a run open so per-classification work is done once at the end """
+
+    def test_nested_run_does_not_end_outer_run(self):
+        with patch.object(classification_imports_complete_signal, "send") as complete_signal:
+            with ClassificationImportRun.running("outer"):
+                with ClassificationImportRun.running("outer"):
+                    pass
+                self.assertEqual(ClassificationImportRun.ongoing_imports(), "outer")
+                complete_signal.assert_not_called()
+            complete_signal.assert_called_once()
+        self.assertIsNone(ClassificationImportRun.ongoing_imports())
+
+    def test_run_completes_on_error(self):
+        with self.assertRaises(ValueError):
+            with ClassificationImportRun.running("fails"):
+                raise ValueError()
+        self.assertIsNone(ClassificationImportRun.ongoing_imports())
+
+    def test_heartbeat_keeps_long_run_open(self):
+        with ClassificationImportRun.running("long", notify=False) as import_run:
+            long_ago = now() - MAX_IMPORT_AGE + timedelta(seconds=30)
+            ClassificationImportRun.objects.filter(pk=import_run.pk).update(modified=long_ago)
+            import_run.refresh_from_db()
+            import_run.heartbeat()
+            ClassificationImportRun.objects.filter(pk=import_run.pk).update(modified=F("modified") - timedelta(minutes=1))
+            close_abandoned_classification_import_runs_task()
+            self.assertEqual(ClassificationImportRun.ongoing_imports(), "long")
+
+    def test_internal_run_sends_no_notifications(self):
+        with ClassificationImportRun.running("internal", notify=False):
+            pass
+        self.assertFalse(Event.objects.filter(name="Import started").exists())
+
+
+class RelinkVariantsImportRunTest(TestCase):
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        genome_build = GenomeBuild.grch37()
+        get_fake_annotation_version(genome_build)
+        patch_version = GenomeBuildPatchVersion.get_unspecified_patch_version_for(genome_build)
+        for pos in (32890572, 32890573):
+            variant = slowly_create_test_variant("13", pos, "G", "A", genome_build)
+            allele_info = ImportedAlleleInfo.objects.create(imported_genome_build_patch_version=patch_version,
+                                                            imported_g_hgvs=f"NC_000013.10:g.{pos}G>A")
+            allele_info.set_variant_and_save(matched_variant=variant)
+
+    def test_relink_defers_per_record_work_to_one_catch_up(self):
+        ongoing_during_relink = []
+
+        @receiver(allele_info_changed_signal, sender=ImportedAlleleInfo)
+        def record_ongoing(sender, allele_info, **kwargs):
+            ongoing_during_relink.append(ClassificationImportRun.ongoing_imports())
+
+        try:
+            with patch.object(classification_imports_complete_signal, "send") as complete_signal:
+                relinked = ImportedAlleleInfo.relink_variants(force_update=True)
+        finally:
+            allele_info_changed_signal.disconnect(record_ongoing, sender=ImportedAlleleInfo)
+
+        self.assertEqual(len(ongoing_during_relink), 2)
+        self.assertTrue(all(ongoing_during_relink))
+        self.assertEqual(relinked, 2)
+        complete_signal.assert_called_once()
+        self.assertIsNone(ClassificationImportRun.ongoing_imports())

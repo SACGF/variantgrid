@@ -38,6 +38,7 @@ from model_utils.models import TimeStampedModel
 from annotation.models.models import VariantTranscriptAnnotation
 from annotation.models.models_version import VariantAnnotationVersion
 from classification.enums import ImportedAlleleInfoStatus, PHGVSSource
+from classification.models.classification_import_run import ClassificationImportRun
 from genes.gene_level_strings import looks_gene_level, resolve_gene_level_string
 from genes.gene_splice import SpliceEventVariant, get_splice_event_variant
 from genes.hgvs import (
@@ -1417,25 +1418,33 @@ class ImportedAlleleInfo(TimeStampedModel):
     def relink_variants(vc_import: Optional['ClassificationImport'] = None,
                         liftover_run: Optional['LiftoverRun'] = None,
                         force_update=False,
-                        force_complete=False):
+                        force_complete=False) -> int:
         """
             Call after import/liftover as variants may not have been processed enough at the time of "set_variant"
             Updates all records that have a variant but not cached c.hgvs values or no clinical context.
+            Runs inside a ClassificationImportRun, so grouping and common filter work is done once at the end
+            rather than per record.
 
             :param vc_import: if provided only classifications associated to this import will have their values set
             :param liftover_run: if provided only records for alleles in this liftover run will be updated
             :param force_update: recalc c.hgvs etc. even if the variant hasn't changed
             :param force_complete: we've stopped attempting liftover, so mark as complete even if a build is missing
-            :return: A tuple of records now correctly set and those still outstanding
+            :return: The number of records relinked
         """
 
         relink_qs = ImportedAlleleInfo.objects.all()
+        identifier = "relink"
         if vc_import:
             relink_qs = relink_qs.filter(classification_import=vc_import)
+            identifier += f"-import-{vc_import.pk}"
 
         if liftover_run:
             relink_qs = relink_qs.filter(allele__alleleliftover__liftover=liftover_run).distinct()
+            identifier += f"-liftover-{liftover_run.pk}"
 
-        for allele_info in relink_qs:
-            allele_info.refresh_and_save(force_update=force_update, force_complete=force_complete)
-            # note that refresh_and_save will update linked classifications
+        with ClassificationImportRun.running(identifier, notify=False) as import_run:
+            for allele_info in relink_qs:
+                allele_info.refresh_and_save(force_update=force_update, force_complete=force_complete)
+                # note that refresh_and_save will update linked classifications
+                import_run.heartbeat()
+        return import_run.row_count
