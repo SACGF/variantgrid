@@ -4,6 +4,7 @@
 {% load ui_help %}
 {% load ui_utils %}
 {% load ui_tabs_builder %}
+{% load crispy_forms_tags %}
 {% block title %}Allele Import Info{% endblock %}
 {% block head %}
 {% endblock %}
@@ -81,8 +82,14 @@
                     <input type="radio" name="status" class="form-check-input" id="errors_mode" onclick="applyFilters()" {% if status == "failure" %}checked="checked"{% endif %}/>
                     <label for="errors_mode" title="Only show records that failed to resolve to an allele">Failed and/or HGVS Issue</label>
                 </div>
+                {% labelled label="Restrict to Lab" %}{% crispy lab_form form_helper.horizontal_no_labels %}{% endlabelled %}
             </div>
         </div>
 
     </div>
+    <script>
+        $('#id_lab').on("change", function() {
+            applyFilters();
+        });
+    </script>
 {% endblock %}

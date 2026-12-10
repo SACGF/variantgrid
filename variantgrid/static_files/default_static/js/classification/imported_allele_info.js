@@ -1,10 +1,19 @@
 // @ts-check
 // classification/templates/classification/imported_allele_info.html
+function getLabValue() {
+    // Lab select can use settings to be normal autocomplete (string) or multi-select autocomplete (array)
+    let labVal = $('#id_lab').val();
+    if (Array.isArray(labVal)) {
+       labVal = labVal.join(',');
+    }
+    return labVal;
+}
 function datatableFilter(data) {
     $('#imported-allele-info-datatables-filter .form-check-input').each((index, element) => {
         const $element = $(element);
         data[$element.attr('id')] = $element.is(':checked');
     });
+    data.lab = blankToNull(getLabValue());
 }
 function applyFilters() {
     $('#imported-allele-info-datatables').DataTable().ajax.reload();
