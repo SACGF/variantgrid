@@ -11,6 +11,7 @@ from django.contrib.admin import (
     TabularInline,
 )
 from django.db.models import QuerySet
+from django.db.models.expressions import OuterRef, Exists
 from django.forms import Widget
 from django.utils import timezone
 from django.utils.safestring import SafeString
@@ -1254,6 +1255,20 @@ class ImportedAlleleValidationFilter(admin.SimpleListFilter):
             return queryset.filter(**{f"latest_validation__validation_tags__{filter_path}__isnull": False})
 
 
+class ImportedAlleleLabFilter(admin.SimpleListFilter):
+    title = 'Lab'
+    parameter_name = 'lab'
+    default_value = None
+
+    def lookups(self, request, model_admin):
+        return [(lab.pk, str(lab)) for lab in sorted(Lab.objects.all())]
+
+    def queryset(self, request, queryset: QuerySet[ImportedAlleleInfo]):
+        if lab_id := self.value():
+            queryset = queryset.filter(Exists(ClassificationGrouping.objects.filter(latest_allele_info=OuterRef('pk'), lab_id=lab_id)))
+        return queryset
+
+
 @admin.register(ImportedAlleleInfo)
 class ImportedAlleleInfoAdmin(ModelAdminBasics):
     list_display = (
@@ -1274,7 +1289,8 @@ class ImportedAlleleInfoAdmin(ModelAdminBasics):
         'imported_genome_build_patch_version', 'status', 'latest_validation__confirmed',
         ImportedAlleleInfoDirtyFilter,
         MatchingOnFilter,
-        ImportedAlleleValidationFilter
+        ImportedAlleleValidationFilter,
+        ImportedAlleleLabFilter
     )
     search_fields = ('id', 'imported_c_hgvs', 'imported_g_hgvs', 'message')
     inlines = (ImportedAlleleInfoValidationInline,)

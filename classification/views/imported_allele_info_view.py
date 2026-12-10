@@ -5,7 +5,7 @@ from functools import reduce
 from typing import Optional
 
 from django.conf import settings
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404, render
 from django.utils.safestring import SafeString, mark_safe
@@ -18,12 +18,14 @@ from classification.models.classification_variant_info_models import (
     ImportedAlleleInfoValidation,
     ResolvedVariantInfo,
 )
+from classification.models.classification_grouping import ClassificationGrouping
 from genes.hgvs import HGVSComponents, HGVSDisplay, hgvs_diff_description
 from library.django_utils import get_url_from_view_path, require_superuser
 from library.django_utils.admin_utils import get_admin_url
 from library.django_utils.view_utils import render_ajax_view
 from library.utils import ExportRow, export_column
 from library.utils.diff_utils import MultiDiff, MultiDiffInput, MultiDiffOutput
+from snpdb.forms import UserLabChoiceForm
 from snpdb.models import GenomeBuild, Lab
 from snpdb.views.datatable_view import CellData, DatatableConfig, RichColumn, SortOrder
 
@@ -178,6 +180,14 @@ class ImportedAlleleInfoColumns(DatatableConfig[ImportedAlleleInfo]):
             qs = qs.filter(Q(status__in=(ImportedAlleleInfoStatus.PROCESSING, ImportedAlleleInfoStatus.MATCHED_IMPORTED_BUILD)))
         if self.get_query_param('dirty') == 'true':
             qs = qs.filter(Q(dirty_message__isnull=False))
+        if lab_id := self.get_query_param('lab'):
+            # Exists rather than a join: an allele info can be the latest of several of a lab's groupings,
+            # and a join would duplicate rows and inflate classification_count
+            qs = qs.filter(Exists(ClassificationGrouping.objects.filter(latest_allele_info=OuterRef('pk'), lab_id=lab_id)))
+
+        if lab_id := self.get_query_param('lab'):
+            qs = qs.filter(
+                Exists(ClassificationGrouping.objects.filter(latest_allele_info=OuterRef('pk'), lab_id=lab_id)))
 
         return qs
 
@@ -200,6 +210,7 @@ class ImportedAlleleInfoColumns(DatatableConfig[ImportedAlleleInfo]):
 def view_imported_allele_info(request: HttpRequest) -> Response:
     status = request.GET.get("status")
     return render(request, "classification/imported_allele_info.html", {
+        "lab_form": UserLabChoiceForm(user=request.user, default_lab=None),
         "status": status,
         "gene_level_enabled": settings.VARIANT_GENE_LEVEL_ENABLED,
     })
