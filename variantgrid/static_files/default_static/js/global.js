@@ -1549,3 +1549,10 @@ function diffToggle(e) {
 function isPhoneMode() {
     return window.innerWidth < 991.98;
 }
+
+// this function is used by the web tests making it easier to observe what the web test does
+// it's not called by VariantGrid, but it is called and is not dead code
+function setGlobalDebugMessage(message) {
+    let messageBox = $('<div>', {class: 'site-message border rounded m-2 p-2 bg-light severity-warning', html: message});
+    $('#global-debug-message').html(messageBox);
+}
