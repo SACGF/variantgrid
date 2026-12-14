@@ -29,12 +29,17 @@ if command -v uv > /dev/null; then
     fi
     echo "Installing requirements with uv"
     uv pip install "${REQUIREMENTS[@]}"
+    STATUS=$?
+    if [[ ${STATUS} -eq 0 ]]; then
+        # Drop wheels for versions we've moved past, which otherwise build up on small root volumes
+        uv cache prune || echo "uv cache prune failed - ignoring" >&2
+    fi
 else
     echo "uv not found - installing requirements with pip"
     python3 -m pip install --quiet "${REQUIREMENTS[@]}"
+    STATUS=$?
 fi
 
-STATUS=$?
 if [[ ${STATUS} -ne 0 ]]; then
     echo >&2
     echo "Installing requirements failed. To carry on without it (dependency changes in this" >&2
