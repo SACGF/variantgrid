@@ -1,6 +1,5 @@
 import logging
 import time
-from contextlib import contextmanager
 
 import pandas as pd
 from django.core.management import BaseCommand
@@ -17,20 +16,6 @@ from snpdb.models import Lab
 
 
 PROGRESS_EVERY = 500
-
-
-@contextmanager
-def _classification_import_run(identifier: str):
-    """ While a ClassificationImportRun is ongoing, the expensive classification_post_publish_signal receivers
-        (ClassificationGrouping.update_all_dirty, ClinicalContext/discordance recalc, common variant filter tasks)
-        defer their per-record work - completing the run fires classification_imports_complete_signal which
-        catches it all up in one batch. @see classification_imports_complete_signal """
-    import_run = ClassificationImportRun.record_classification_import(identifier)
-    try:
-        yield import_run
-    finally:
-        # complete even on error so records inserted before the failure still get their batch catch-up
-        ClassificationImportRun.record_classification_import(identifier, is_complete=True)
 
 
 class Command(BaseCommand):
@@ -73,7 +58,7 @@ class Command(BaseCommand):
         count = 0
         last_progress = 0
         first_batch = False
-        with _classification_import_run(f"csv_classification_inserter_{lab.group_name}") as import_run:
+        with ClassificationImportRun.running(f"csv_classification_inserter_{lab.group_name}") as import_run:
             for batch in batch_iterator(records, batch_size=50):
                 inserter = BulkClassificationInserter(user=user, force_publish=True)
                 try:

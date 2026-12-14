@@ -6,6 +6,7 @@ from classification.autopopulate_evidence_keys.evidence_from_variant import (
 )
 from classification.enums import ImportedAlleleInfoStatus, SpecialEKeys, SubmissionSource
 from classification.models.classification import Classification
+from classification.models.classification_import_run import ClassificationImportRun
 from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from library.guardian_utils import admin_bot
 from snpdb.clingen_allele import populate_clingen_alleles_for_variants
@@ -40,18 +41,18 @@ class Command(BaseCommand):
 
                 if add_clingen_allele:
                     # Patch those ClinGen alleles into the variant classifications
-                    num_added_clingen_allele = 0
                     clingen_allele_key_null = "evidence__%s__isnull" % SpecialEKeys.CLINGEN_ALLELE_ID
-                    for vc in Classification.objects.filter(variant__in=variants_qs,
-                                                            **{clingen_allele_key_null: True}):
-                        _, evidence_value, _ = get_clingen_allele_and_evidence_value_for_variant(genome_build,
-                                                                                                 vc.variant)
-                        vc.patch_value({SpecialEKeys.CLINGEN_ALLELE_ID: evidence_value},
-                                       source=SubmissionSource.VARIANT_GRID)
-                        vc.save()
-                        num_added_clingen_allele += 1
+                    with ClassificationImportRun.running(f"add-clingen-allele-{genome_build}", notify=False) as import_run:
+                        for vc in Classification.objects.filter(variant__in=variants_qs,
+                                                                **{clingen_allele_key_null: True}):
+                            _, evidence_value, _ = get_clingen_allele_and_evidence_value_for_variant(genome_build,
+                                                                                                     vc.variant)
+                            vc.patch_value({SpecialEKeys.CLINGEN_ALLELE_ID: evidence_value},
+                                           source=SubmissionSource.VARIANT_GRID)
+                            vc.save()
+                            import_run.heartbeat()
 
-                    print(f"Added {SpecialEKeys.CLINGEN_ALLELE_ID} to {num_added_clingen_allele} classifications")
+                    print(f"Added {SpecialEKeys.CLINGEN_ALLELE_ID} to {import_run.row_count} classifications")
 
     @staticmethod
     def _relink_allele_infos_missing_allele_or_build(variants_qs):
@@ -59,8 +60,8 @@ class Command(BaseCommand):
             or without the other build's variant, that nothing relinks later """
         missing_allele_or_build_q = Q(allele__isnull=True) | Q(status=ImportedAlleleInfoStatus.MATCHED_IMPORTED_BUILD)
         allele_info_qs = ImportedAlleleInfo.objects.filter(missing_allele_or_build_q, matched_variant__in=variants_qs)
-        num_relinked = 0
-        for allele_info in allele_info_qs.iterator():
-            allele_info.refresh_and_save()
-            num_relinked += 1
-        print(f"Relinked {num_relinked} imported allele infos")
+        with ClassificationImportRun.running("ensure-alleles-relink", notify=False) as import_run:
+            for allele_info in allele_info_qs.iterator():
+                allele_info.refresh_and_save()
+                import_run.heartbeat()
+        print(f"Relinked {import_run.row_count} imported allele infos")

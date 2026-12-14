@@ -8,6 +8,7 @@ from django.test.utils import CaptureQueriesContext
 
 from annotation.fake_data import get_fake_annotation_version
 from library.django_utils.django_partition import temporary_db_table
+from snpdb.common_variants import get_common_filters_in_use
 from snpdb.enums import CohortGenotypeCollectionType
 from snpdb.fake_data import create_fake_cohort, create_fake_trio
 from snpdb.models import (
@@ -129,6 +130,16 @@ class CommonVariantClassifiedTest(TestCase):
     def _partition_count(self, cgc) -> int:
         with temporary_db_table(CohortGenotype, cgc.get_partition_table()):
             return CohortGenotype.objects.filter(collection=cgc).count()
+
+    def test_filter_in_use_by_several_collections_listed_once(self):
+        """ Each filter is checked per classified variant, so a duplicate repeats the check (#3010) """
+        other_cohort = create_fake_cohort(User.objects.get(username='testuser'), self.genome_build)
+        CohortGenotypeCollection.objects.create(
+            cohort=other_cohort, cohort_version=other_cohort.version,
+            num_samples=other_cohort.cohort_genotype_collection.num_samples,
+            collection_type=CohortGenotypeCollectionType.COMMON,
+            common_filter=self.common_filter)
+        self.assertEqual(list(get_common_filters_in_use(self.genome_build)), [self.common_filter])
 
     def test_moves_genotypes_from_the_common_to_the_uncommon_partition(self):
         self.assertEqual(self._partition_count(self.common_cgc), 1)

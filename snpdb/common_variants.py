@@ -76,7 +76,8 @@ def get_classified_high_frequency_variants_qs(cgcfv: CohortGenotypeCommonFilterV
 
 
 def get_common_filters_in_use(genome_build=None) -> QuerySet[CohortGenotypeCommonFilterVersion]:
-    qs = CohortGenotypeCommonFilterVersion.objects.filter(cohortgenotypecollection__isnull=False)
+    # distinct as the join gives a row per collection - hundreds of a deployment's few filters
+    qs = CohortGenotypeCommonFilterVersion.objects.filter(cohortgenotypecollection__isnull=False).distinct()
     if genome_build:
         qs = qs.filter(genome_build=genome_build)
     return qs
