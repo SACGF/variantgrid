@@ -15,7 +15,7 @@ from classification.autopopulate_evidence_keys.evidence_from_sample_and_patient 
 from classification.enums import SpecialEKeys
 from library.guardian_utils import assign_permission_to_user_and_groups
 from patients.enums import NucleicAcid, PatientRecordMatchType, TissueStatus
-from patients.forms import ExtractionForm
+from patients.forms import ExtractionForm, SpecimenForm
 from patients.import_records import process_record
 from patients.models import (
     AmbiguousExtraction,
@@ -771,6 +771,41 @@ class TestPatientSpecimensTab(TestCase):
     def test_a_valid_row_is_saved(self):
         self._post(reference_id="2600000051")
         self.assertTrue(self.patient.specimen_set.filter(reference_id="2600000051").exists())
+
+    @override_settings(PATIENT_SPECIMEN_REFERENCE_NORMALIZER=DASHED_ACCESSION_NORMALIZER)
+    def test_another_form_of_an_existing_reference_is_rejected(self):
+        Specimen.objects.filter(pk=self.specimen.pk).update(reference_id="2600000050")  # stored as 26-000-00050
+        self.specimen.refresh_from_db()
+        response = self._post(reference_id="2600000050")
+        self.assertContains(response, "already exists")
+        self.assertEqual(self.patient.specimen_set.count(), 1)
+
+
+@override_settings(PATIENT_SPECIMEN_REFERENCE_NORMALIZER=DASHED_ACCESSION_NORMALIZER)
+class TestSpecimenForm(TestCase):
+    """ The patient is fixed by the page rather than posted, so the form checks the unique_together
+        Django skips - in the form the reference is stored in """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.patient = Patient.objects.create(first_name="SPECFORM", last_name="PATIENT")
+        Specimen.objects.create(reference_id="2600000060", patient=cls.patient)
+        cls.specimen = Specimen.objects.create(reference_id="2600000061", patient=cls.patient)
+
+    def _form(self, reference_id):
+        data = {"reference_id": reference_id, "tissue_status": TissueStatus.UNKNOWN}
+        return SpecimenForm(data, instance=self.specimen)
+
+    def test_another_specimens_reference_is_rejected(self):
+        form = self._form("2600000060")
+        self.assertFalse(form.is_valid())
+        self.assertIn("reference_id", form.errors)
+
+    def test_editing_keeps_its_own_reference(self):
+        form = self._form("2600000061")
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual("26-000-00061", form.save().reference_id)
 
 
 class TestSpecimenExtractionSearch(TestCase):
