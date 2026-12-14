@@ -895,10 +895,14 @@ class ModifiedImportedVariant(models.Model):
         return variant_qs.filter(pk__in=cls._filter_old_variant_formatted(old_variant).values("variant_id"))
 
     @classmethod
-    def get_variants_for_unnormalized_variant_any_alt(cls, variant_qs: QuerySet[Variant],
-                                                      variant_coordinate: VariantCoordinate) -> QuerySet[Variant]:
-        old_variant = cls.get_old_variant_from_variant_coordinate(variant_coordinate)
-        miv_qs = cls._filter_old_variant_formatted(old_variant, startswith=True)
+    def get_variants_for_unnormalized_locus(cls, variant_qs: QuerySet[Variant], chrom: str, position: int,
+                                            ref: Optional[str] = None) -> QuerySet[Variant]:
+        """ Variants imported from chrom:position (with ref, if given) whatever their alt, that bcftools
+            normalised elsewhere. Scoped to variant_qs as in get_variants_for_unnormalized_variant """
+        old_locus = f"{chrom}:{int(position)}:"  # trailing ':' so 1:100 doesn't match 1:1000
+        if ref:
+            old_locus += f"{ref}/"
+        miv_qs = cls._filter_old_variant_formatted(old_locus, startswith=True)
         return variant_qs.filter(pk__in=miv_qs.values("variant_id"))
 
     @classmethod

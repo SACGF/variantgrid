@@ -29,5 +29,7 @@ def get_results_from_variant_coordinate(genome_build: GenomeBuild, qs: QuerySet,
         else:
             # should we really be searching ModifiedImportVariants with any alt? or should that just happen for
             # the filter of "real" variants
-            return ModifiedImportedVariant.get_variants_for_unnormalized_variant_any_alt(qs, variant_coordinate)
+            return ModifiedImportedVariant.get_variants_for_unnormalized_locus(qs, variant_coordinate.chrom,
+                                                                               variant_coordinate.position,
+                                                                               variant_coordinate.ref)
     return results
