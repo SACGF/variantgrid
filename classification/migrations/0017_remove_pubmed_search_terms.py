@@ -15,14 +15,14 @@ def _classifications_with_key(apps):
     return Classification.objects.filter(evidence__has_key=PUBMED_SEARCH_TERMS)
 
 
-def _check_no_content_and_delete_evidence_key(apps, _schema_editor):
-    """ #2570 - nothing has written this key since 2020, so stop rather than retire one that holds data """
+def _delete_evidence_key(apps, _schema_editor):
+    """ #2570 - records with a value, note or explain keep it (as an unregistered key) for someone to fix by hand """
     attributes = {f"pst_{attr}": KT(f"evidence__{PUBMED_SEARCH_TERMS}__{attr}") for attr in ("value", "note", "explain")}
     has_content_q = reduce(or_, (Q(**{f"{alias}__gt": ""}) for alias in attributes))
     with_content_qs = _classifications_with_key(apps).alias(**attributes).filter(has_content_q)
-    if with_content := list(with_content_qs.values_list("pk", flat=True)[:20]):
-        raise ValueError(f"Classifications (first pks: {with_content}) have a '{PUBMED_SEARCH_TERMS}' value, note "
-                         "or explain - decide what to do with them before retiring the evidence key")
+    if with_content := list(with_content_qs.order_by("pk").values_list("pk", flat=True)):
+        print(f"\n{len(with_content)} classifications have a '{PUBMED_SEARCH_TERMS}' value, note or explain - these "
+              f"are kept and need manual attention: {with_content}")
 
     EvidenceKey = apps.get_model("classification", "EvidenceKey")
     EvidenceKey.objects.filter(key=PUBMED_SEARCH_TERMS).delete()
@@ -40,7 +40,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(_check_no_content_and_delete_evidence_key, reverse_code=migrations.RunPython.noop),
+        migrations.RunPython(_delete_evidence_key, reverse_code=migrations.RunPython.noop),
         ManualOperation.operation_manage(["one_off_remove_pubmed_search_terms"],
                                          test=_test_classifications_with_key),
     ]

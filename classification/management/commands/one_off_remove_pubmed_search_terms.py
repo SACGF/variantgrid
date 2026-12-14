@@ -1,6 +1,6 @@
 """
 Strips the retired `pubmed_search_terms` evidence key from Classification.evidence (#2570). The key was switched off a
-week after it was added, so the only stored values are blank fields locked by Shariant uploads ({"immutable": "api"}).
+week after it was added, so stored values are almost all blank fields locked by Shariant uploads ({"immutable": "api"}).
 A record with a value, note or explain is listed and left as is rather than losing it.
 Registered as a deploy-time ManualOperation (classification/migrations/0017_remove_pubmed_search_terms.py).
 """
@@ -41,6 +41,9 @@ class Command(BaseCommand):
         for classification in with_content_qs.select_related("lab"):
             self.stdout.write(f"{classification.pk} ({classification.lab.group_name}/{classification.lab_record_id}) has "
                               f"{PUBMED_SEARCH_TERMS} {classification.evidence[PUBMED_SEARCH_TERMS]} - left as is")
+        if num_with_content := with_content_qs.count():
+            self.stdout.write(f"{num_with_content} classifications have {PUBMED_SEARCH_TERMS} content and need manual "
+                              "attention (listed above)")
 
         blank_qs = classifications_with_key().exclude(pk__in=with_content_qs.values("pk"))
         if dry_run:
