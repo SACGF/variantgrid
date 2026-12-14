@@ -116,10 +116,13 @@ class ClinGenAllele(TimeStampedModel):
             ta = self.transcript_alleles_by_transcript.get(transcript_id)
         return ta
 
-    def get_p_hgvs(self, transcript_accession, match_version=True):
+    def get_p_hgvs(self, transcript_accession, match_version=True) -> Optional[str]:
+        """ ClinGen's protein change, if it is one - for an intronic or UTR variant its proteinEffect is a
+            nucleotide change against the protein accession (NP_000537.3:n.782+58C>A), which is no p.HGVS (#3016) """
         if ta := self._get_transcript_allele(transcript_accession, match_version):
             if protein_effect := ta.get("proteinEffect"):
-                if p_hgvs := protein_effect.get("hgvs"):
+                p_hgvs = protein_effect.get("hgvs")
+                if p_hgvs and p_hgvs.split(":", 1)[-1].startswith("p."):
                     return p_hgvs
         return None
 

@@ -386,13 +386,12 @@ class ResolvedVariantInfo(TimeStampedModel):
         return lookup
 
     def _clingen_p_hgvs(self, allow_unknown_stop: bool) -> Optional[str]:
-        """ Cached JSON only, never calls the registry. ClinGen returns NP_x:n.123+1G>A for intronic variants
-            (should be p.?) and fsTer? where the stop is computable """
+        """ Cached JSON only, never calls the registry. ClinGen returns fsTer? where the stop is computable """
         allele = self.allele_info.allele if self.allele_info else None
         if not (allele and allele.clingen_allele):
             return None
         raw = allele.clingen_allele.get_p_hgvs(self.transcript_version.accession, match_version=True)
-        if not raw or not raw.split(":", 1)[-1].startswith("p."):
+        if not raw:
             return None
         if raw.endswith("fsTer?") and not allow_unknown_stop:
             return None

@@ -249,3 +249,21 @@ class ClinGenAlleleRegistryAPIRetryTestCase(SimpleTestCase):
             list(self.api.hgvs_put(["NC_000001.10:g.100A>G"]))
         self.assertEqual(cm.exception.response_json, error)
         mock_sleep.assert_not_called()
+
+
+class ClinGenAlleleProteinHGVSTestCase(SimpleTestCase):
+    """ #3016 - ClinGen gives an intronic variant's proteinEffect as a nucleotide change """
+
+    @staticmethod
+    def _clingen_allele(protein_hgvs: str) -> ClinGenAllele:
+        transcript_allele = {"hgvs": ["NM_000546.6:c.782+58C>A"], "proteinEffect": {"hgvs": protein_hgvs}}
+        return ClinGenAllele(api_response={"transcriptAlleles": [transcript_allele]})
+
+    def test_protein_change_is_returned(self):
+        clingen_allele = self._clingen_allele("NP_000537.3:p.Arg273His")
+        self.assertEqual("NP_000537.3:p.Arg273His", clingen_allele.get_p_hgvs("NM_000546.6"))
+
+    def test_nucleotide_change_is_not_a_protein_change(self):
+        clingen_allele = self._clingen_allele("NP_000537.3:n.782+58C>A")
+        self.assertIsNone(clingen_allele.get_p_hgvs("NM_000546.6"))
+        self.assertIsNone(clingen_allele.get_p_hgvs("NM_000546.5", match_version=False))
