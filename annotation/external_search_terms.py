@@ -6,7 +6,7 @@ from genes.hgvs.hgvs_converter import HGVSException
 from genes.hgvs.hgvs_matcher import HGVSMatcher
 
 
-def _get_gene_and_terms(hgvs_matcher, vta, c_hgvs=True, extra_terms: Optional[list[str]] = None) -> tuple[str, list]:
+def _get_gene_and_terms(hgvs_matcher, vta, extra_terms: Optional[list[str]] = None) -> tuple[str, list]:
     gene_symbol = None
     if vta.gene:
         if gs := vta.gene.get_gene_symbol(vta.version.genome_build):
@@ -22,7 +22,7 @@ def _get_gene_and_terms(hgvs_matcher, vta, c_hgvs=True, extra_terms: Optional[li
         except (NotImplementedError, HGVSException):
             pass
 
-    if c_hgvs and hgvs_variant:
+    if hgvs_variant:
         # "7051G>A" | "7051G->A" | "7051G-->A" | "7051G/A"
         if hgvs_variant.mutation_type == ">":
             cdna_coords = hgvs_variant.get_cdna_coords()
@@ -92,12 +92,3 @@ def get_variant_search_terms(variant_transcripts_list: list, extra_terms: Option
     """
 
     return _get_search_terms(variant_transcripts_list, formatter='"%s"', extra_terms=extra_terms)
-
-
-def get_variant_pubmed_search_terms(variant_transcripts_list: list):
-    """ Examples:
-
-            (CFTR) AND ((Arg117His) OR (R117H))
-
-        PubMed doesn't like rsIds or c.HGVS """
-    return _get_search_terms(variant_transcripts_list, formatter='(%s)', c_hgvs=False)

@@ -38,10 +38,7 @@ from annotation.enums import (
     VariantAnnotationPipelineType,
     VEPSkippedReason,
 )
-from annotation.external_search_terms import (
-    get_variant_pubmed_search_terms,
-    get_variant_search_terms,
-)
+from annotation.external_search_terms import get_variant_search_terms
 from annotation.models.models_citations import Citation
 from annotation.models.models_version import VariantAnnotationVersion
 from annotation.models.repeat_masker import RepeatMaskerSummary
@@ -781,9 +778,6 @@ class VariantAnnotation(AbstractVariantAnnotation):
         if self.dbsnp_rs_id:
             extra_terms.append(self.dbsnp_rs_id)
         return get_variant_search_terms(self.transcript_annotation, extra_terms=extra_terms)
-
-    def get_pubmed_search_terms(self):
-        return get_variant_pubmed_search_terms(self.transcript_annotation)
 
     @property
     def gnomad_sv_overlap(self) -> list[dict]:

@@ -31,16 +31,6 @@
                     {% endif %}
                 {% endwith %}
             {% endlabelled %}
-            {% if annotation_pubmed_search_terms_enabled %}
-                {% labelled id='pubmed_search_terms' label='PubMed Search' hint="tiny" %}
-                    {% with pubmed_search_term=variant_annotation.get_pubmed_search_terms %}
-                        {% if pubmed_search_term %}
-                            <a target="_blank" class='hover-link' href="https://pubmed.ncbi.nlm.nih.gov/?term={{pubmed_search_term}}"><span class="search-terms-short">{{ pubmed_search_term|truncatechars:30 }}</span><span class="search-terms-full" style="display: none">{{ pubmed_search_term }}</span></a>
-                            {% if pubmed_search_term|length > 30 %}<a href="javascript:void(0)" class="search-terms-toggle small text-secondary">show all</a>{% endif %}
-                        {% endif %}
-                    {% endwith %}
-                {% endlabelled %}
-            {% endif %}
         </div>
     </div>
 </div>

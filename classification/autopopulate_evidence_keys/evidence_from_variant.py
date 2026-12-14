@@ -477,8 +477,6 @@ def get_evidence_fields_from_preferred_transcript(
             data[SpecialEKeys.PHYLOP] = get_set_fields_summary(transcript_data, phylop_dict, phylop_dict)
             if variant_annotation := vts.variant_annotation:
                 data[SpecialEKeys.SEARCH_TERMS] = variant_annotation.get_search_terms()
-                if settings.ANNOTATION_PUBMED_SEARCH_TERMS_ENABLED:
-                    data[SpecialEKeys.PUBMED_SEARCH_TERMS] = variant_annotation.get_pubmed_search_terms()
         except:
             log_traceback()
 
