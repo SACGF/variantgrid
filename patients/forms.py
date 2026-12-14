@@ -1,6 +1,6 @@
 from dal import forward
 from django import forms
-from django.forms.models import inlineformset_factory, modelform_factory, modelformset_factory
+from django.forms.models import inlineformset_factory, modelformset_factory
 from django.forms.widgets import Textarea, TextInput
 
 from library.django_utils.autocomplete_utils import ModelSelect2
@@ -137,10 +137,19 @@ class PatientSearchForm(forms.Form):
                                                          attrs={'data-placeholder': 'Patient...'}))
 
 
+class SpecimenReferenceForm(forms.ModelForm):
+    """ Specimen.save stores reference_id in its canonical form, so the uniqueness check has to see that form
+        too - otherwise a collapsed '2312345678' passes as new and the save collides with '23-123-45678' """
+
+    def clean_reference_id(self):
+        return Specimen.normalize_reference_id(self.cleaned_data['reference_id'])
+
+
 # Tissue has no way to be created yet (#1747), so both editors here leave out a dropdown that
 # could only ever be empty
 PatientSpecimenFormSet = inlineformset_factory(Patient,
                                                Specimen,
+                                               form=SpecimenReferenceForm,
                                                can_delete=True,
                                                exclude=['external_pk', 'tissue'],
                                                widgets={'name': TextInput(),
@@ -154,13 +163,30 @@ PatientSpecimenFormSet = inlineformset_factory(Patient,
 
 # The specimen/extraction pages edit the same fields as the patient tabs' formsets - the tabs stay the
 # bulk editor, external_pk is the tracking system's identity so both show it read only beside the form
-SpecimenForm = modelform_factory(Specimen,
-                                 exclude=['external_pk', 'patient', 'tissue'],
-                                 widgets={'description': TextInput(),
-                                          'reference_id': TextInput(),
-                                          'collected_by': TextInput(),
-                                          'collection_date': NativeDateInput(),
-                                          'received_date': NativeDateInput()})
+class SpecimenForm(SpecimenReferenceForm):
+    """ Edits a specimen you already have in hand, so patient isn't a field - which is why the
+        unique_together it takes part in is checked below """
+
+    class Meta:
+        model = Specimen
+        fields = ['reference_id', 'description', 'collected_by', 'collection_date', 'received_date',
+                  'tissue_status', '_age_at_collection_date']
+        widgets = {'description': TextInput(),
+                   'reference_id': TextInput(),
+                   'collected_by': TextInput(),
+                   'collection_date': NativeDateInput(),
+                   'received_date': NativeDateInput()}
+
+    def clean(self):
+        cleaned_data = super().clean()
+        # Django skips a unique_together whose fields the form leaves out, so a clash would otherwise
+        # only surface as an IntegrityError
+        if reference_id := cleaned_data.get('reference_id'):
+            clash = Specimen.objects.filter(patient=self.instance.patient_id,
+                                            reference_id=reference_id).exclude(pk=self.instance.pk)
+            if clash.exists():
+                self.add_error('reference_id', "This patient already has a specimen with this reference.")
+        return cleaned_data
 
 
 class ExtractionForm(forms.ModelForm):
