@@ -22,6 +22,7 @@ from snpdb.tests.utils.vcf_testing_utils import (
     slowly_create_test_variant,
     slowly_create_test_variant_from_coordinate,
 )
+from upload.models.models import ModifiedImportedVariant
 from variantopedia.signals.variant_search import (
     _alt_description,
     _alt_mismatch_message,
@@ -29,6 +30,8 @@ from variantopedia.signals.variant_search import (
     search_variant_id,
     search_variant_label_abbreviated,
     search_variant_label_span,
+    search_variant_locus_no_ref,
+    search_variant_locus_with_ref,
     yield_search_variant_match,
 )
 
@@ -183,3 +186,37 @@ class VariantLabelSearchTestCase(TestCase):
     def test_span_matches_symbolic_variant_ending_there(self):
         self.assertEqual(self._found(search_variant_label_span, "chr3:6000-7000"), {self.deletion.pk})
         self.assertEqual(self._found(search_variant_label_span, "GATA2, RPN1 chr3:6000-8000"), {self.duplication.pk})
+
+
+@override_settings(SEARCH_VARIANT_REQUIRE_CLASSIFICATION_FOR_NON_ADMIN=True)
+class LocusSearchNormalisedOnImportTestCase(TestCase):
+    """ A locus search also finds variants imported at that locus that bcftools normalised elsewhere (#3014) """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_superuser(username="locus_normalised_admin")
+        cls.user = User.objects.create_user(username="locus_normalised_non_admin")
+        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        get_fake_annotation_version(cls.grch37)
+        cls.at_locus = slowly_create_test_variant("3", 7000, "G", "T", cls.grch37)
+        cls.normalised = slowly_create_test_variant("3", 7001, "AC", "A", cls.grch37)
+        ModifiedImportedVariant.objects.create(variant=cls.normalised, old_variant_formatted="3:7000:GAC/GA")
+
+    def _results(self, user, receiver, search_string) -> dict[int, SearchResult]:
+        search_input = SearchInput(user=user, search_string=search_string, genome_build_preferred=self.grch37)
+        return {result.preview.obj.pk: result for result in receiver.search(search_input).results}
+
+    def test_locus_finds_variant_normalised_from_it(self):
+        results = self._results(self.admin, search_variant_locus_no_ref, "3:7000")
+        self.assertEqual(set(results), {self.at_locus.pk, self.normalised.pk})
+        self.assertTrue(any(m.substituted for m in results[self.normalised.pk].messages))
+        self.assertFalse(any(m.substituted for m in results[self.at_locus.pk].messages))
+        self.assertFalse(self._results(self.admin, search_variant_locus_no_ref, "3:700"))
+
+    def test_locus_with_ref_finds_variant_normalised_from_it(self):
+        results = self._results(self.admin, search_variant_locus_with_ref, "3:7000 GAC")
+        self.assertEqual(set(results), {self.normalised.pk})
+
+    def test_hidden_variant_not_found_via_import(self):
+        self.assertFalse(self._results(self.user, search_variant_locus_no_ref, "3:7000"))
+        self.assertFalse(self._results(self.user, search_variant_locus_with_ref, "3:7000 GAC"))

@@ -121,16 +121,18 @@ class TestModifiedImportedVariantLongValueLookup(TestCase):
         variants = ModifiedImportedVariant.get_variants_for_unnormalized_variant(Variant.objects.all(), vc)
         self.assertEqual(list(variants), [self.variant2])
 
-    def test_any_alt_lookup(self):
-        vc = VariantCoordinate(chrom="1", position=100, ref=self.long_ref, alt="")
-        variants = ModifiedImportedVariant.get_variants_for_unnormalized_variant_any_alt(Variant.objects.all(), vc)
+    def test_locus_lookup(self):
+        variants = ModifiedImportedVariant.get_variants_for_unnormalized_locus(Variant.objects.all(), "1", 100,
+                                                                               self.long_ref)
         self.assertEqual(set(variants), {self.variant1, self.variant2})
+        variants = ModifiedImportedVariant.get_variants_for_unnormalized_locus(Variant.objects.all(), "1", 10)
+        self.assertFalse(variants.exists())
 
     def test_search_fallback_stays_inside_searched_variants(self):
         hidden_variant2_qs = Variant.objects.exclude(pk=self.variant2.pk)
         vc = VariantCoordinate(chrom="1", position=100, ref=self.long_ref, alt="T")
         self.assertFalse(get_results_from_variant_coordinate(self.grch37, hidden_variant2_qs, vc).exists())
-        vc_any_alt = VariantCoordinate(chrom="1", position=100, ref=self.long_ref, alt="")
+        vc_any_alt = VariantCoordinate(chrom="1", position=100, ref=self.long_ref, alt="G")
         any_alt = get_results_from_variant_coordinate(self.grch37, hidden_variant2_qs, vc_any_alt, any_alt=True)
         self.assertEqual(list(any_alt), [self.variant1])
 

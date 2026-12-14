@@ -60,6 +60,7 @@ from snpdb.whole_chromosome_variants import (
     WHOLE_CHROMOSOME_SEARCH_PATTERN,
     parse_whole_chromosome_search,
 )
+from upload.models.models import ModifiedImportedVariant
 
 COSMIC_PATTERN = re.compile(r"^(COS[VM])[0-9]{3,}$", re.IGNORECASE)
 
@@ -190,6 +191,20 @@ def variant_cosmic_search(search_input: SearchInputInstance):
             yield SearchResult(preview=preview, messages=messages)
 
 
+def _yield_variants_normalised_from_locus(variants_qs: QuerySet[Variant], found_qs: QuerySet[Variant], chrom: str,
+                                          position: str, ref: Optional[str] = None) -> Iterable[SearchResult]:
+    """ Variants imported at the searched locus that bcftools moved elsewhere (eg trimming a padding base),
+        other than those already found there """
+    locus = f"{chrom}:{position}"
+    if ref:
+        locus += f" {ref}"
+    message = SearchMessage(f'A VCF record at "{locus}" was normalised to this variant during import',
+                            LogLevel.WARNING, substituted=True)
+    normalised_qs = ModifiedImportedVariant.get_variants_for_unnormalized_locus(variants_qs, chrom, position, ref)
+    for variant in normalised_qs.exclude(pk__in=found_qs.values("pk")):
+        yield SearchResult(variant.preview, messages=[message])
+
+
 @search_receiver(
     search_type=Variant,
     pattern=LOCUS_NO_REF_PATTERN,
@@ -203,10 +218,13 @@ def search_variant_locus_no_ref(search_input: SearchInputInstance):
     for genome_build in search_input.genome_builds:
         chrom, position = search_input.match.groups()
         chrom = format_chrom(chrom, genome_build.reference_fasta_has_chr)
-        yield get_visible_variants(search_input, genome_build).filter(
+        variants_qs = get_visible_variants(search_input, genome_build)
+        position_qs = variants_qs.filter(
             locus__contig__name=chrom,
             locus__position=position
         )
+        yield position_qs
+        yield from _yield_variants_normalised_from_locus(variants_qs, position_qs, chrom, position)
 
 
 @search_receiver(
@@ -228,8 +246,10 @@ def search_variant_locus_with_ref(search_input: SearchInputInstance):
             locus__position=position,
         )
         ref_qs = position_qs.filter(locus__ref__seq=ref)
-        if ref_qs.exists():
+        normalised_from_locus = list(_yield_variants_normalised_from_locus(variants_qs, ref_qs, chrom, position, ref))
+        if normalised_from_locus or ref_qs.exists():
             yield from ref_qs
+            yield from normalised_from_locus
         else:
             for v in position_qs:
                 ref_messages = [
