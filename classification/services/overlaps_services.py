@@ -971,7 +971,7 @@ class OverlapsSummary:
         qs = qs.annotate(skew_status=Subquery(
                 OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
                     overlap=OuterRef('pk')
-                ).annotate(max_status=Max('next_step')).values_list('max_status')[:1]
+                ).annotate(max_status=Max('next_step')).order_by('-next_step').values_list('max_status')[:1]
             ))
         qs = qs.filter(skew_status__isnull=False)
 

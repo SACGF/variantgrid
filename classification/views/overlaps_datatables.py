@@ -153,8 +153,6 @@ class OverlapColumns(DatatableConfig[ClassificationGrouping]):
             except ValueError:
                 pass
 
-
-
         next_step = self.get_query_param("skew_status")
 
         # only ONC PATH for now
@@ -168,41 +166,36 @@ class OverlapColumns(DatatableConfig[ClassificationGrouping]):
             lab_filter_q = Q(contribution__classification_grouping__lab__in=self.lab_picker.lab_ids) & Q(
                 contribution__contribution_status=OverlapContributionStatus.CONTRIBUTING)
 
+        apply_next_step_filter = False
         if next_step == _SpecialNextStep.SOLVED:  # solved overlaps
             qs = qs.filter(
                 Q(overlap_max_ever_status__gte=OverlapStatus.MAJOR_DIFFERENCES,
                   overlap_status__lt=OverlapStatus.MAJOR_DIFFERENCES) |
                 Q(overlap_override_status__ne=OverlapOverrideStatus.NO_OVERRIDE))
             qs = qs.filter(overlap_status__gte=OverlapStatus.SINGLE_SUBMITTER)
-            qs = qs.annotate(skew_status=Subquery(
-                OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
-                    overlap=OuterRef('pk')
-                ).annotate(max_status=Max('next_step')).values_list('max_status')[:1]
-            ))
         elif next_step == _SpecialNextStep.ALL_OVERLAPS or next_step == _SpecialNextStep.SOMATIC_CLIN_SIG:  # show all overlaps (don't care about next step)
             qs = qs.filter(overlap_status__gt=OverlapStatus.SINGLE_SUBMITTER)
-            qs = qs.annotate(skew_status=Subquery(
-                OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
-                    overlap=OuterRef('pk')
-                ).annotate(max_status=Max('next_step')).values_list('max_status')[:1]
-            ))
         elif next_step == _SpecialNextStep.VUS:  # V for VUS (don't care about next step)
             qs = qs.filter(overlap_status__gt=OverlapStatus.SINGLE_SUBMITTER, all_vus=True)
-            qs = qs.annotate(skew_status=Subquery(
-                OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
-                    overlap=OuterRef('pk')
-                ).annotate(max_status=Max('next_step')).values_list('max_status')[:1]
-            ))
         else:
             # only look at discordant overlaps
             qs = qs.filter(overlap_status__gte=OverlapStatus.TIER_1_VS_TIER_2_DIFFERENCES).filter(
                 overlap_override_status=OverlapOverrideStatus.NO_OVERRIDE)
             # filter based on overlap skew
+            apply_next_step_filter=True
+
+        if not apply_next_step_filter:
+            qs = qs.annotate(skew_status=Subquery(
+                OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
+                    overlap=OuterRef('pk')
+                ).annotate(max_status=Max('next_step')).order_by('-next_step').values_list('max_status')[:1]
+            ))
+        else:
             qs = qs.annotate(skew_status=Subquery(
                 OverlapContributionNextStep.objects.filter(lab_filter_q).filter(
                     overlap=OuterRef('pk'),
                     next_step__in=self.triage_next_step_filter
-                ).annotate(max_status=Max('next_step')).values_list('max_status')[:1]
+                ).annotate(max_status=Max('next_step')).order_by('-next_step').values_list('max_status')[:1]
             ))
 
         # Make sure the skews exist
