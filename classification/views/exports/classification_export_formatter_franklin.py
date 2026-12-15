@@ -23,6 +23,7 @@ from classification.views.exports.classification_export_formatter import (
     ClassificationExportFormatter,
 )
 from classification.views.exports.classification_export_utils import CHGVSData
+from genes.hgvs import HGVSComponents
 from library.django_utils import get_url_from_view_path
 from library.utils import ExportRow, export_column
 from ontology.models import OntologyTerm
@@ -43,7 +44,7 @@ class FranklinExportRow(ExportRow):
         self.mode = mode
 
     @cached_property
-    def c_hgvs_obj(self):
+    def c_hgvs_obj(self) -> HGVSComponents:
         return self.data.chgvs
 
     @export_column("Gene")
@@ -56,7 +57,7 @@ class FranklinExportRow(ExportRow):
 
     @export_column("DNA")
     def dna(self):
-        return self.c_hgvs_obj.nomen
+        return str(self.c_hgvs_obj)
 
     # don't need to provide Chromosome, Position, Ref or Alt when gene, transcript and DNA are provided
 
