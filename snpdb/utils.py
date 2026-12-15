@@ -6,7 +6,8 @@ from django.contrib.auth.models import Group, User
 from django.http import Http404
 
 from email_manager.models import EmailLog
-from eventlog.notifications import NotificationBuilder, send_notification
+from eventlog.notifications import NotificationBuilder, send_notification, slack_bot_username
+from library.django_utils import get_url_from_view_path
 from library.utils import empty_to_none
 from snpdb.models import GenomeBuild, Lab, Tag, TagConfigCollection, UserSettings
 
@@ -47,13 +48,16 @@ class LabNotificationBuilder(NotificationBuilder):
         base_text = super().as_text()
         return f"Hello {settings.SITE_NAME} User from {self.lab},\n\n{base_text}\n\nThanks,\nThe {settings.SITE_NAME} Team."
 
+    def as_slack(self) -> list:
+        # A lab's webhook belongs to a Slack app, which ignores send_notification's username, so say who sent it (#3020)
+        site_link = f"<{get_url_from_view_path('/')}|{slack_bot_username()}>"
+        sender = {"type": "context", "elements": [{"type": "mrkdwn", "text": f"From {site_link} for {self.lab}"}]}
+        return [sender, *super().as_slack()]
+
     def send(self):
         self.sent = True
         if slack_web_hook := empty_to_none(self.lab.slack_webhook):
             # send to lab's external slack
-            # if settings.DEBUG:
-            #    self.blocks.insert(0, NotificationBuilder.HeaderBlock(f":hospital: Notification for {self.lab.name}"))
-
             send_notification(message=self.message, blocks=self.as_slack(), slack_webhook_url=slack_web_hook)
 
         if self.notification_type == LabNotificationBuilder.NotificationType.SLACK_ONLY:
