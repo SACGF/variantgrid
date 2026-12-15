@@ -86,13 +86,14 @@ class OverlapServices:
     def update_classification_grouping_overlap_contribution(
             classification_grouping: 'ClassificationGrouping',
             migration: bool = False,
-            recalc_overlaps: bool = True):
+            recalc_overlaps: Optional[bool] = None):
         """
         Assigns the classification grouping to an Overlap (if the grouping should belong to an overlap).
         No need to call save() after
         :param classification_grouping: The classification grouping to assign to an overlap
         :param migration: Are we doing this as a migration and need to calculate some history, otherwise acts live
-        :param recalc_overlaps: If true update the overlaps right after this update
+        :param recalc_overlaps: If true update the overlaps right after this update, if blank will update overlaps IF
+        there was a change to the classification grouping
         """
 
         if not classification_grouping.testing_context.is_valid_for_overlap:
@@ -132,21 +133,39 @@ class OverlapServices:
                     audit_context["timestamp"] = lastest_modification.created
 
             overlap_contribution: OverlapContribution
-            created: bool
-            with set_extra_data(audit_context):
-                overlap_contribution, created = OverlapContribution.objects.update_or_create(
-                    source=OverlapEntrySourceTextChoices.CLASSIFICATION,
-                    allele=classification_grouping.allele,
-                    classification_grouping=classification_grouping,
-                    testing_context_bucket=classification_grouping.testing_context,
-                    tumor_type_category=classification_grouping.tumor_type_category,
-                    value_type=value_type,
-                    defaults={
-                        "value": value,
-                        "contribution_status": contribution,
-                        "effective_date": effective_date.to_dict()
-                    }
-                )
+            created: bool = False
+            effective_date_dict = effective_date.to_dict()
+
+            # Because OveralpContribution
+            with transaction.atomic():
+                if not OverlapContribution.objects.filter(
+                        source=OverlapEntrySourceTextChoices.CLASSIFICATION,
+                        allele=classification_grouping.allele,
+                        classification_grouping=classification_grouping,
+                        testing_context_bucket=classification_grouping.testing_context,
+                        tumor_type_category=classification_grouping.tumor_type_category,
+                        value_type=value_type,
+                        value=value,
+                        contribution_status=contribution,
+                        effective_date=effective_date_dict
+                ).exists():
+                    with set_extra_data(audit_context):
+                        overlap_contribution, created = OverlapContribution.objects.update_or_create(
+                            source=OverlapEntrySourceTextChoices.CLASSIFICATION,
+                            allele=classification_grouping.allele,
+                            classification_grouping=classification_grouping,
+                            testing_context_bucket=classification_grouping.testing_context,
+                            tumor_type_category=classification_grouping.tumor_type_category,
+                            value_type=value_type,
+                            defaults={
+                                "value": value,
+                                "contribution_status": contribution,
+                                "effective_date": effective_date_dict
+                            }
+                        )
+                    if recalc_overlaps is None:
+                        recalc_overlaps = True
+
             if created:
                 OverlapServices._link_overlap_contribution(overlap_contribution)
                 # make sure this is added to or creates the relevant overlaps
