@@ -761,6 +761,7 @@ VARIANTGRID_VERSION = Git(BASE_DIR).version(VARIANTGRID_MAJOR_VERSION)
 GIT_HASH = Git(BASE_DIR).hash
 SITE_SHORT_NAME = "VG"  # Prefixes page titles, where there's no room for the full name
 SITE_DESCRIPTION = "VariantGrid - genomic variant curation and classification platform"
+SITE_SOCIAL_IMAGE = None  # static path of a 1200x630 image shown when a link is shared (og:image / twitter:image)
 
 # TODO instead of make settings for admin and non-admin enabled searches, have a search value that can be
 # DISABLED, ADMIN_ONLY, ENABLED

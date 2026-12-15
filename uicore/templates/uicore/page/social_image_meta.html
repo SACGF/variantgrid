@@ -1,0 +1,10 @@
+{% load static %}{% comment %}
+twitter:card and the shared-link image, in the <head> of every base template. Crawlers need the image as an absolute URL.
+{% endcomment %}{% if site_social_image %}{% static site_social_image as image_path %}
+<meta name="twitter:card" content="summary_large_image">
+<meta property="og:image" content="{{ request.scheme }}://{{ request.get_host }}{{ image_path }}">
+<meta property="og:image:alt" content="{{ site_name }}">
+<meta name="twitter:image" content="{{ request.scheme }}://{{ request.get_host }}{{ image_path }}">
+{% else %}
+<meta name="twitter:card" content="summary">
+{% endif %}

@@ -151,6 +151,7 @@ ANNOTATION[BUILD_GRCH38].update({
 })
 
 SITE_DESCRIPTION = "Shariant - Australian Genomics Variant Curation sharing project."
+SITE_SOCIAL_IMAGE = "images/shariant_card.png"
 LOGIN_REDIRECT_URL = '/classification/dashboard'
 LOGO_VIEW_NAME = "classification_dashboard"
 
