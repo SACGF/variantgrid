@@ -2207,6 +2207,10 @@ div.background-image {
   animation: fadeInOpacity ease-out 1s;
 }
 
+.input-error {
+  animation: fadeInOpacity ease-out 1s;
+}
+
 .hidden {
   display: none;
 }
