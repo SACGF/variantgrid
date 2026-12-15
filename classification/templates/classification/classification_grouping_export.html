@@ -69,7 +69,7 @@
                         <br/>
                     {% endfor %}
                 </div>
-                <div id="custom-lab-warning" class="mt-1" style="display: none">{{ 'W' | severity_icon }} At least one lab must be selected.</div>
+                <div id="custom-lab-warning" class="mt-1" style="display: none">{{ 'E' | severity_icon }} At least one lab must be selected.</div>
             {% end_ui_register_tab_embedded %}
             {% ui_render_tabs tab_set="lab-selection" mode="pills" %}
         {% endlabelled %}
@@ -77,18 +77,18 @@
 
         {% labelled label="Allele Origin" %}
             {% allele_origin_toggle show_label=False %}
-            <div id="franklin-allele-origin-warning" style="display: none">{{ 'W' | severity_icon }} Franklin exports must be set to Germline only for now.</div>
+            <div id="franklin-allele-origin-warning" style="display: none">{{ 'E' | severity_icon }} Franklin exports must be set to Germline only for now.</div>
         {% endlabelled %}
 
         {% labelled label="Rows per File" %}
             <input class="form-control" id="rows_per_file" type="number" value="" placeholder="Unlimited"/>
-            <div id="rows-per-file-warning" style="display: none" class="mt-2">{{ 'W' | severity_icon }} Minimum of 100 rows per file.</div>
+            <div id="rows-per-file-warning" style="display: none" class="mt-2">{{ 'E' | severity_icon }} Minimum of 100 rows per file.</div>
             <div class="text-muted mt-1">Set this to a value to download a zip of the export broken into files, where no file exceeds that many rows. Min 100</div>
         {% endlabelled %}
 
         {% labelled label="Since" %}
             <input class="form-control" id="since" type="text" value="" placeholder="YYYY-MM-DD or <number of days>"/>
-            <div id="since-warning" style="display: none" class="mt-1">{{ 'W' | severity_icon }} Since must be a past date in the format YYYY-MM-DD or the number 0 or larger (days ago)</div>
+            <div id="since-warning" style="display: none" class="mt-1">{{ 'E' | severity_icon }} Since must be a past date in the format YYYY-MM-DD or the number 0 or larger (days ago)</div>
             <div class="text-muted mt-1">Only download the records that have changed since this date, or this many days ago.</div>
         {% endlabelled %}
         <hr/>
@@ -174,6 +174,7 @@
 
         {% labelled label="Download" %}
             <a id="download-link" href="" target="_blank" class="download-link">Download</a>
+            <div id="download-warning">{{ 'W' | severity_icon}} Please fix any errors above to perform the download</div>
         {% endlabelled %}
 
         {% comment %}
