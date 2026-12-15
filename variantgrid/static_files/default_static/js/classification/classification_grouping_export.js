@@ -36,16 +36,27 @@ function verifyDate(dateStr) {
     return false;
 }
 
+function show_error($selector) {
+    $selector.show();
+    if (!$selector.hasClass('input-error')) {
+        $selector.addClass('input-error');
+    }
+}
+function hide_error($selector) {
+    $selector.hide();
+    $selector.removeClass('input-error');
+}
+
 function updateLink() {
     const params = {};
 
     let labSelectionTab = $('#lab-selection .nav-link.active').attr('id');
     labSelectionTab = labSelectionTab.substring(1, labSelectionTab.length - 4); // drop off leading t and trailing -lab
 
-    $("#custom-lab-warning").hide();
-    $("#franklin-allele-origin-warning").hide();
-    $("#rows-per-file-warning").hide();
-    $("#since-warning").hide();
+    hide_error($("#custom-lab-warning"));
+    hide_error($("#franklin-allele-origin-warning"));
+    hide_error($("#rows-per-file-warning"));
+    hide_error($("#since-warning"));
 
     let error = false;
 
@@ -55,7 +66,7 @@ function updateLink() {
             labGroupNames.push($(value).attr('id'));
         });
         if (labGroupNames.length == 0) {
-            $("#custom-lab-warning").show();
+            show_error($("#custom-lab-warning"));
             error = true;
         }
         labSelectionTab = labGroupNames.join(',');
@@ -66,12 +77,12 @@ function updateLink() {
     if (rowsPerFile && rowsPerFile.trim().length > 0) {
         try {
             if (parseInt(rowsPerFile, 10) < 100) {
-                $("#rows-per-file-warning").show();
+                show_error($("#rows-per-file-warning"));
                 error = true;
             }
             params.rows_per_file = rowsPerFile;
         } catch (err) {
-             $("#rows-per-file-warning").show();
+             show_error($("#rows-per-file-warning"));
              error = true;
         }
     }
@@ -79,7 +90,7 @@ function updateLink() {
     const since = $('#since').val();
     if (since && since.trim().length > 0) {
         if (!verifyDate(since)) {
-            $("#since-warning").show();
+            show_error($("#since-warning"));
             error = true;
         }
         params.since = `${since}`;
@@ -99,7 +110,7 @@ function updateLink() {
     } else if (formatTab === 'franklin') {
         params.genome_build = $('input[name=franklin_genome_build]:checked').val();
         if (params.allele_origin !== "G") {
-            $("#franklin-allele-origin-warning").show();
+            show_error($("#franklin-allele-origin-warning"));
             clearLinks();
             return;
         }
@@ -116,14 +127,18 @@ function updateLink() {
     } else {
         const directLink = `${groupingExportBaseUrl}${paramString}`;
         const redirectLink = `${groupingExportRedirectUrl}${paramString}`
+        $('#download-link').css('display', 'block');
         $('#download-link').attr('href', redirectLink).text(redirectLink);
         $('#direct-link').attr('href', directLink).text(directLink);
+
+        hide_error($('#download-warning'));
     }
 }
 
 function clearLinks() {
-    $('#download-link').attr('href', '#').text('-');
-    $('#direct-link').attr('href', '#').text('-');
+    show_error($('#download-warning'));
+    $('#download-link').css('display', 'none').text('');
+    $('#direct-link').attr('href', '#').text('');
 }
 
 function setCustomLabSelection(checked) {
