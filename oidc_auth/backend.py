@@ -191,7 +191,7 @@ class VariantGridOIDCAuthenticationBackend(OIDCAuthenticationBackend):
 def provider_logout(request) -> str:
     oidc_logout = import_from_settings("KEY_CLOAK_PROTOCOL_BASE", "") + "/logout"
     if redirect := import_from_settings("LOGOUT_REDIRECT_URL", ""):
-        if oidc_id_token := request.session["oidc_id_token"]:
+        if oidc_id_token := request.session.get("oidc_id_token"):
             oidc_logout += "?" + urlencode({
                 "id_token_hint": oidc_id_token,
                 "post_logout_redirect_uri": redirect
