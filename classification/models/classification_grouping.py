@@ -477,13 +477,15 @@ class ClassificationGrouping(TimeStampedModel):
             self.pathogenic_difference = pathogenic_difference
             self.somatic_difference = somatic_difference
 
-            all_term_stubs: list[ClassificationGroupingSearchTermStub] = []
+            all_terms: list[ClassificationGroupingSearchTermStub] = []
             term_stubs: Optional[Iterable[ClassificationGroupingSearchTermStub]]
             for _, term_stubs in classification_grouping_search_term_signal.send(sender=ClassificationGrouping, grouping=self):
                 if term_stubs:
-                    all_term_stubs += [ts.to_search_term(grouping=self) for ts in term_stubs]
-            ClassificationGroupingSearchTerm.objects.filter(grouping=self).delete()
-            ClassificationGroupingSearchTerm.objects.bulk_create(all_term_stubs, ignore_conflicts=True, unique_fields=["grouping", "term", "term_type"])
+                    all_terms += [ts.to_search_term(grouping=self) for ts in term_stubs]
+            all_terms_created_or_updated = ClassificationGroupingSearchTerm.objects.bulk_create(
+                all_terms,
+                update_conflicts=True, update_fields=["extra"], unique_fields=["grouping", "term", "term_type"])
+            ClassificationGroupingSearchTerm.objects.filter(grouping=self).exclude(pk__in=[st.pk for st in all_terms_created_or_updated]).delete()
 
             if previous_summary and previous_summary != new_summary:
                 classification_grouping_summary_signal.send(sender=ClassificationGrouping, instance=self, old_summary=previous_summary, new_summary=new_summary)
