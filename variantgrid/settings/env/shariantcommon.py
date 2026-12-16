@@ -399,3 +399,5 @@ CLASSIFICATION_DOWNLOADABLE_FIELDS = set([
 ])
 CLASSIFICATION_FRANKLIN_EXPORT_TAGS = "Shariant"
 USER_AWARDS_BADGES_ENABLED = False  # Shariant keeps its admin-given kudos, not the computed badges
+
+CLASSIFICATION_GRID_SHOW_PHGVS = False  # Will re-enable after testing
