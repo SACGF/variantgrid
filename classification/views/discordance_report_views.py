@@ -306,6 +306,12 @@ class DiscordanceReportTemplateData:
     def review(self) -> Review:
         return self.report.reviews_all().first()
 
+    @property
+    def user_can_view_report(self) -> bool:
+        if review := self.review:
+            return review.can_view(self.user)
+        return False
+
     @cached_property
     def row_data(self) -> DiscordanceReportRowData:
         return DiscordanceReportRowData(discordance_report=self.report, perspective=LabPickerData.for_user(self.user))

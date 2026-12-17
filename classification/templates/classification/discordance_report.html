@@ -177,8 +177,12 @@
         <div id="discordance-report-multi-lab-discussion" class="mt-4">
             <h4>Step 2: Multi-Lab Discussion</h4>
             {% if data.review %}
+                {% if data.user_can_view_report %}
                 <div data-toggle="ajax" href="{% url 'review_detail' data.review.pk %}?show_source_object=false&edit=true"></div>
                 {% if data.is_pending_concordance %}<p class="text-info mt-2">There are outstanding pending changes for this discordance. When labs re-submit with the agreed changes the discordance should be resolved. There is likely no need for further discussion.</p>{% endif %}
+                {% else %}
+                    <div>Your labs were not involved in the Multi-Lab Discussion</div>
+                {% endif %}
             {% else %}
                 {% if data.is_user_editable and data.report.resolution is empty %}
                     {% comment %}Warning this is duplicated in discordance_report_triage_detail.html{% endcomment %}
