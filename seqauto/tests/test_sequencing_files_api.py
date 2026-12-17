@@ -4,13 +4,14 @@ from django.test import RequestFactory, TestCase
 from django.urls.base import resolve, reverse
 from rest_framework.exceptions import ValidationError
 
-from seqauto.enums import DataGeneration
+from seqauto.enums import DataGeneration, QCCompareType
 from seqauto.grids.sequencing_data_grids import AlignmentFileColumns
 from seqauto.models import (
     QC,
     AlignmentFile,
     EnrichmentKit,
     Fastq,
+    QCExecSummary,
     QCGeneCoverage,
     SampleSheet,
     Sequencer,
@@ -22,7 +23,7 @@ from seqauto.models import (
     UnalignedReads,
 )
 from seqauto.models.models_seqauto import SampleFromSequencingSample
-from seqauto.serializers.seqauto_qc_serializers import QCSerializer
+from seqauto.serializers.seqauto_qc_serializers import QCExecSummarySerializer, QCSerializer
 from seqauto.serializers.sequencing_serializers import (
     AlignmentFileSerializer,
     SequencingFilesBulkCreateSerializer,
@@ -302,3 +303,33 @@ class SequencingFilesBulkCreateTests(TestCase):
 
         with self.assertRaises(AlignmentFile.DoesNotExist):
             self._qc_from_api(self._qc_data(sample_name, alignment_files=[{"path": "/data/other.bam"}]))
+
+    def test_qc_exec_summary_tab_without_coverage_columns(self):
+        """ Coverage columns are optional in the API - a summary without them still shows its tab (#3017) """
+        sample_name = SAMPLE_NAMES[0]
+        self._bulk_create(self._record(sample_name))
+        exec_summary_data = {
+            "qc": self._qc_data(sample_name),
+            "path": f"/data/RUN_357/4_QC/exec_stats/{sample_name}_qc_summary.txt",
+            "mean_coverage_across_genes": 500.0,
+            "mean_coverage_across_kit": 450.0,
+            "median_insert": 180.0,
+            "percent_read_enrichment": 60.0,
+            "percent_duplication": 10.0,
+            "uniformity_of_coverage": 95.0,
+        }
+        serializer = QCExecSummarySerializer(data=exec_summary_data)
+        serializer.is_valid(raise_exception=True)
+        exec_summary = serializer.save()
+
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("view_qc_exec_summary_tab", kwargs={"qc_id": exec_summary.qc_id}))
+        self.assertEqual(response.status_code, 200)
+        columns = [value for value, _ in response.context["graph_form"].fields["column"].choices]
+        self.assertIn("median_insert", columns)
+        self.assertFalse(set(columns) & set(QCExecSummary.COVERAGE_COLUMNS))
+
+        json_graph_url = reverse("qc_exec_summary_json_graph",
+                                 kwargs={"qc_exec_summary_id": exec_summary.pk,
+                                         "qc_compare_type": QCCompareType.SEQUENCING_RUN})
+        self.assertEqual(self.client.get(json_graph_url).status_code, 200)

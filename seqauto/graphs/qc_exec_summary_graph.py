@@ -5,7 +5,7 @@ from matplotlib.patches import Rectangle
 
 from library.graphs.graph_utils import ForceMandKIntFormatter
 from seqauto.enums import QCCompareType
-from seqauto.models import QCExecSummary, QCType
+from seqauto.models import QCExecSummary
 from seqauto.qc.sequencing_run_utils import get_qc_exec_summary_data
 from snpdb.graphs.graphcache import CacheableGraph
 
@@ -44,9 +44,7 @@ class QCExecSummaryGraph(CacheableGraph):
         pass
 
     def get_columns(self):
-        exec_summary_qc = QCType.objects.get(name="ExecSummaryQC")
-        non_coverage_columns = exec_summary_qc.qccolumn_set.exclude(field__endswith="_goi")
-        return self.qc_exec_summary.get_coverage_columns() + list(non_coverage_columns.values_list("field", flat=True))
+        return self.qc_exec_summary.get_graph_columns()
 
     def get_exec_summary_data(self):
         qc = self.qc_exec_summary
