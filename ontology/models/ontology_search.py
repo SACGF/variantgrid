@@ -4,6 +4,7 @@ from typing import Optional
 
 from django.db.models.functions import Lower
 
+from library.enums.log_level import LogLevel
 from library.preview_request import PreviewProxyModel
 from ontology.enums import OntologyService, OntologyTermStatus
 from ontology.models.models_ontology import OntologyTerm
@@ -21,7 +22,9 @@ from snpdb.search import (
 def validate_ontology(term: OntologyTerm, preview_proxy: Optional[PreviewProxyModel] = None) -> SearchResult:
     messages: list[SearchMessage] = []
     if term.ontology_service not in OntologyService.LOCAL_ONTOLOGY_PREFIXES:
-        messages = [SearchMessage(f"We do not store {term.ontology_service} locally. The resulting ontology page will only provide external links.")]
+        # Describes the page the result opens, not a problem with the match, so it doesn't block the jump (#3025)
+        messages = [SearchMessage(f"We do not store {term.ontology_service} locally. The resulting ontology page will only provide external links.",
+                                  severity=LogLevel.INFO)]
     elif term.is_stub:
         messages = [SearchMessage("We do not have this term in our database")]
     elif term.status == OntologyTermStatus.DEPRECATED:
