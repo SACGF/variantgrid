@@ -835,29 +835,27 @@ class QCExecSummary(SeqAutoRecord):
     ts_to_tv_ratio = models.FloatField(null=True)
     uniformity_of_coverage = models.FloatField()
 
+    COVERAGE_COLUMNS = [
+        "percent_10x_goi",
+        "percent_20x_goi",
+        "percent_20x_kit",
+        "percent_100x_goi",
+        "percent_100x_kit",
+        "percent_250x_goi",
+        "percent_250x_kit",
+        "percent_500x_goi",
+        "percent_500x_kit"
+    ]
+
     def get_coverage_columns(self) -> list[str]:
-        COVERAGE_COLUMNS = [
-            "percent_10x_goi",
-            "percent_20x_goi",
-            "percent_20x_kit",
-            "percent_100x_goi",
-            "percent_100x_kit",
-            "percent_250x_goi",
-            "percent_250x_kit",
-            "percent_500x_goi",
-            "percent_500x_kit"
-        ]
+        """ The coverage columns this summary has values for - possibly none, as they're optional in the API """
+        return [cc for cc in self.COVERAGE_COLUMNS if getattr(self, cc) is not None]
 
-        columns = []
-        for cc in COVERAGE_COLUMNS:
-            if getattr(self, cc) is not None:
-                columns.append(cc)
-
-        if not columns:
-            msg = f"Couldn't find non-null coverage columns in QCExecSummary: {self.pk!r}"
-            raise ValueError(msg)
-
-        return columns
+    def get_graph_columns(self) -> list[str]:
+        """ ExecSummaryQC's QCColumns, with its coverage ones swapped for those this summary has """
+        exec_summary_qc = QCType.objects.get(name="ExecSummaryQC")
+        qc_columns = exec_summary_qc.qccolumn_set.exclude(field__in=self.COVERAGE_COLUMNS)
+        return self.get_coverage_columns() + list(qc_columns.values_list("field", flat=True))
 
     @property
     def sequencing_sample(self):
