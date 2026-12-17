@@ -1,10 +1,14 @@
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
 
 from annotation.fake_data import get_fake_annotation_version
 from genes.fake_data import create_fake_transcript_version
 from genes.models import Gene, GeneSymbol, Transcript, TranscriptVersion
 from library.genomics.vcf_enums import VCFSymbolicAllele
+from ontology.enums.ontology_enums import OntologyService, OntologyTermStatus
+from ontology.models.models_ontology import OntologyImport, OntologyTerm
 from snpdb.fake_data import create_fake_duo, create_fake_quad, create_fake_trio
 from snpdb.models import ClinGenAllele, Duo, GenomeBuild, Quad, Trio, Variant, VariantCoordinate
 from snpdb.models.models_variant import abbreviate_variant_coordinate
@@ -172,6 +176,25 @@ class TestSearch(TestCase):
         for transcript_version in TRANSCRIPT_VERSION:
             search_results = search_data(self.user, transcript_version, False)
             self._verify_all_of_type(search_results, TranscriptVersion.preview_category())
+
+    def test_medgen_id_opens_term(self):
+        """ #3025 - MedGen isn't stored locally, which the result notes, but the note mustn't stop the jump """
+        for search_string in ["MedGen:C1970253", "medgen: C0232989"]:
+            with self.subTest(search_string):
+                preferred = search_data(self.user, search_string, False).single_preferred_result()
+                self.assertIsNotNone(preferred, f"{search_string} did not jump to a result")
+                medgen_id = search_string.split(":")[1].strip()
+                self.assertEqual(preferred.preview.internal_url,
+                                 reverse("ontology_term", kwargs={"term": f"MedGen_{medgen_id}"}))
+
+    def test_obsolete_ontology_id_does_not_jump(self):
+        ontology_import = OntologyImport.objects.get_or_create(import_source="fake", processed_date=timezone.now())[0]
+        OntologyTerm.objects.get_or_create(id="MONDO:0999999", name="agent_test obsolete term", index=999999,
+                                           ontology_service=OntologyService.MONDO, from_import=ontology_import,
+                                           status=OntologyTermStatus.DEPRECATED)
+        search_results = search_data(self.user, "MONDO:0999999", False)
+        self.assertTrue(search_results.results)
+        self.assertIsNone(search_results.single_preferred_result())
 
     def test_search_trio(self):
         trio = create_fake_trio(self.user, GenomeBuild.grch38())
