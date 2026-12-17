@@ -3,12 +3,15 @@ from unittest import mock
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from annotation.fake_data import get_fake_annotation_version
 from genes.fake_data import create_gata2_transcript_version
-from genes.models import MissingTranscript
+from genes.models import GeneSymbol, MissingTranscript
 from library.enums.log_level import LogLevel
 from library.preview_request import PreviewData
+from ontology.enums.ontology_enums import OntologyService
+from ontology.models.models_ontology import OntologyImport, OntologyTerm
 from snpdb.models import GenomeBuild, Variant
 from snpdb.search import SearchMessage, SearchResult, search_data
 from variantopedia.signals.hgvs_search import (
@@ -52,6 +55,22 @@ class HGVSSearchMessagesTestCase(SimpleTestCase):
         self.assertEqual(_hgvs_nomenclature_error_message("NM_000546.6:c.215C>G", "Readable problem"), "Readable problem")
         self.assertEqual(_hgvs_nomenclature_error_message("NM_000546.6:c.215C>Gxx", "unexpected char 'x'"),
                          'Invalid HGVS cDNA allele : "c.215C>Gxx"')
+
+
+class HGNCNotSearchedAsHGVSTestCase(TestCase):
+    """ #3024 - 'HGNC:C1QB' loosely matches the HGVS pattern ("C:C1"), and the HGVS error blocked the jump """
+
+    def test_hgnc_symbol_opens_gene_symbol(self):
+        user = User.objects.get_or_create(username="testuser")[0]
+        gene_symbol = GeneSymbol.objects.get_or_create(symbol="C1QB")[0]
+        ontology_import = OntologyImport.objects.get_or_create(import_source="fake", processed_date=timezone.now())[0]
+        OntologyTerm.objects.get_or_create(id="HGNC:1242", name="C1QB", from_import=ontology_import, index=1242,
+                                           ontology_service=OntologyService.HGNC)
+        for search_string in ["HGNC:C1QB", "hgnc: c1qb", "HGNC:1242"]:
+            with self.subTest(search_string):
+                preferred = search_data(user, search_string, False).single_preferred_result()
+                self.assertIsNotNone(preferred, f"{search_string} did not jump to a result")
+                self.assertEqual(preferred.preview.internal_url, gene_symbol.get_absolute_url())
 
 
 class ContigNotInBuildMessageTestCase(TestCase):
