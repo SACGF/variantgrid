@@ -167,6 +167,9 @@ def _get_search_hgvs_gene_symbol_transcripts(hgvs_matcher: HGVSMatcher, gene_sym
 # The Variant column (VariantGridFormat.representativeVariantLabel) leads HGVS with what a reader calls the row - the
 # gene, the genes an SV spans or the contig - and gives the change without its accession: "chr11 +5 genes g.1_2del"
 VARIANT_LABEL_HGVS_PATTERN = re.compile(rf"^({VARIANT_LABEL_NAMED_LEAD})\s+([cgmn]\..*)$")
+# Ontology IDs that HGVS_UNCLEANED_PATTERN loosely matches ("HGNC:C1QB" via "C:C1", "MedGen:C1970253") - their own
+# receivers handle them, and a failed HGVS clean-up would post an error that blocks the jump to that result (#3024)
+NOT_HGVS_PREFIX_PATTERN = re.compile(r"^\s*(HGNC\s*:|MedGen)", re.IGNORECASE)
 
 
 def _label_reference_contigs(reference: str, genome_build: GenomeBuild) -> list[Contig]:
@@ -206,7 +209,7 @@ def _hgvs_strings_for_variant_label(search_string: str, genome_build: GenomeBuil
     )
 )
 def search_hgvs(search_input: SearchInputInstance) -> Iterable[SearchResult]:
-    if search_input.search_string.lower().startswith("medgen"):
+    if NOT_HGVS_PREFIX_PATTERN.match(search_input.search_string):
         return [INVALID_INPUT]
     for_all_genome_builds = []
     resolved_in_a_build = False
