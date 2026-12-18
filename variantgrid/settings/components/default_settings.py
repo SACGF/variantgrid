@@ -25,6 +25,13 @@ from variantgrid.settings.components.settings_paths import (
     PRIVATE_DATA_ROOT,
     SETTINGS_DIR,
 )
+from variantgrid.settings.components.social_login_settings import *  # noqa: F403 # pylint: disable=wildcard-import, unused-wildcard-import
+from variantgrid.settings.components.social_login_settings import (
+    SOCIAL_LOGIN_APPS,
+    SOCIAL_LOGIN_AUTHENTICATION_BACKEND,
+    SOCIAL_LOGIN_MIDDLEWARE,
+    USE_SOCIAL_LOGIN,
+)
 from variantgrid.settings.components.tso500_settings import *  # noqa: F403 # pylint: disable=wildcard-import, unused-wildcard-import
 
 # Some settings are read only by third-party packages, so a grep of VariantGrid code finding nothing doesn't make
@@ -1051,8 +1058,6 @@ AUTH_PASSWORD_VALIDATORS = [
 # Optional apps have to be switched on before INSTALLED_APPS is built, which is before the env settings files get a
 # chance to run - so they're configured in settings_config.json rather than Python. See #1410
 USE_MAPS = get_secret("INSTALLED_APPS.maps", mandatory=False) or False
-# Sign in with Google / GitHub (#3034). Off, nothing of django-allauth is loaded: no apps, tables, middleware or urls
-USE_SOCIAL_LOGIN = get_secret("INSTALLED_APPS.social_login", mandatory=False) or False
 
 INSTALLED_APPS = [
     'compressor',
@@ -1120,35 +1125,9 @@ if USE_MAPS:
     INSTALLED_APPS.append('leaflet')
 
 if USE_SOCIAL_LOGIN:
-    INSTALLED_APPS += [
-        'allauth',
-        'allauth.account',
-        'allauth.socialaccount',
-        'allauth.socialaccount.providers.github',
-        'allauth.socialaccount.providers.google',
-    ]
-    MIDDLEWARE = (*MIDDLEWARE[:-1], 'allauth.account.middleware.AccountMiddleware', MIDDLEWARE[-1])  # axes stays last
-    AUTHENTICATION_BACKENDS += ('allauth.account.auth_backends.AuthenticationBackend',)
-
-    # A provider is offered once its OAuth client is in settings_config.json:
-    # "SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...}, "github": {...}}
-    _SOCIAL_LOGIN_PROVIDER_SETTINGS = {
-        "google": {"SCOPE": ["openid", "email", "profile"]},
-        "github": {"SCOPE": ["user:email"]},  # the profile's email may be hidden, this lists the verified ones
-    }
-    SOCIALACCOUNT_PROVIDERS = {}
-    for _provider, _provider_settings in _SOCIAL_LOGIN_PROVIDER_SETTINGS.items():
-        _oauth_client = get_secrets(f"SOCIAL_LOGIN.{_provider}", ["client_id", "secret"], mandatory=False)
-        if all(_oauth_client.values()):
-            SOCIALACCOUNT_PROVIDERS[_provider] = {**_provider_settings, "APPS": [_oauth_client]}
-
-    ACCOUNT_ADAPTER = "variantgrid.social_login.adapters.AccountAdapter"
-    SOCIALACCOUNT_ADAPTER = "variantgrid.social_login.adapters.SocialAccountAdapter"
-    # The provider has verified the email, and local accounts never have (so it is not sent a confirmation either)
-    ACCOUNT_EMAIL_VERIFICATION = "none"
-    # A provider's email matching a local account is not proof of owning that account: local registration takes
-    # any address unverified. Providers are connected from the user settings page instead.
-    SOCIALACCOUNT_EMAIL_AUTHENTICATION = False
+    INSTALLED_APPS += SOCIAL_LOGIN_APPS
+    MIDDLEWARE = (*MIDDLEWARE[:-1], SOCIAL_LOGIN_MIDDLEWARE, MIDDLEWARE[-1])  # axes stays last
+    AUTHENTICATION_BACKENDS += (SOCIAL_LOGIN_AUTHENTICATION_BACKEND,)
 
 # https://django-crispy-forms.readthedocs.io/en/latest/install.html
 # CRISPY_ALLOWED_TEMPLATE_PACKS = ('bootstrap4_neat', 'bootstrap4') # need to do this if you make an alternative template pack

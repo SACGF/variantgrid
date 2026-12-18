@@ -287,7 +287,8 @@ neither token class - its API authenticates through Keycloak - so the setting is
 
 Sign in with Google / GitHub (#3034) is django-allauth's social accounts, `variantgrid/social_login/`, next to the
 username/password login: `"INSTALLED_APPS": {"social_login": true}` in `settings_config.json` (`USE_SOCIAL_LOGIN`) adds
-the allauth apps, middleware, backend and urls, then `migrate` creates its tables; with it off none of allauth is loaded.
+the allauth apps, middleware, backend and urls, then `migrate` creates its tables; with it off none of allauth is loaded
+(`variantgrid/settings/components/social_login_settings.py` holds the switch and the allauth settings).
 A provider is offered once its OAuth client is there too, `"SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...},
 "github": {...}}`, registered at the provider with the callback `https://<host>/accounts/social/<provider>/login/callback/`
 (a client per deployment). A first login creates a normal user (so `snpdb/signals/signal_handlers.py:user_post_save_handler`
