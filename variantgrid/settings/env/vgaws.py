@@ -108,6 +108,12 @@ RECAPTCHA_PUBLIC_KEY = get_secret('RECAPTCHA.public_key')
 RECAPTCHA_PRIVATE_KEY = get_secret('RECAPTCHA.private_key')
 REGISTRATION_OPEN = True
 
+# Sign in with Google / GitHub (#3034), the OAuth clients are in settings_config.json
+USE_SOCIAL_LOGIN = True
+INSTALLED_APPS += SOCIAL_LOGIN_APPS
+MIDDLEWARE = (*MIDDLEWARE[:-1], SOCIAL_LOGIN_MIDDLEWARE, MIDDLEWARE[-1])  # axes stays last
+AUTHENTICATION_BACKENDS += (SOCIAL_LOGIN_AUTHENTICATION_BACKEND,)
+
 SOMALIER["enabled"] = True
 # Somalier reference/1k data + binary moved off slow EFS to local disk - the ancestry step
 # reads ~2500 small 1kg-somalier/*.somalier files per run, which stalls badly on EFS.

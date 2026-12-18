@@ -1,11 +1,15 @@
-""" Sign in with Google / GitHub (#3034): the switch and django-allauth's own settings. Imported by default_settings,
-    which adds SOCIAL_LOGIN_APPS, SOCIAL_LOGIN_MIDDLEWARE and SOCIAL_LOGIN_AUTHENTICATION_BACKEND when the switch is
-    on. Off, nothing of allauth is loaded - no apps, tables, middleware or urls - and nothing reads the rest """
+""" Sign in with Google / GitHub (#3034): django-allauth's settings. Imported by default_settings, so every deployment
+    has them, but allauth is only loaded - apps, tables, middleware, urls - where a deployment's env file turns it on:
 
-from variantgrid.settings.components.secret_settings import get_secret, get_secrets
+        USE_SOCIAL_LOGIN = True
+        INSTALLED_APPS += SOCIAL_LOGIN_APPS
+        MIDDLEWARE = (*MIDDLEWARE[:-1], SOCIAL_LOGIN_MIDDLEWARE, MIDDLEWARE[-1])  # axes stays last
+        AUTHENTICATION_BACKENDS += (SOCIAL_LOGIN_AUTHENTICATION_BACKEND,)
+"""
 
-# Read from settings_config.json as it has to be known before INSTALLED_APPS is built
-USE_SOCIAL_LOGIN = get_secret("INSTALLED_APPS.social_login", mandatory=False) or False
+from variantgrid.settings.components.secret_settings import get_secrets
+
+USE_SOCIAL_LOGIN = False
 
 SOCIAL_LOGIN_APPS = [
     'allauth',

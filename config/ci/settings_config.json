@@ -1,8 +1,5 @@
 {
-  "comment": "Settings for GitHub Actions (.github/workflows/django-tests.yml sets SETTINGS_CONFIG to this file). DB is not listed as the workflow's postgres service matches the defaults in secret_settings.py. No CELERY broker: tests use the in-process memory:// broker. social_login is on so its tests run; the OAuth clients are placeholders.",
-  "INSTALLED_APPS": {
-    "social_login": true
-  },
+  "comment": "Settings for GitHub Actions (.github/workflows/django-tests.yml sets SETTINGS_CONFIG to this file). DB is not listed as the workflow's postgres service matches the defaults in secret_settings.py. No CELERY broker: tests use the in-process memory:// broker. The SOCIAL_LOGIN OAuth clients are placeholders.",
   "SOCIAL_LOGIN": {
     "google": {"client_id": "ci-google-client-id", "secret": "ci-google-secret"},
     "github": {"client_id": "ci-github-client-id", "secret": "ci-github-secret"}

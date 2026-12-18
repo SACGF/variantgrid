@@ -1,7 +1,7 @@
 """
 #3034 - signing in with a Google / GitHub account: who a first-time login may become, and the pages that offer it.
 
-Needs INSTALLED_APPS.social_login (settings_config.json), as django-allauth is only installed with it on.
+Needs USE_SOCIAL_LOGIN (the deployment's settings file), as django-allauth is only installed with it on.
 """
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -26,7 +26,7 @@ OAUTH_CLIENT = {"client_id": "agent_test_client", "secret": "agent_test_secret"}
 PROVIDERS = {"google": {"APPS": [OAUTH_CLIENT]}, "github": {"APPS": [OAUTH_CLIENT]}}
 
 
-@skipUnless(settings.USE_SOCIAL_LOGIN, "INSTALLED_APPS.social_login is off")
+@skipUnless(settings.USE_SOCIAL_LOGIN, "USE_SOCIAL_LOGIN is off")
 @override_settings(SOCIALACCOUNT_PROVIDERS=PROVIDERS)
 class SocialLoginTest(TestCase):
 

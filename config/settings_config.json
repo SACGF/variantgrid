@@ -9,8 +9,7 @@
     "broker_url": "amqp://guest:guest@localhost"
   },
   "INSTALLED_APPS": {
-    "maps": false,
-    "social_login": false
+    "maps": false
   },
   "SOCIAL_LOGIN": {
     "google": {"client_id": null, "secret": null},

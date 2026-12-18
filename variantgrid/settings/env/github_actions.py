@@ -18,6 +18,12 @@ WEB_IP = '127.0.0.1'
 
 ALLOWED_HOSTS = ["localhost", WEB_HOSTNAME, WEB_IP]
 
+# Sign in with Google / GitHub (#3034) is on so its tests run
+USE_SOCIAL_LOGIN = True
+INSTALLED_APPS += SOCIAL_LOGIN_APPS
+MIDDLEWARE = (*MIDDLEWARE[:-1], SOCIAL_LOGIN_MIDDLEWARE, MIDDLEWARE[-1])  # axes stays last
+AUTHENTICATION_BACKENDS += (SOCIAL_LOGIN_AUTHENTICATION_BACKEND,)
+
 ANNOTATION[BUILD_GRCH37].update({
     "annotation_consortium": "RefSeq",
 })

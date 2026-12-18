@@ -129,12 +129,12 @@ def check_social_login(app_configs, **kwargs):
         return messages
 
     if settings.USE_OIDC:
-        messages.append(Error("INSTALLED_APPS.social_login is on under OIDC - accounts live in Keycloak, so a user "
+        messages.append(Error("USE_SOCIAL_LOGIN is on under OIDC - accounts live in Keycloak, so a user "
                               "created by a Google or GitHub login loses their groups at the next Keycloak login",
-                              hint="Turn INSTALLED_APPS.social_login off in settings_config.json, and add identity "
+                              hint="Take social login out of the deployment's settings file, and add identity "
                                    "providers in Keycloak instead.", id="variantgrid.E029"))
     if not settings.SOCIALACCOUNT_PROVIDERS:
-        messages.append(Warning("INSTALLED_APPS.social_login is on but no provider has an OAuth client, so the "
+        messages.append(Warning("USE_SOCIAL_LOGIN is on but no provider has an OAuth client, so the "
                                 "login page offers none",
                                 hint='Add "SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...}} (and/or '
                                      '"github") to settings_config.json.', id="variantgrid.W008"))

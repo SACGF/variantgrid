@@ -21,6 +21,12 @@ Settings resolve by hostname: `variantgrid/settings/__init__.py` lowercases the 
 shows the resolved value and every file that assigned it; `vg settings --diff` lists what this box's env file changes; a plain
 script must set `DJANGO_SETTINGS_MODULE` itself (`variantgrid.settings.env.vgtest2`).
 
+An optional app is turned on by the env file, which runs after `default_settings` has built `INSTALLED_APPS`, `MIDDLEWARE`
+and `AUTHENTICATION_BACKENDS` and adds to them: Keycloak/OIDC in `variantgrid/settings/env/shariantcommon.py`, social login
+in `variantgrid/settings/env/vgaws.py`. That keeps which deployment runs what in git, and its tables arrive with the
+upgrade's `migrate`. A new optional app follows it rather than a switch in `settings_config.json`; maps
+(`INSTALLED_APPS.maps` → `USE_MAPS`) is the one switched there.
+
 Secrets (database, broker, API tokens) come from `/etc/variantgrid/settings_config.json` via
 `variantgrid/settings/components/secret_settings.py:get_secret`, path overridable with `SETTINGS_CONFIG`;
 `config/settings_config.json` is the template and `config/ci/settings_config.json` the CI copy.
@@ -286,10 +292,11 @@ neither token class - its API authenticates through Keycloak - so the setting is
 (`axes` covers only password logins), which is acceptable for 256-bit random keys.
 
 Sign in with Google / GitHub (#3034) is django-allauth's social accounts, `variantgrid/social_login/`, next to the
-username/password login: `"INSTALLED_APPS": {"social_login": true}` in `settings_config.json` (`USE_SOCIAL_LOGIN`) adds
-the allauth apps, middleware, backend and urls, then `migrate` creates its tables; with it off none of allauth is loaded
-(`variantgrid/settings/components/social_login_settings.py` holds the switch and the allauth settings).
-A provider is offered once its OAuth client is there too, `"SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...},
+username/password login. A deployment's env file turns it on (`variantgrid/settings/env/vgaws.py`) by setting
+`USE_SOCIAL_LOGIN` and adding the allauth apps, middleware and backend, the four lines in the docstring of
+`variantgrid/settings/components/social_login_settings.py`; the upgrade's `migrate` then creates its tables, and with
+it off none of allauth is loaded.
+A provider is offered once its OAuth client is in `settings_config.json`, `"SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...},
 "github": {...}}`, registered at the provider with the callback `https://<host>/accounts/social/<provider>/login/callback/`
 (a client per deployment). A first login creates a normal user (so `snpdb/signals/signal_handlers.py:user_post_save_handler`
 gives it its groups and private lab), but only on an email the provider has verified and no account already has: a
