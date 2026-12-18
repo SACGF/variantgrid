@@ -1,0 +1,9 @@
+{% extends "socialaccount/base_entrance.html" %}
+{% comment %}Reached by a GET of a provider's login url: starting the login takes a POST{% endcomment %}
+{% block entrance_content %}
+    <h1>{% if process == "connect" %}Connect{% else %}Sign in with{% endif %} {{ provider.name }}</h1>
+    <form method="post">
+        {% csrf_token %}
+        <button class="btn btn-primary" type="submit">Continue to {{ provider.name }}</button>
+    </form>
+{% endblock %}

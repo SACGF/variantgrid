@@ -25,6 +25,7 @@ from variantgrid.settings.components.settings_paths import (
     PRIVATE_DATA_ROOT,
     SETTINGS_DIR,
 )
+from variantgrid.settings.components.social_login_settings import *  # noqa: F403 # pylint: disable=wildcard-import, unused-wildcard-import
 from variantgrid.settings.components.tso500_settings import *  # noqa: F403 # pylint: disable=wildcard-import, unused-wildcard-import
 
 # Some settings are read only by third-party packages, so a grep of VariantGrid code finding nothing doesn't make
@@ -1048,8 +1049,7 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
-# Optional apps have to be switched on before INSTALLED_APPS is built, which is before the env settings files get a
-# chance to run - so they're configured in settings_config.json rather than Python. See #1410
+# Maps is switched from settings_config.json (#1410). Other optional apps are added by a deployment's env file
 USE_MAPS = get_secret("INSTALLED_APPS.maps", mandatory=False) or False
 
 INSTALLED_APPS = [

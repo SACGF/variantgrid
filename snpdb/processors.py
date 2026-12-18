@@ -34,6 +34,7 @@ def settings_context_processor(request):
         'top_right_search_form': SearchForm(search_allow_blank=True),
         'url_name_visible': get_visible_url_names(),
         'use_oidc': settings.USE_OIDC,  # whether user is managed by django or externally by open connect
+        'use_social_login': settings.USE_SOCIAL_LOGIN,
         'user_feedback_enabled': settings.ROLLBAR.get('enabled', False) and settings.USER_FEEDBACK_ENABLED,
         "contact_us_enabled": settings.CONTACT_US_ENABLED,
         "data_privacy_enabled": bool(settings.DATA_PRIVACY),

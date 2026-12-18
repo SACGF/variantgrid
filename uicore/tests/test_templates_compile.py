@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 # Tag libraries from optional apps (#1410): a template loading one only compiles when its app is installed
 OPTIONAL_TAG_LIBRARY_APPS = {
     "leaflet_tags": "leaflet",
+    "socialaccount": "allauth.socialaccount",
 }
 
 

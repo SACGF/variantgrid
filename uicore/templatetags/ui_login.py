@@ -11,9 +11,11 @@ def login_form(context, next, form):
     """
 
     return {
+        "request": context.request,
         "user": context.request.user,
         "next": next,
         "form": form,
         "use_oidc": settings.USE_OIDC,
+        "use_social_login": settings.USE_SOCIAL_LOGIN,
         "maintenance_mode": settings.MAINTENANCE_MODE
     }

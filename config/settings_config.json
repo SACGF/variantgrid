@@ -11,6 +11,10 @@
   "INSTALLED_APPS": {
     "maps": false
   },
+  "SOCIAL_LOGIN": {
+    "google": {"client_id": null, "secret": null},
+    "github": {"client_id": null, "secret": null}
+  },
   "CLINGEN_ALLELE_REGISTRY": {
     "login": "variantgrid",
     "password": "cl1ng3n_VG"

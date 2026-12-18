@@ -1,0 +1,30 @@
+{% extends "uicore/page/base.html" %}
+{% load ui_utils %}
+{% block title %}Sign-in accounts{% endblock %}
+{% block content %}
+    <div class="container">
+        <h3>Sign-in accounts</h3>
+        {% if form.accounts %}
+            <p>You can log in to {{ site_name }} with any of these accounts:</p>
+            {{ form.non_field_errors }}
+            {% for account in form.accounts %}
+                <form method="post" action="{% url 'socialaccount_connections' %}" class="mb-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="account" value="{{ account.pk }}" />
+                    <i class="fa-brands fa-{{ account.provider }}"></i>
+                    {{ account.get_provider.name }}: {{ account.get_provider_account }}
+                    <button class="btn btn-sm btn-outline-danger ml-2" type="submit">Disconnect</button>
+                </form>
+            {% endfor %}
+        {% else %}
+            <p>No Google or GitHub account is connected, so you log in with your username and password.</p>
+        {% endif %}
+
+        <h4 class="mt-4">Connect an account</h4>
+        <p>Once connected, you can log in with it instead of your password.</p>
+        <div style="max-width: 300px">
+            {% include "uicore/login/social_login_buttons.html" with process="connect" next=request.path %}
+        </div>
+        <p class="mt-4"><a href="{% url 'view_user_settings' %}">Back to user settings</a></p>
+    </div>
+{% endblock content %}

@@ -194,6 +194,7 @@ asgiref==3.12.1 \
     --hash=sha256:fe386d1c2bff7259ea95929266d12a8cf9a8b5a1c2598402967d8792e7a7c094
     # via
     #   django
+    #   django-allauth
     #   django-axes
 asn1crypto==1.5.1 \
     --hash=sha256:13ae38502be632115abf8a24cbe5f4da52e3b5231990aff31123c805306ccb9c \
@@ -756,6 +757,7 @@ cryptography==50.0.1 \
     #   mozilla-django-oidc
     #   pyhanko
     #   pyhanko-certvalidator
+    #   pyjwt
 cssselect2==0.10.1 \
     --hash=sha256:25cc4494d55985d6a6da359be48da6ce98c28dcbafa2314c383ace3fc32ec868 \
     --hash=sha256:83b0d820ef589dabaf693289b647c2f5b410f76d285f56deba911ffa75a7b9d1
@@ -822,6 +824,7 @@ django==6.1.1 \
     # via
     #   -r requirements.in
     #   crispy-bootstrap4
+    #   django-allauth
     #   django-amazon-ses
     #   django-appconf
     #   django-auditlog
@@ -842,6 +845,10 @@ django==6.1.1 \
     #   drf-spectacular-sidecar
     #   easy-thumbnails
     #   mozilla-django-oidc
+django-allauth==65.23.1 \
+    --hash=sha256:58388ee5b48b35f55c1cee975ca29056f0566fad91713ed07a2ed9a1016694cd \
+    --hash=sha256:b85dbf022452243caa888fd3cae2e03d651f4270b751fe93f2e1bac9bfaed1e6
+    # via -r requirements.in
 django-amazon-ses==4.0.1 \
     --hash=sha256:338606b0cf40e07e5cafdea65cb4d0ffa8997d7c8a1817544f352406aa095ae0 \
     --hash=sha256:ed01e1e87efb4439dd3747c2c45e82e29dc5139e7ba83c47619970e391078138
@@ -2295,6 +2302,7 @@ oauthlib==4.0.1 \
     --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61
     # via
     #   -r requirements.in
+    #   django-allauth
     #   requests-oauthlib
 openpyxl==3.1.5 \
     --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 \
@@ -2892,6 +2900,7 @@ pyjwt==2.15.0 \
     --hash=sha256:b11c5f9791d7bf51c2b39a81ed669f6b2dbbd669df2942f6c60167e9e3d1abe4
     # via
     #   -r requirements.in
+    #   django-allauth
     #   mozilla-django-oidc
 pyparsing==3.3.2 \
     --hash=sha256:850ba148bd908d7e2411587e247a1e4f0327839c40e2e5e6d05a007ecc69911d \
@@ -3512,6 +3521,7 @@ requests==2.34.2 \
     #   biocommons-seqrepo
     #   bioutils
     #   cdot
+    #   django-allauth
     #   mozilla-django-oidc
     #   requests-oauthlib
     #   rollbar

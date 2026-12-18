@@ -19,6 +19,7 @@ django-axes[ipware]
 django_cache_memoize
 django-compressor
 django_crispy_forms
+django-allauth[socialaccount]  # social sign-in, only loaded when INSTALLED_APPS.social_login is set in settings_config.json (#3034)
 django-guardian
 django-js-reverse
 django_json_widget

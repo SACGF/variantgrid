@@ -1,0 +1,12 @@
+{% extends "registration/abstract_login_vg.html" %}
+{% comment %}Frame for the pages django-allauth shows a user who is not logged in (#3034){% endcomment %}
+{% block inner_content %}
+    <div class="row">
+        <div class="col-12 col-lg-7">
+            <div class="jumbo-box">
+                {% block entrance_content %}{% endblock %}
+                <p class="mt-4"><a href="{% url 'auth_login' %}">Back to login</a></p>
+            </div>
+        </div>
+    </div>
+{% endblock %}
