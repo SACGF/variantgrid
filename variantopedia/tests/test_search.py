@@ -187,6 +187,14 @@ class TestSearch(TestCase):
                 self.assertEqual(preferred.preview.internal_url,
                                  reverse("ontology_term", kwargs={"term": f"MedGen_{medgen_id}"}))
 
+    def test_contig_shared_by_builds_jumps(self):
+        """ #3032 - GRCh37 and GRCh38 share the mitochondrial contig, which is one result, not one per build """
+        mt_contig = GenomeBuild.grch38().contigs.get(refseq_accession="NC_012920.1")
+        self.assertTrue(GenomeBuild.grch37().contigs.filter(pk=mt_contig.pk).exists())
+        preferred = search_data(self.user, "NC_012920.1", False).single_preferred_result()
+        self.assertIsNotNone(preferred)
+        self.assertEqual(preferred.preview.obj, mt_contig)
+
     def test_obsolete_ontology_id_does_not_jump(self):
         ontology_import = OntologyImport.objects.get_or_create(import_source="fake", processed_date=timezone.now())[0]
         OntologyTerm.objects.get_or_create(id="MONDO:0999999", name="agent_test obsolete term", index=999999,
