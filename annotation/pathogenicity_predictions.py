@@ -738,6 +738,8 @@ EFFECT_NODE_FILTERS: tuple[EffectNodeFilter, ...] = (
 
 TOOLS_BY_RAW_FIELD = {t.raw_field: t for t in TOOLS if t.raw_field}
 TOOLS_BY_PRED_FIELD = {t.pred_field: t for t in TOOLS if t.pred_field}
+# Every column a predictions_num_* count is made from, in any columns version
+PREDICTION_INPUT_COLUMNS = tuple(f for t in TOOLS for f in (t.rankscore_field, t.raw_field, t.pred_field) if f)
 
 
 def raw_score_pathogenic_funcs() -> dict[str, Callable]:

@@ -1,21 +1,20 @@
 """
 Which annotation a visitor without a login may be shown (#3038). Showing annotation on an anonymous page redistributes
-it, so each source's terms decide: `SOURCE_TERMS`, `VEP_PLUGIN_TERMS` and `VEP_CUSTOM_TERMS` are the table of source ->
-terms -> may be shown without a login,
-and `anonymous_display_columns()` the VariantGridColumns a public page may draw. A column is shown only if every source
-it is filled from allows it (a VEP field through `VEP_COLUMNS`, anything else through `NON_VEP_COLUMN_SOURCES`, a
-composite through its members); a column in neither is not shown. VariantGrid's own data about samples (counts, tags,
-internal classifications, wikis) is never a column here - `variantopedia/public_access.py` decides what of it is public.
+it, so each source's terms decide, and `anonymous_display_columns()` gives the VariantGridColumns a public page may
+draw. A column is shown only if every source it is filled from allows it. Its sources are found from what already
+describes the column: a VEP field's plugin or custom file (`VEP_COLUMNS`), the inputs of a column the VEP inserter
+calculates (`CALCULATED_COLUMN_INPUTS`), otherwise the model its `variant_column` path reads (`PATH_TERMS`); a
+composite follows its members. A column none of these covers is not shown. VariantGrid's own data about samples
+(counts, tags, internal classifications, wikis) is never a column here - `variantopedia/public_access.py` decides what
+of it is public.
 
 Entries marked "not reviewed" are off until someone has read that source's licence; turning one on is a change here.
 """
 from dataclasses import dataclass
 
 from annotation.enums import VEPCustom, VEPPlugin
-from annotation.vep_columns import VEP_COLUMNS, VEPColumnDef
+from annotation.vep_columns import CALCULATED_COLUMN_INPUTS, VEP_COLUMNS, VEPColumnDef
 from snpdb.models import CompositeColumnMember, VariantGridColumn
-
-ENSEMBL = "ensembl"  # VEP's own output - consequences, HGVS, SIFT/PolyPhen, existing variation
 
 
 @dataclass(frozen=True)
@@ -24,120 +23,86 @@ class SourceTerms:
     anonymous: bool  # may be shown to a visitor without a login
 
 
-_NOT_REVIEWED = "Not reviewed"
-
-# VEPPlugin and VEPCustom codes overlap (both have 'n'), so each kind of source has its own table
-SOURCE_TERMS: dict[str, SourceTerms] = {
-    ENSEMBL: SourceTerms("Ensembl: no restrictions on use", True),
-    "variant": SourceTerms("The variant's own coordinates and identifiers", True),
-    "clingen_allele": SourceTerms("ClinGen Allele Registry: public identifiers", True),
-    "clinvar": SourceTerms("NCBI ClinVar: public domain", True),
-    "ncbi_gene": SourceTerms("NCBI Gene / RefSeq: public domain", True),
-    "hgnc": SourceTerms("HGNC: no restrictions on use", True),
-    "uniprot": SourceTerms("UniProt: CC BY 4.0, attribution", True),
-    "gnomad": SourceTerms("gnomAD: no restrictions on use", True),
-    "hpo": SourceTerms("HPO: free to use with attribution, unmodified", True),
-    "mondo": SourceTerms("MONDO: CC BY 4.0, attribution", True),
-    "omim": SourceTerms("OMIM: no redistribution without a licence", False),
-    "gencc": SourceTerms(_NOT_REVIEWED, False),
-    "dbnsfp_gene": SourceTerms("dbNSFP: non-commercial; several components need their own licence", False),
-    "annotsv": SourceTerms("AnnotSV: aggregates sources including OMIM", False),
-    # Summaries VariantGrid stores outside VEP's own columns
-    "spliceai": SourceTerms("Illumina SpliceAI precomputed scores: non-commercial", False),
-    "maxentscan": SourceTerms("MaxEntScan: academic use", False),
-    "dbnsfp": SourceTerms("dbNSFP: non-commercial; several components need their own licence", False),
-}
+NOT_REVIEWED = SourceTerms("Not reviewed", False)
+ENSEMBL = SourceTerms("Ensembl: no restrictions on use", True)  # VEP's own output, gene and transcript models
+COMPUTED_FROM_ENSEMBL = SourceTerms("Computed from Ensembl transcripts", True)
+VARIANT = SourceTerms("The variant's own coordinates and identifiers", True)
+CLINVAR = SourceTerms("NCBI ClinVar: public domain", True)
+HGNC = SourceTerms("HGNC: no restrictions on use", True)
+GNOMAD = SourceTerms("gnomAD: no restrictions on use", True)
+UCSC_CONSERVATION = SourceTerms("UCSC conservation tracks: freely available", True)
+DBNSFP = SourceTerms("dbNSFP: non-commercial; several components need their own licence", False)
+ANNOTSV = SourceTerms("AnnotSV: aggregates sources including OMIM", False)
 
 VEP_PLUGIN_TERMS: dict[VEPPlugin, SourceTerms] = {
-    VEPPlugin.AVI: SourceTerms(_NOT_REVIEWED, False),
-    VEPPlugin.DBNSFP: SourceTerms("dbNSFP: non-commercial; several components need their own licence", False),
+    VEPPlugin.AVI: NOT_REVIEWED,
+    VEPPlugin.DBNSFP: DBNSFP,
     VEPPlugin.DBSCSNV: SourceTerms("dbscSNV (via dbNSFP): non-commercial", False),
-    VEPPlugin.EVE: SourceTerms(_NOT_REVIEWED, False),
+    VEPPlugin.EVE: NOT_REVIEWED,
     VEPPlugin.GRANTHAM: SourceTerms("Grantham (1974) matrix, computed locally", True),
-    VEPPlugin.LOFTOOL: SourceTerms(_NOT_REVIEWED, False),
+    VEPPlugin.LOFTOOL: NOT_REVIEWED,
     VEPPlugin.MASTERMIND: SourceTerms("Genomenon Mastermind: licensed data", False),
     VEPPlugin.MAVEDB: SourceTerms("MaveDB: licence varies by score set", False),
     VEPPlugin.MAXENTSCAN: SourceTerms("MaxEntScan: academic use", False),
-    VEPPlugin.NMD: SourceTerms("Computed from Ensembl transcripts", True),
+    VEPPlugin.NMD: COMPUTED_FROM_ENSEMBL,
     VEPPlugin.OPEN_TARGETS: SourceTerms("Open Targets: CC0", True),
     VEPPlugin.PROMOTER_AI: SourceTerms("Illumina PromoterAI: non-commercial", False),
     VEPPlugin.PROTVAR: SourceTerms("EMBL-EBI ProtVar: CC BY 4.0, attribution", True),
     VEPPlugin.SPLICEAI: SourceTerms("Illumina SpliceAI precomputed scores: non-commercial", False),
-    VEPPlugin.SPLICEREGION: SourceTerms("Computed from Ensembl transcripts", True),
-    VEPPlugin.SPLICEVAULT: SourceTerms(_NOT_REVIEWED, False),
-    VEPPlugin.UTR_ANNOTATOR: SourceTerms("Computed from Ensembl transcripts", True),
+    VEPPlugin.SPLICEREGION: COMPUTED_FROM_ENSEMBL,
+    VEPPlugin.SPLICEVAULT: NOT_REVIEWED,
+    VEPPlugin.UTR_ANNOTATOR: COMPUTED_FROM_ENSEMBL,
 }
 
 VEP_CUSTOM_TERMS: dict[VEPCustom, SourceTerms] = {
     VEPCustom.ALPHAGENOME_SPLICING: SourceTerms("AlphaGenome: non-commercial, not diagnostic", False),
     VEPCustom.COSMIC: SourceTerms("COSMIC: licensed, no redistribution", False),
-    VEPCustom.DENOVO_DB: SourceTerms(_NOT_REVIEWED, False),
-    VEPCustom.GNOMAD_2: SourceTerms("gnomAD: no restrictions on use", True),
-    VEPCustom.GNOMAD_3: SourceTerms("gnomAD: no restrictions on use", True),
-    VEPCustom.GNOMAD_4: SourceTerms("gnomAD: no restrictions on use", True),
-    VEPCustom.GNOMAD_SV: SourceTerms("gnomAD: no restrictions on use", True),
-    VEPCustom.GNOMAD_SV_NAME: SourceTerms("gnomAD: no restrictions on use", True),
-    VEPCustom.PHASTCONS_100_WAY: SourceTerms("UCSC conservation tracks: freely available", True),
-    VEPCustom.PHASTCONS_30_WAY: SourceTerms("UCSC conservation tracks: freely available", True),
-    VEPCustom.PHASTCONS_46_WAY: SourceTerms("UCSC conservation tracks: freely available", True),
-    VEPCustom.PHYLOP_100_WAY: SourceTerms("UCSC conservation tracks: freely available", True),
-    VEPCustom.PHYLOP_30_WAY: SourceTerms("UCSC conservation tracks: freely available", True),
-    VEPCustom.PHYLOP_46_WAY: SourceTerms("UCSC conservation tracks: freely available", True),
-    VEPCustom.REPEAT_MASKER: SourceTerms(_NOT_REVIEWED, False),
-    VEPCustom.TOPMED: SourceTerms(_NOT_REVIEWED, False),
-    VEPCustom.UK10K: SourceTerms(_NOT_REVIEWED, False),
+    VEPCustom.DENOVO_DB: NOT_REVIEWED,
+    VEPCustom.GNOMAD_2: GNOMAD,
+    VEPCustom.GNOMAD_3: GNOMAD,
+    VEPCustom.GNOMAD_4: GNOMAD,
+    VEPCustom.GNOMAD_SV: GNOMAD,
+    VEPCustom.GNOMAD_SV_NAME: GNOMAD,
+    VEPCustom.PHASTCONS_100_WAY: UCSC_CONSERVATION,
+    VEPCustom.PHASTCONS_30_WAY: UCSC_CONSERVATION,
+    VEPCustom.PHASTCONS_46_WAY: UCSC_CONSERVATION,
+    VEPCustom.PHYLOP_100_WAY: UCSC_CONSERVATION,
+    VEPCustom.PHYLOP_30_WAY: UCSC_CONSERVATION,
+    VEPCustom.PHYLOP_46_WAY: UCSC_CONSERVATION,
+    VEPCustom.REPEAT_MASKER: NOT_REVIEWED,
+    VEPCustom.TOPMED: NOT_REVIEWED,
+    VEPCustom.UK10K: NOT_REVIEWED,
 }
 
-_DBNSFP_GENE = "dbnsfp_gene"
-_HGNC = "hgnc"
-_UNIPROT = "uniprot"
+_GENE_VERSION = "variantannotation__transcript_version__gene_version"
+_GENE_ANNOTATION = "variantannotation__gene__geneannotation"
 
-# Columns not filled by VEP, by SOURCE_TERMS key. Composites (cadd, gnomad...) are left out: they follow their members
-NON_VEP_COLUMN_SOURCES: dict[str, str] = {
-    "variant": "variant",
-    "chrom": "variant",
-    "position": "variant",
-    "ref": "variant",
-    "alt": "variant",
-    "svlen": "variant",
-    "hgvs_g": ENSEMBL,
-    "gene_id": ENSEMBL,
-    "overlapping_symbols": ENSEMBL,
-    "transcript_biotype": ENSEMBL,
-    "gene_biotype": ENSEMBL,
-    "gene_description": ENSEMBL,
-    "gene_symbol": ENSEMBL,
-    "clingen_allele": "clingen_allele",
-    "refseq_gene_summary": "ncbi_gene",
-    "gnomad_hemi_count": "gnomad",
-    "gnomad_oe_lof": "gnomad",
-    "hpo_terms": "hpo",
-    "mondo_terms": "mondo",
-    "omim_terms": "omim",
-    "gene_disease_moderate_or_above": "gencc",
-    "gene_disease_supportive_or_below": "gencc",
-    "spliceai_max_ds": "spliceai",
-    "maxentscan_percent_diff_ref": "maxentscan",
-    "predictions_num_benign": "dbnsfp",
-    "predictions_num_pathogenic": "dbnsfp",
-    **dict.fromkeys(["clinical_significance", "clinvar_allele_id", "clinvar_clinical_sources",
-                     "clinvar_disease_database_name", "clinvar_highest_oncogenicity", "clinvar_highest_pathogenicity",
-                     "clinvar_oncogenic_classification", "clinvar_oncogenic_review_status", "clinvar_origin",
-                     "clinvar_preferred_disease_name", "clinvar_review_status", "clinvar_somatic_review_status",
-                     "clinvar_somatic_tier", "clinvar_variation_id", "conflicting_clinical_significance",
-                     "drug_response"], "clinvar"),
-    **dict.fromkeys(["synonyms", "hgnc_name", "ccds_ids", "gene_family_tag", "gene_family_description", "hgnc_symbol",
-                     "band", "mgi_id", "omim_id", "previous_symbols", "rgd_id", "ucsc_id"], _HGNC),
-    **dict.fromkeys(["uniprot_id", "function_from_uniprotkb", "pathway_from_uniprotkb", "uniprot_reactome",
-                     "tissue_specificity_from_uniprotkb"], _UNIPROT),
-    **dict.fromkeys(["essential_gene_crispr", "essential_gene_crispr2", "essential_gene_gene_trap",
-                     "expression_egenetics", "expression_gnf_atlas", "gene_damage_index_phred",
-                     "gene_damage_index_score", "gene_indispensability_pred", "gene_indispensability_score", "ghis",
-                     "gnomad_pli", "gnomad_pnull", "gnomad_prec", "go_biological_process", "go_cellular_component",
-                     "go_molecular_function", "gwas_trait_association", "hipred_prediction", "hipred_score",
-                     "interactions_biogrid", "interactions_consensus_pathdb", "loftool", "pathway_biocarta_full",
-                     "pathway_consensus_pathdb", "pathway_kegg_full", "pathway_kegg_id", "phi", "prec"],
-                    _DBNSFP_GENE),
+# Columns VEP doesn't fill, by their variant_column: a key is a whole path, or a relation whose every field it covers.
+# A relation's field reached through a further relation doesn't match it, so a new relation needs its own entry
+PATH_TERMS: dict[str, SourceTerms] = {
+    "id": VARIANT,
+    "svlen": VARIANT,
+    "locus": VARIANT,
+    "locus__contig": VARIANT,
+    "locus__ref": VARIANT,
+    "alt": VARIANT,
+    "variantallele__allele__clingen_allele": SourceTerms("ClinGen Allele Registry: public identifiers", True),
+    "clinvar": CLINVAR,
+    "variantannotation__gene__identifier": ENSEMBL,
+    "variantannotation__gene__summary": SourceTerms("NCBI Gene / RefSeq: public domain", True),
+    "variantannotation__transcript_version": ENSEMBL,
+    _GENE_VERSION: ENSEMBL,
+    f"{_GENE_VERSION}__gene_symbol": ENSEMBL,
+    f"{_GENE_VERSION}__hgnc": HGNC,
+    f"{_GENE_VERSION}__hgnc__gene_symbol": HGNC,
+    f"{_GENE_VERSION}__hgnc__uniprot": SourceTerms("UniProt: CC BY 4.0, attribution", True),
+    f"{_GENE_ANNOTATION}__dbnsfp_gene": DBNSFP,
+    f"{_GENE_ANNOTATION}__gene_disease_moderate_or_above": NOT_REVIEWED,  # GenCC
+    f"{_GENE_ANNOTATION}__gene_disease_supportive_or_below": NOT_REVIEWED,  # GenCC
+    f"{_GENE_ANNOTATION}__gnomad_oe_lof": GNOMAD,
+    f"{_GENE_ANNOTATION}__hpo_terms": SourceTerms("HPO: free to use with attribution, unmodified", True),
+    f"{_GENE_ANNOTATION}__mondo_terms": SourceTerms("MONDO: CC BY 4.0, attribution", True),
+    f"{_GENE_ANNOTATION}__omim_terms": SourceTerms("OMIM: no redistribution without a licence", False),
 }
 
 # VariantGrid's own data, whose public part public_access works out from what is shared - never shown as a column
@@ -149,12 +114,19 @@ INTERNAL_COLUMNS = frozenset({
 })
 
 
-def vep_column_terms(c: VEPColumnDef) -> SourceTerms:
+def _vep_column_terms(c: VEPColumnDef) -> SourceTerms:
     if c.vep_plugin:
         return VEP_PLUGIN_TERMS[c.vep_plugin]
     if c.vep_custom:
         return VEP_CUSTOM_TERMS[c.vep_custom]
-    return SOURCE_TERMS[ENSEMBL]
+    return ENSEMBL
+
+
+def _path_terms(variant_column: str) -> list[SourceTerms]:
+    relation = variant_column.rpartition("__")[0]
+    if terms := PATH_TERMS.get(variant_column) or PATH_TERMS.get(relation):
+        return [terms]
+    return []
 
 
 def _column_terms() -> dict[str, list[SourceTerms]]:
@@ -162,24 +134,22 @@ def _column_terms() -> dict[str, list[SourceTerms]]:
     terms: dict[str, list[SourceTerms]] = {}
     for c in VEP_COLUMNS:
         for vgc in c.variant_grid_columns:
-            terms.setdefault(vgc, []).append(vep_column_terms(c))
-    for vgc, source in NON_VEP_COLUMN_SOURCES.items():
-        terms.setdefault(vgc, []).append(SOURCE_TERMS[source])
+            terms.setdefault(vgc, []).append(_vep_column_terms(c))
+    for vgc, variant_column in VariantGridColumn.objects.exclude(pk__in=INTERNAL_COLUMNS).values_list("pk",
+                                                                                                    "variant_column"):
+        if vgc.startswith("annotsv_"):
+            terms[vgc] = [ANNOTSV]
+        elif vgc not in terms and (path_terms := _path_terms(variant_column)):
+            terms[vgc] = path_terms
+    for vgc, inputs in CALCULATED_COLUMN_INPUTS.items():
+        # An input no source is known for leaves the column hidden
+        terms[vgc] = [t for i in inputs for t in terms.get(i, [NOT_REVIEWED])]
     return terms
-
-
-def _annotsv_column(grid_column_name: str) -> bool:
-    return grid_column_name.startswith("annotsv_")
 
 
 def anonymous_display_columns() -> frozenset[str]:
     """ grid_column_names a page for visitors without a login may draw """
-    anonymous = set()
-    for vgc, terms in _column_terms().items():
-        if _annotsv_column(vgc):
-            terms = [SOURCE_TERMS["annotsv"]]
-        if all(t.anonymous for t in terms):
-            anonymous.add(vgc)
+    anonymous = {vgc for vgc, terms in _column_terms().items() if all(t.anonymous for t in terms)}
 
     members_by_composite: dict[str, set[str]] = {}
     for composite_id, column_id in CompositeColumnMember.objects.values_list("composite_id", "column_id"):
@@ -189,8 +159,8 @@ def anonymous_display_columns() -> frozenset[str]:
 
 
 def unreviewed_columns() -> list[str]:
-    """ VariantGridColumns no source is recorded for - each needs a NON_VEP_COLUMN_SOURCES or INTERNAL_COLUMNS entry """
+    """ VariantGridColumns no source is recorded for - each needs a PATH_TERMS or INTERNAL_COLUMNS entry """
     known = _column_terms().keys() | INTERNAL_COLUMNS
     composites = set(CompositeColumnMember.objects.values_list("composite_id", flat=True))
     return sorted(vgc for vgc in VariantGridColumn.objects.values_list("pk", flat=True)
-                  if vgc not in known and vgc not in composites and not _annotsv_column(vgc))
+                  if vgc not in known and vgc not in composites)
