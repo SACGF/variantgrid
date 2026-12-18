@@ -9,11 +9,12 @@ from library.guardian_utils import add_public_group_read_permission, all_users_g
 from snpdb.enums import ImportStatus
 from snpdb.fake_data import create_fake_cohort
 from snpdb.models import GenomeBuild, Sample, SettingsInitialGroupPermission, UserSettingsOverride
+from snpdb.public_shares import public_shares_unsafe_to_serve
 
 PUBLIC_GENE_PAGE = {"gene": True, "variant": False, "search": False}
 
 
-class OneOffMovePublicSharesTest(TestCase):
+class MovePublicSharesTest(TestCase):
     """ 'public' becomes what visitors without a login see, so what owners shared there moves to every logged-in
         user (#3038) """
 
@@ -38,7 +39,7 @@ class OneOffMovePublicSharesTest(TestCase):
                                                                                group=public_group(), read=True)
 
     def _move(self):
-        call_command("one_off_move_public_shares", apply=True, stdout=StringIO())
+        call_command("move_public_shares", apply=True, stdout=StringIO())
 
     def test_refuses_without_public_pages(self):
         with override_settings(PUBLIC_PAGES=dict.fromkeys(PUBLIC_GENE_PAGE, False)), self.assertRaises(CommandError):
@@ -58,3 +59,9 @@ class OneOffMovePublicSharesTest(TestCase):
         logged_in_initial = SettingsInitialGroupPermission.objects.get(settings=self.initial_permission.settings,
                                                                        group=all_users_group())
         self.assertTrue(logged_in_initial.read)
+
+    @override_settings(PUBLIC_PAGES=PUBLIC_GENE_PAGE)
+    def test_public_pages_refuse_to_serve_until_moved(self):
+        self.assertTrue(public_shares_unsafe_to_serve())
+        self._move()
+        self.assertFalse(public_shares_unsafe_to_serve())

@@ -39,8 +39,8 @@ class ManualMigrationAttempt(TimeStampedModel):
 
 
 class ManualGateSatisfied(TimeStampedModel):
-    """ Records that an operator has confirmed a ManualGate (see manual.gates) as satisfied.
-        A gate is considered satisfied while at least one row for its name exists. """
+    """ Records that an operator has confirmed a ManualGate (see manual.gates) as satisfied, or that a command has
+        done a step later code depends on (snpdb/public_shares.py). Satisfied while at least one row for its name exists """
     name = models.TextField()
     source_version = models.TextField(null=True, blank=True)
     note = models.TextField(null=True, blank=True)

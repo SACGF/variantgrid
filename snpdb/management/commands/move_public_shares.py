@@ -10,7 +10,9 @@ cohorts, analyses (template runs included, which are built from a user's sample)
 user, lab, organisation and global settings that share new uploads with `public`. Owners opt back in from the sharing
 page.
 
-Prints the report; --apply moves, and only on a deployment that turns a public page on.
+Prints the report; --apply moves, only on a deployment that turns a public page on, and records that it has run
+(`snpdb/public_shares.py`): gunicorn refuses to start with public pages on until then. A migration registers it where
+public pages are on; a deployment that turns them on later runs it by hand.
 """
 from collections import Counter, defaultdict
 
@@ -24,7 +26,12 @@ from guardian.models import GroupObjectPermission
 from analysis.models import Analysis
 from genes.models import GeneList, GeneListCategory
 from library.guardian_utils import all_users_group, public_group
-from snpdb.models import CustomColumnsCollection, SettingsInitialGroupPermission, TagConfigCollection
+from snpdb.models import (
+    CustomColumnsCollection,
+    SettingsInitialGroupPermission,
+    TagConfigCollection,
+)
+from snpdb.public_shares import record_public_shares_moved
 
 # Reference data the deployment shares with `public` itself
 _KEPT = {
@@ -41,8 +48,6 @@ def _model_label(content_type: ContentType) -> str:
 
 
 class Command(BaseCommand):
-    category = "one-off"
-
     def add_arguments(self, parser):
         parser.add_argument("--apply", action="store_true", help="Move the shares (default only reports)")
 
@@ -140,5 +145,7 @@ class Command(BaseCommand):
                 sigp.read = False
                 sigp.write = False
                 sigp.save()
-        self.stdout.write(f"Moved {len(to_move)} object permissions and {len(initial_permissions)} initial "
-                          "permission settings from 'public' to 'logged_in_users'")
+            moved = (f"Moved {len(to_move)} object permissions and {len(initial_permissions)} initial permission "
+                     "settings from 'public' to 'logged_in_users'")
+            record_public_shares_moved(note=moved)
+        self.stdout.write(moved)
