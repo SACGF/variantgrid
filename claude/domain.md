@@ -237,8 +237,10 @@ A lab's classification settings (ClinVar key, `classification_config`, research,
 `OrganizationClassificationSettings` for the organization's `classification_config`; every Lab and Organization has one.
 
 **Guardian permissions** - object-level read/write via `library/django_utils/guardian_permissions_mixin.py:GuardianPermissionsMixin`
-(`can_view`, `check_can_write`, `filter_for_user`). Standard groups `all_users` and `public`
-(`library/guardian_utils.py`); `admin_bot` is the system user.
+(`can_view`, `check_can_write`, `filter_for_user`). Standard groups `logged_in_users` (`all_users_group`) and `public`
+(`library/guardian_utils.py`); `admin_bot` is the system user. Every user is in both, so they differ only for a visitor
+without a login, who reads what is shared with `public` (guardian's anonymous user is in `public` alone): with
+`PUBLIC_PAGES` on, `public` is "Anyone on the internet (no login)" (#3038).
 
 **UserSettings** - `snpdb/models/models_user_settings.py:UserSettings`. Layered preferences (Global → Organization → Lab →
 User, later wins) read through `UserSettings.get_for_user`; holds the default build, columns and initial permission groups.

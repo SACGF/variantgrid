@@ -18,7 +18,7 @@ from analysis.models.nodes.analysis_node import AnalysisDag
 from analysis.models.nodes.node_utils import get_toposorted_nodes, reload_analysis_nodes
 from annotation.models import AnnotationVersion
 from library.django_utils.database_utils import advisory_lock
-from library.guardian_utils import add_public_group_read_permission
+from library.guardian_utils import add_all_users_group_read_permission
 from snpdb.models import Cohort, GenomeBuild, Sample
 
 
@@ -106,7 +106,7 @@ def _get_single_template_run_analysis(klass, analysis_template: AnalysisTemplate
                                        annotation_version=annotation_version, **kwargs)
         at_run.analysis.visible = False
         at_run.analysis.save()
-        add_public_group_read_permission(at_run.analysis)
+        add_all_users_group_read_permission(at_run.analysis)
         klass.objects.create(analysis_template_run=at_run, **kwargs)
         return at_run.analysis
 

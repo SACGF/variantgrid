@@ -1,5 +1,6 @@
 {% load static %}
 {% load js_tags %}
+{% load user_tags %}
 <div id="permissions-embedded-page">
 <script src="{% static 'js/snpdb/group_permissions.js' %}"></script>
 <script>
@@ -40,7 +41,7 @@
         
     {% for form in permission_forms %}
     <tr>
-        <td><a href="{% url 'view_group' form.group.pk %}">{{ form.group }}</a> </td>
+        <td><a href="{% url 'view_group' form.group.pk %}">{{ form.group|share_group_label }}</a> </td>
         <td>{{ form.read }}</td>
         <td>{{ form.write }}</td>
     </tr>
