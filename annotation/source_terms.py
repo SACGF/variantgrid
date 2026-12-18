@@ -51,10 +51,10 @@ UCSC_CONSERVATION = SourceTerms("UCSC conservation", UCSC.terms, True, UCSC.url)
 DBNSFP = SourceTerms("dbNSFP", "Non-commercial; several components need their own licence", False)
 OMIM = SourceTerms("OMIM", "No redistribution without a licence", False)
 ALPHAGENOME_URL = "https://deepmind.google.com/science/alphagenome/terms"
-REPEAT_MASKER = not_reviewed(
-    "RepeatMasker", "https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=rmsk",
-    "UCSC terms allow display with credit, but hg38/hg19 were made with the Repbase library (commercially licensed "
-    "since 2019) and the T2T file with Dfam")
+REPEAT_MASKER = SourceTerms(
+    "RepeatMasker", "UCSC annotation, free to use crediting Arian Smit, Robert Hubley and GIRI. Made with the Repbase "
+                    "library, whose own licence restricts redistributing the library, not the annotation", True,
+    "https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=rmsk")
 
 VEP_PLUGIN_TERMS: dict[VEPPlugin, SourceTerms] = {
     VEPPlugin.AVI: SourceTerms("AlphaGenome Variant Impact", "Non-commercial use only; not for clinical "
@@ -64,8 +64,9 @@ VEP_PLUGIN_TERMS: dict[VEPPlugin, SourceTerms] = {
     VEPPlugin.EVE: not_reviewed("EVE / popEVE", "https://evemodel.org/download",
                                 "the code is MIT; no licence found for the scores"),
     VEPPlugin.GRANTHAM: SourceTerms("Grantham", "Grantham (1974) matrix, computed locally", True),
-    VEPPlugin.LOFTOOL: not_reviewed("LoFtool", "https://academic.oup.com/bioinformatics/article/33/4/471/2525582",
-                                    "scores ship in the Apache-2.0 VEP_plugins repo, whose licence is for code"),
+    VEPPlugin.LOFTOOL: SourceTerms("LoFtool", "Supplementary scores of Fadista et al. 2017, which Ensembl redistributes "
+                                              "in its VEP_plugins repo", True,
+                                   "https://academic.oup.com/bioinformatics/article/33/4/471/2525582"),
     VEPPlugin.MASTERMIND: SourceTerms("Mastermind", "Genomenon: licensed data", False),
     VEPPlugin.MAVEDB: SourceTerms("MaveDB", "Licence varies by score set", False),
     VEPPlugin.MAXENTSCAN: SourceTerms("MaxEntScan", "Academic use", False),
@@ -107,11 +108,15 @@ VEP_CUSTOM_TERMS: dict[VEPCustom, SourceTerms] = {
                                  "https://www.uk10k.org/data_access.html"),
 }
 
-ANNOTSV_BENIGN_SV = not_reviewed(
-    "AnnotSV benign SVs", "https://lbgi.fr/AnnotSV/",
-    "dbVar, CMRI, HPRC, 1000 Genomes, PacBio CoLoRS, gnomAD-SV, DDD, IMH and ClinGen - CMRI and CoLoRS unchecked")
-ANNOTSV_RANKING = not_reviewed("AnnotSV ACMG ranking", "https://lbgi.fr/AnnotSV/",
-                               "AnnotSV's own score; OMIM morbid genes are one of its inputs")
+# AnnotSV downloads only sources free of a commercial licence, apart from GeneHancer and COSMIC, which are installed
+# separately (neither is) - its terms ask users of its results to cite it
+ANNOTSV_TERMS_URL = "https://lbgi.fr/AnnotSV/termsofuse"
+ANNOTSV_BENIGN_SV = SourceTerms(
+    "AnnotSV benign SVs", "dbVar, CMRI, HPRC, 1000 Genomes, PacBio CoLoRS, gnomAD-SV, DDD, IMH and ClinGen, as AnnotSV "
+                          "distributes them; cite AnnotSV", True, ANNOTSV_TERMS_URL)
+ANNOTSV_RANKING = SourceTerms("AnnotSV ACMG ranking", "AnnotSV's own score; cite AnnotSV. OMIM morbid status is one "
+                                                      "of its inputs, but no OMIM content is shown", True,
+                              ANNOTSV_TERMS_URL)
 ENCODE_BLACKLIST = not_reviewed("ENCODE blacklist", "https://github.com/Boyle-Lab/Blacklist",
                                 "the code is GPL-3; no licence stated for the region lists")
 
@@ -120,8 +125,9 @@ ANNOTSV_COLUMN_TERMS: dict[str, SourceTerms] = {
     "annotsv_acmg_class": ANNOTSV_RANKING,
     "annotsv_acmg_score": ANNOTSV_RANKING,
     "annotsv_acmg_criteria": ANNOTSV_RANKING,
-    "annotsv_re_gene": not_reviewed("AnnotSV regulatory elements", "https://lbgi.fr/AnnotSV/",
-                                    "ABC, EnhancerAtlas, miRTargetLink and MPRA"),
+    "annotsv_re_gene": SourceTerms("AnnotSV regulatory elements", "ABC, EnhancerAtlas, miRTargetLink and MPRA, as "
+                                                                  "AnnotSV distributes them; cite AnnotSV", True,
+                                   ANNOTSV_TERMS_URL),
     "annotsv_repeat_type_left": REPEAT_MASKER,
     "annotsv_repeat_type_right": REPEAT_MASKER,
     "annotsv_segdup_left": UCSC,
