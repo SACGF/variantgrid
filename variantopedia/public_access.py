@@ -8,20 +8,18 @@ get their data through, so the rules live here rather than in each view.
 2. Annotation: only the columns whose sources' licences allow it (`annotation/source_terms.py`) -
    `public_annotation_columns`.
 3. Signals from private samples: counts are only over public samples (`public_observations`); an aggregate over
-   every sample goes through `reportable_count`, Beacon's small-count floor. A variant has a public page only if it
-   has public content (`variant_has_public_content`), and `get_public_variant_or_404` answers "no such variant" and
-   "exists, private only" with the same 404.
+   every sample goes through `reportable_count`, Beacon's small-count floor. Every variant has a public page: one
+   only in private samples shows no calls, the same as one in no samples.
 """
 from dataclasses import dataclass
 from typing import Optional
 
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.db.models import Q, QuerySet
-from django.http import Http404
+from django.db.models import QuerySet
 
 from annotation.column_sources import anonymous_display_columns
-from annotation.models import ClinVar, VariantAnnotationVersion
+from annotation.models import VariantAnnotationVersion
 from classification.enums import ShareLevel
 from classification.models.classification import ClassificationModification
 from snpdb.models import Sample, Variant
@@ -65,22 +63,3 @@ def reportable_count(count: int) -> Optional[int]:
         return None
     return count
 
-
-def variant_has_public_content(variant: Variant) -> bool:
-    """ A ClinVar record, a public classification, or a call in a public sample. Most variant rows exist because a
-        sample with them was uploaded, so a row alone says nothing public """
-    clinvar_q = Q(variant=variant)
-    if allele := variant.allele:
-        clinvar_q |= Q(variant__variantallele__allele=allele)
-        if public_classifications().filter(classification__allele=allele).exists():
-            return True
-    if ClinVar.objects.filter(clinvar_q).exists():
-        return True
-    return public_observations(variant).alt > 0
-
-
-def get_public_variant_or_404(variant_id: int) -> Variant:
-    if variant := Variant.objects.filter(pk=variant_id).first():
-        if variant_has_public_content(variant):
-            return variant
-    raise Http404("No variant found")
