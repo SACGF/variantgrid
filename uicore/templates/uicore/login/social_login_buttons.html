@@ -1,0 +1,16 @@
+{% comment %}A button per configured provider. process is "login", or "connect" to add one to the logged in user.
+A POST, so that a link cannot start a login.{% endcomment %}
+{% load socialaccount %}
+{% get_providers as social_providers %}
+{% for provider in social_providers %}
+    <form method="post" action="{% provider_login_url provider process=process next=next %}" class="mb-2">
+        {% csrf_token %}
+        <button class="btn btn-outline-secondary w-100" type="submit">
+            <i class="fa-brands fa-{{ provider.id }}"></i>
+            {% if process == "connect" %}Connect{% else %}Continue with{% endif %} {{ provider.name }}
+        </button>
+    </form>
+{% endfor %}
+{% if social_providers and process == "login" %}
+    <div class="text-center text-muted my-3">or</div>
+{% endif %}

@@ -9,7 +9,12 @@
     "broker_url": "amqp://guest:guest@localhost"
   },
   "INSTALLED_APPS": {
-    "maps": false
+    "maps": false,
+    "social_login": false
+  },
+  "SOCIAL_LOGIN": {
+    "google": {"client_id": null, "secret": null},
+    "github": {"client_id": null, "secret": null}
   },
   "CLINGEN_ALLELE_REGISTRY": {
     "login": "variantgrid",

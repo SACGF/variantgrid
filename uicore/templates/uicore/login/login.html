@@ -21,6 +21,10 @@
 {% else %}
     <hr/>
     <div class="mr-4">
+        {% if use_social_login %}
+            {% comment %}An include, as its tag library only exists when allauth is installed{% endcomment %}
+            {% include "uicore/login/social_login_buttons.html" with process="login" %}
+        {% endif %}
         <form id='login' method="post" action="." role="login">
             {% csrf_token %}
             {% labelled label="Username" errors=form.errors.username %}<input name="username" class="form-control" autofocus />{% endlabelled %}

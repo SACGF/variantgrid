@@ -121,6 +121,26 @@ def check_oidc(app_configs, **kwargs):
     return messages
 
 
+@register(Tags.security)
+def check_social_login(app_configs, **kwargs):
+    """Google / GitHub sign-in (#3034) creates local accounts, and needs an OAuth client per provider."""
+    messages = []
+    if not settings.USE_SOCIAL_LOGIN:
+        return messages
+
+    if settings.USE_OIDC:
+        messages.append(Error("INSTALLED_APPS.social_login is on under OIDC - accounts live in Keycloak, so a user "
+                              "created by a Google or GitHub login loses their groups at the next Keycloak login",
+                              hint="Turn INSTALLED_APPS.social_login off in settings_config.json, and add identity "
+                                   "providers in Keycloak instead.", id="variantgrid.E029"))
+    if not settings.SOCIALACCOUNT_PROVIDERS:
+        messages.append(Warning("INSTALLED_APPS.social_login is on but no provider has an OAuth client, so the "
+                                "login page offers none",
+                                hint='Add "SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...}} (and/or '
+                                     '"github") to settings_config.json.', id="variantgrid.W008"))
+    return messages
+
+
 @register(Tags.compatibility)
 def check_feature_dependencies(app_configs, **kwargs):
     """A feature switched on without the setting it sends through or identifies itself with."""

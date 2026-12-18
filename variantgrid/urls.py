@@ -90,6 +90,9 @@ else:
     urlpatterns += [path('accounts/', login_not_required_include('registration.backends.default.urls'))]
 
 
+if settings.USE_SOCIAL_LOGIN:
+    urlpatterns += [path('accounts/social/', login_not_required_include('variantgrid.social_login.urls'))]
+
 if settings.USE_OIDC:
     urlpatterns += [
         path('oidc/', login_not_required_include('mozilla_django_oidc.urls')),

@@ -285,6 +285,17 @@ every user's at Settings → All API Tokens and issue one with `manage.py drf_us
 neither token class - its API authenticates through Keycloak - so the setting is off there. Brute force isn't throttled
 (`axes` covers only password logins), which is acceptable for 256-bit random keys.
 
+Sign in with Google / GitHub (#3034) is django-allauth's social accounts, `variantgrid/social_login/`, next to the
+username/password login: `"INSTALLED_APPS": {"social_login": true}` in `settings_config.json` (`USE_SOCIAL_LOGIN`) adds
+the allauth apps, middleware, backend and urls, then `migrate` creates its tables; with it off none of allauth is loaded.
+A provider is offered once its OAuth client is there too, `"SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...},
+"github": {...}}`, registered at the provider with the callback `https://<host>/accounts/social/<provider>/login/callback/`
+(a client per deployment). A first login creates a normal user (so `snpdb/signals/signal_handlers.py:user_post_save_handler`
+gives it its groups and private lab), but only on an email the provider has verified and no account already has: a
+matching local account is never linked, because local registration doesn't verify emails, and its owner connects the
+provider from Settings → Sign-in accounts instead (`variantgrid/social_login/adapters.py:SocialAccountAdapter`). Not for
+OIDC deployments (`snpdb/checks.py:check_social_login`).
+
 Privilege has two levels: a user and a superuser. `is_staff` is not a supported tier: the OIDC backend sets it from the same
 flag as `is_superuser` (`oidc_auth/backend.py`), no deployment grants one without the other, and a new permission check uses
 `is_superuser`. The handful of `is_staff` checks that exist (`library/django_utils/__init__.py:staff_only` on the seqauto admin
