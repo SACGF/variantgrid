@@ -53,17 +53,17 @@ def get_igv_data(user, genome_build: GenomeBuild = None):
 
 
 class UserDataPrefix(models.Model):
-    """ This is used to alter user paths (eg from /data/x on the server to a mapped network drive etc) """
+    """ Where a user has a server directory (/data on the server is a mapped network drive on their machine), so
+        IGV is sent paths it can open. Which prefix applies to a path is userDataPath in igv.js """
     user = models.ForeignKey(User, on_delete=CASCADE)
     prefix = models.TextField()
     replacement = models.TextField()
 
+    PATH_SEPARATORS = "/\\"
+
     @staticmethod
-    def get_replace_dict(user):
-        replace_dict = {}
-        for prefix, replacement in user.userdataprefix_set.values_list("prefix", "replacement"):
-            replace_dict[prefix] = replacement
-        return replace_dict
+    def get_replace_dict(user) -> dict[str, str]:
+        return dict(user.userdataprefix_set.order_by("pk").values_list("prefix", "replacement"))
 
 
 # Preset windows (stored in days) rather than a free integer - staleness is fuzzy, and shared

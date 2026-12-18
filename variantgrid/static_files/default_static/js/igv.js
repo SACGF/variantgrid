@@ -11,16 +11,34 @@ function getIgvSettings() {
     return getAnalysisWindow().ANALYSIS_SETTINGS || {};
 }
 
-// replaceDict is {serverPrefix: userPrefix} - {"/data/": "Z:\\"}
-function replaceFilePrefix(replaceDict, alignmentFiles) {
-    return alignmentFiles.filter(Boolean).map(alignmentFile => {
-        for (const [fromValue, toValue] of Object.entries(replaceDict || {})) {
-            if (alignmentFile.startsWith(fromValue)) {
-                return alignmentFile.replace(fromValue, toValue);
+// Where the user has a server path. replaceDict is {serverPrefix: userPrefix} - {"/data": "Z:\\"}. The longest prefix
+// wins, whatever order they are in. A prefix covers whole directory names (/data is not the start of /database/a.bam)
+// and a separator ending either side changes nothing, so "/data" and "/data/" are the same prefix
+function userDataPath(replaceDict, serverPath) {
+    let best = null;
+    for (const [prefix, replacement] of Object.entries(replaceDict || {})) {
+        const directory = prefix.replace(/[/\\]+$/, "");
+        const remainder = serverPath.slice(directory.length);
+        const endsAtSeparator = remainder === "" || remainder[0] === "/" || remainder[0] === "\\";
+        if (serverPath.startsWith(directory) && endsAtSeparator) {
+            if (best === null || directory.length > best.directory.length) {
+                best = {directory: directory, replacement: replacement, remainder: remainder};
             }
         }
-        return alignmentFile;
-    });
+    }
+    if (best === null) {
+        return serverPath;
+    }
+    const relativePath = best.remainder.replace(/^[/\\]+/, "");
+    if (!relativePath) {
+        return best.replacement;
+    }
+    const separator = /[/\\]$/.test(best.replacement) ? "" : best.remainder[0];
+    return best.replacement + separator + relativePath;
+}
+
+function replaceFilePrefix(replaceDict, alignmentFiles) {
+    return alignmentFiles.filter(Boolean).map(alignmentFile => userDataPath(replaceDict, alignmentFile));
 }
 
 // Port requests, sent in order. IGV's /goto reads only the locus, so without alignment files the genome is

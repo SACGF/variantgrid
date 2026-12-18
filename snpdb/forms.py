@@ -18,7 +18,7 @@ from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
 from django.db.models import Q
-from django.forms import ALL_FIELDS, EmailInput, URLInput, inlineformset_factory
+from django.forms import ALL_FIELDS, BaseInlineFormSet, EmailInput, URLInput, inlineformset_factory
 from django.forms.forms import DeclarativeFieldsMetaclass
 from django.forms.widgets import HiddenInput, NullBooleanSelect, Textarea, TextInput
 from guardian import shortcuts
@@ -69,6 +69,7 @@ from snpdb.models.models_user_settings import (
     ANALYSIS_NODE_ZOOM_MAX,
     ANALYSIS_NODE_ZOOM_MIN,
     ANALYSIS_NODE_ZOOM_STEP,
+    UserDataPrefix,
 )
 from snpdb.sample_file_path import PATTERN_KEYS, validate_sample_file_path_pattern
 from snpdb.tag_operations import get_case_collision
@@ -507,6 +508,30 @@ SampleFilesFormSet = inlineformset_factory(Sample,
                                            widgets={'label': TextInput(),
                                                     'file_path': TextInput()},
                                            extra=1)
+
+
+class BaseUserDataPrefixFormSet(BaseInlineFormSet):
+    """ A user's IGV path prefixes. The longest matching prefix is the one applied, so a prefix may sit inside
+        another (/data and /data/bams) but not be listed twice """
+
+    def clean(self):
+        super().clean()
+        directories = set()
+        for form in self.forms:
+            prefix = form.cleaned_data.get("prefix")
+            if not prefix or self._should_delete_form(form):
+                continue
+            directory = prefix.rstrip(UserDataPrefix.PATH_SEPARATORS)
+            if directory in directories:
+                form.add_error("prefix", "This prefix is already listed - each can only have one replacement")
+            directories.add(directory)
+
+
+UserDataPrefixFormSet = inlineformset_factory(
+    User, UserDataPrefix, formset=BaseUserDataPrefixFormSet, fields=("prefix", "replacement"),
+    widgets={"prefix": TextInput(attrs={"class": "form-control", "placeholder": "eg /data/bams"}),
+             "replacement": TextInput(attrs={"class": "form-control", "placeholder": "eg Z:\\bams"})},
+    can_delete=True, extra=2, max_num=10)
 
 
 class VCFSampleFilesPatternForm(forms.Form):

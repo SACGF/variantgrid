@@ -1,69 +1,77 @@
 {% extends "uicore/page/base.html" %}
-{% load crispy_forms_tags %}
-{% load crispy_forms_field %}
+{% load static %}
+{% load js_tags %}
 {% load ui_help %}
 {% block title %}IGV Integration{% endblock %}
-{% block header %}
-    <style>
-        table#example-replacement {
-            border-collapse: collapse;
-        }
-        table#example-replacement td {
-            padding: 2px;
-            border: 2px solid black;
-        }
-        #tag-table {
-            max-width: 750px;
-        }
-    </style>
+{% block head %}
+    <script src="{% static 'js/snpdb/igv_integration.js' %}"></script>
 {% endblock %}
-
 {% block content %}
 <div class="container">
-	{% page_help page_id='settings/igv_integration_help' title="IGV Integration" %}
+    {% page_help page_id='settings/igv_integration_help' title="IGV Integration" %}
 
+    <p>
+        IGV is contacted on your machine at <code>{{ igv_base_url }}</code> - the port is "IGV Port" in
+        <a href="{% url 'view_user_settings' %}">User Settings</a>.
+    </p>
 
-	<form id='igv-integration-form' method="post">
+    <form id="igv-integration-form" method="post">
         {% csrf_token %}
-		<table class="table">
-            {% for f in formset.management_form %}
-                {{ f }}
+        {{ formset.management_form }}
+        {% for error in formset.non_form_errors %}
+            <div class="alert alert-danger">{{ error }}</div>
+        {% endfor %}
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>Server path starts with</th>
+                    <th>Replace with</th>
+                    <th class="text-center">Delete</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for f in formset.forms %}
+                <tr class="user-data-prefix">
+                    <td>
+                        {% for hidden in f.hidden_fields %}{{ hidden }}{% endfor %}
+                        {{ f.prefix }}
+                        {% for error in f.prefix.errors %}<div class="text-danger">{{ error }}</div>{% endfor %}
+                    </td>
+                    <td>
+                        {{ f.replacement }}
+                        {% for error in f.replacement.errors %}<div class="text-danger">{{ error }}</div>{% endfor %}
+                    </td>
+                    <td class="align-middle text-center">{% if f.instance.pk %}{{ f.DELETE }}{% endif %}</td>
+                </tr>
             {% endfor %}
-            {{ formset.management_form }}
-	     	{% for f in formset.forms %}
-				<tr class="user_data_prefix_row">
-				{% for hidden in f.hidden_fields %}
-					{{ hidden }}
-				{% endfor %}
-                    <td><div class="prefix-container">{{ f.prefix | as_crispy_field }}</div></td>
-                    <td><div class="replacement-container">{{ f.replacement | as_crispy_field }}</div></td>
-                    <td class="align-middle text-center">{{ f.DELETE | as_crispy_field }}</td>
-				</tr>
-			{% endfor %}
-		</table>
+            </tbody>
+        </table>
         <div class="buttons">
             <button class="btn btn-primary">Save</button>
         </div>
-	</form>
+    </form>
 
-	{% if example_replacements %}
-		<h3>Example</h3>
-		<table id='example-replacement'>
+    <h4 class="mt-4">What IGV is sent</h4>
+    <p class="text-muted">
+        The rows above as they are now, saved or not{% if example_file_paths %}, applied to some of your sample files{% endif %}.
+    </p>
+    <table id="igv-path-preview" class="table">
         <thead>
-		<tr>
-            <th>Old Directory
-            <th>New Directory
-        </thead>
-        <tbody>
-            {% for from_path, to_path in example_replacements.items %}
             <tr>
-                <td style="word-break: break-all;">{{ from_path }}</td>
-                <td style="word-break: break-all;">{{ to_path }}</td>
+                <th class="w-50">Path on the server</th>
+                <th class="w-50">Sent to IGV</th>
             </tr>
-            {% endfor %}
-        </tbody>
-		</table>	
-	{% endif %}
-
+        </thead>
+        <tbody></tbody>
+        <tfoot>
+            <tr>
+                <td><input id="igv-path-try" type="text" class="form-control" placeholder="Try a path, eg /data/bams/sample1.bam"></td>
+                <td id="igv-path-try-result" class="align-middle text-monospace text-break"></td>
+            </tr>
+        </tfoot>
+    </table>
 </div>
+<script>
+    initIgvIntegration({exampleFilePaths: {{ example_file_paths|jsonify }}});
+</script>
 {% endblock %}
