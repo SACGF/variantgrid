@@ -58,7 +58,7 @@ def _is_api(view, path: str) -> bool:
     return False
 
 
-def _is_public(pattern: URLPattern) -> bool:
+def login_middleware_lets_through(pattern: URLPattern) -> bool:
     """ Would LoginRequiredMiddleware let an anonymous request through to this view? Asked of the middleware itself
         rather than re-implementing its rule (the login_required attribute that login_not_required sets) """
     request = RequestFactory().get("/")
@@ -95,7 +95,7 @@ def generate(app: str | None = None) -> list[MapTable]:
         flags = []
         if _is_api(view, path):
             flags.append("API")
-        if _is_public(pattern):
+        if login_middleware_lets_through(pattern):
             flags.append("Public")
         by_app.setdefault(owner, []).append([name, f"`{path}`", f"`{_qualified_name(view)}`",
                                              _templates(view), " ".join(flags)])

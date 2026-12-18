@@ -1,12 +1,17 @@
 """
 View helpers: is_ajax, render_ajax_view (a template rendered bare for an AJAX load, or wrapped in
 snpdb/embedded_ajax.html when opened as a page), view_to_string (a resolved view's dotted name) and
-login_not_required_include (a third-party URLconf that LoginRequiredMiddleware must let through).
+login_not_required_include (a third-party URLconf that LoginRequiredMiddleware must let through) and
+public_page (a view shown without a login only where the deployment's PUBLIC_PAGES turns it on, #3039).
 """
 import inspect
+from functools import wraps
 from importlib import import_module
 
+from django.conf import settings
 from django.contrib.auth.decorators import login_not_required
+from django.contrib.auth.middleware import LoginRequiredMiddleware
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
@@ -70,3 +75,22 @@ def login_not_required_include(urlconf_module: str):
     urlconf = import_module(urlconf_module)
     _mark_login_not_required(urlconf.urlpatterns)
     return include(urlconf)
+
+
+def public_page(page: str):
+    """ Decorates a view an anonymous visitor may see, on deployments whose settings.PUBLIC_PAGES turns `page` on.
+        Elsewhere an anonymous request gets the same login redirect as any other view, so a public view can't leak
+        onto a deployment that never asked for it. Every view using this is listed in
+        library/tests/test_anonymous_urls.py """
+    if page not in settings.PUBLIC_PAGES:
+        raise ImproperlyConfigured(f"public_page('{page}'): no such key in settings.PUBLIC_PAGES")
+
+    def decorator(view_func):
+        @login_not_required
+        @wraps(view_func)
+        def wrapper(request, *args, **kwargs):
+            if not request.user.is_authenticated and not settings.PUBLIC_PAGES.get(page, False):
+                return LoginRequiredMiddleware(lambda _request: None).handle_no_permission(request, view_func)
+            return view_func(request, *args, **kwargs)
+        return wrapper
+    return decorator

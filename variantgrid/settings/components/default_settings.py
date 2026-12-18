@@ -1316,6 +1316,15 @@ URLS_NAME_REGISTER_SETTINGS = {
     "api_token_revoke": "API_TOKEN_SELF_SERVICE_ENABLED",
 }
 
+# Pages a visitor without a login may see (#1360), each off unless a deployment's env file turns it on. A view
+# decorated public_page("<key>") (library/django_utils/view_utils.py) otherwise sends an anonymous request to login
+# like every other view. Shariant's URL registers are deny-lists, so this, not unregistering a URL, is the switch.
+PUBLIC_PAGES = {
+    "gene": False,
+    "variant": False,
+    "search": False,
+}
+
 # The top bar and sub-menus (uicore/menus.py); a deployment repo may point this at its own tuple built on the default
 MENUS = "variantgrid.menus.MENUS"
 

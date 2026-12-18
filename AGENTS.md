@@ -135,7 +135,9 @@ Two protections are global middleware, so individual views do **not** need per-v
 absence is intentional and must not be flagged during audits:
 - **Login:** Django's `LoginRequiredMiddleware` enforces login on all views, so no view needs `@login_required`; a
   public view uses Django's `@login_not_required`. DRF views are already marked `login_not_required` and authenticate at
-  view time (`claude/guides/operations.md#authentication-surface`).
+  view time (`claude/guides/operations.md#authentication-surface`). A page for visitors without a login uses
+  `library/django_utils/view_utils.py:public_page`, off unless the deployment's `PUBLIC_PAGES` turns it on, and every
+  URL that answers anonymously is listed in `library/tests/test_anonymous_urls.py`.
 - **CSRF:** Django's `CsrfViewMiddleware` is active globally, so state-changing views, grid handlers included, need no `@csrf_protect`.
 
 DRF is configured with `DEFAULT_PERMISSION_CLASSES = [IsAuthenticated]`, so REST endpoints need no explicit `permission_classes`.

@@ -101,7 +101,6 @@ class GeneListView(APIView):
 
 class NamedGeneListView(MultipleFieldLookupMixin, RetrieveAPIView):
     serializer_class = GeneListSerializer
-    permission_classes = (permissions.IsAuthenticatedOrReadOnly,)
     lookup_fields = ('category__name', 'name')
 
     def get_queryset(self):
@@ -235,7 +234,6 @@ class TextToGeneListView(APIView):
 
 class GeneAnnotationReleaseView(RetrieveAPIView):
     serializer_class = GeneAnnotationReleaseSerializer
-    permission_classes = (permissions.IsAuthenticatedOrReadOnly,)
     lookup_fields = ('pk',)
 
     def get_queryset(self):

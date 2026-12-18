@@ -4,7 +4,6 @@ from django.views.decorators.cache import cache_page
 from django.views.decorators.vary import vary_on_cookie
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework import permissions
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import CreateAPIView, RetrieveAPIView, get_object_or_404
 from rest_framework.response import Response
@@ -51,7 +50,6 @@ class VariantZygosityForSampleView(APIView):
 @method_decorator([cache_page(MINUTE_SECS), vary_on_cookie], name='dispatch')
 class TrioView(RetrieveAPIView):
     serializer_class = TrioSerializer
-    permission_classes = (permissions.IsAuthenticatedOrReadOnly,)
     lookup_fields = ('pk',)
 
     def get_queryset(self):
@@ -61,7 +59,6 @@ class TrioView(RetrieveAPIView):
 @method_decorator([cache_page(MINUTE_SECS), vary_on_cookie], name='dispatch')
 class DuoView(RetrieveAPIView):
     serializer_class = DuoSerializer
-    permission_classes = (permissions.IsAuthenticatedOrReadOnly,)
     lookup_fields = ('pk',)
 
     def get_queryset(self):
@@ -71,7 +68,6 @@ class DuoView(RetrieveAPIView):
 @method_decorator([cache_page(MINUTE_SECS), vary_on_cookie], name='dispatch')
 class QuadView(RetrieveAPIView):
     serializer_class = QuadSerializer
-    permission_classes = (permissions.IsAuthenticatedOrReadOnly,)
     lookup_fields = ('pk',)
 
     def get_queryset(self):
