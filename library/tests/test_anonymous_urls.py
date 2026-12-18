@@ -1,7 +1,7 @@
 """
 Pins which URLs answer a visitor without a login (#3039). Every URL pattern the resolver holds is requested
-anonymously, with placeholder arguments, and the set that answers - anything but a login redirect, 401 or 403 - must
-equal the allowlist below, once with every settings.PUBLIC_PAGES key off and once with them all on.
+anonymously, with placeholder arguments, and the set that answers - anything but the redirect to LOGIN_URL, 401 or
+403 - must equal the allowlist below, once with every settings.PUBLIC_PAGES key off and once with them all on.
 
 Adding a view that answers without a login (login_not_required, a DRF view allowing anonymous access, public_page)
 means adding its pattern here in the same change, so the diff shows the exposure. Patterns a deployment's settings
@@ -23,6 +23,7 @@ from library.vg.maps.urls import login_middleware_lets_through
 # Answer anonymously on every deployment that mounts them
 ANONYMOUS_URLS = {
     # Signing in, registration and password reset
+    "",  # sends a visitor to the sign-in page
     "accounts/activate/<activation_key>/",
     "accounts/activate/complete/",
     "accounts/activate/resend/",
@@ -40,6 +41,7 @@ ANONYMOUS_URLS = {
     "accounts/social/google/login/",
     "accounts/social/google/login/callback/",
     "accounts/social/google/login/token/",
+    "accounts/social/login/",
     "accounts/social/login/cancelled/",
     "accounts/social/signup/",
     "oidc/authenticate/",
@@ -119,7 +121,7 @@ class AnonymousUrlsTest(TestCase):
     def _answering_anonymously(self) -> set[str]:
         """ Only views LoginRequiredMiddleware lets through are requested - it redirects the rest before they run """
         client = Client(raise_request_exception=False)
-        login_url = resolve_url(settings.LOGIN_URL)
+        login_redirect = f"{resolve_url(settings.LOGIN_URL)}?next="  # what the middleware and public_page answer
         answering = set()
         request_logger = logging.getLogger("django.request")
         previous_level = request_logger.level
@@ -138,7 +140,7 @@ class AnonymousUrlsTest(TestCase):
                 response = client.get(url)
                 if response.status_code in (401, 403):
                     continue
-                if response.status_code in (301, 302) and response.url.startswith(login_url):
+                if response.status_code in (301, 302) and response.url.startswith(login_redirect):
                     continue
                 answering.add(pattern_str)
         finally:
