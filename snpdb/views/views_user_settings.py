@@ -5,15 +5,13 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import BadRequest, ValidationError
-from django.forms.models import ALL_FIELDS, inlineformset_factory
-from django.forms.widgets import TextInput
 from django.http.response import (
     HttpResponse,
     HttpResponseBadRequest,
     HttpResponseRedirect,
     JsonResponse,
 )
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls.base import reverse
 from django.views.decorators.http import require_POST
 
@@ -28,6 +26,7 @@ from snpdb.enums import BuiltInFilters
 from snpdb.forms import (
     SettingsInitialGroupPermissionForm,
     UserContactForm,
+    UserDataPrefixFormSet,
     UserForm,
     UserSettingsOverrideForm,
 )
@@ -47,14 +46,14 @@ from snpdb.models import (
     OrganizationUserSettingsOverride,
     Sample,
     UserContact,
-    UserDataPrefix,
     UserGridConfig,
     UserSettings,
     UserSettingsOverride,
     VariantGridColumn,
 )
 from snpdb.models.models_lab_request import get_user_private_lab
-from snpdb.sample_file_path import get_example_replacements
+from snpdb.models.models_user_settings import get_igv_data
+from snpdb.sample_file_path import get_example_alignment_file_paths
 from snpdb.views.views_lab import _add_read_only_settings_message
 
 
@@ -349,25 +348,18 @@ def view_custom_columns(request, custom_columns_collection_id):
 
 
 def igv_integration(request):
-    widgets = {"prefix": TextInput(attrs={'placeholder': 'from...'}),
-               "replacement": TextInput(attrs={'placeholder': 'to...'})}
-
-    UserDataPrefixFormSet = inlineformset_factory(User,
-                                                  UserDataPrefix,
-                                                  can_delete=True,
-                                                  fields=ALL_FIELDS,
-                                                  widgets=widgets,
-                                                  max_num=10,
-                                                  extra=3)
+    formset = UserDataPrefixFormSet(request.POST or None, instance=request.user)
     if request.method == "POST":
-        formset = UserDataPrefixFormSet(request.POST, instance=request.user)
         valid = formset.is_valid()
         if valid:
             formset.save()
         add_save_message(request, valid, "IGV Integration")
+        if valid:
+            return redirect("igv_integration")
 
-    formset = UserDataPrefixFormSet(instance=request.user)
-    context_dict = {'user': request.user,
-                    'formset': formset,
-                    'example_replacements': get_example_replacements(request.user)}
+    context_dict = {
+        "formset": formset,
+        "igv_base_url": get_igv_data(request.user)["base_url"],
+        "example_file_paths": get_example_alignment_file_paths(request.user),
+    }
     return render(request, 'snpdb/settings/igv_integration.html', context_dict)

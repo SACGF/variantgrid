@@ -8,6 +8,11 @@ Alignment files (BAM/CRAM) are often on a shared drive such as <code>/data/bams/
 For this reason, we allow users to alter the prefix of alignment files before sending them to IGV.
 
 <p>
+A prefix is the start of a path, in whole directory names: <code>/data</code> covers <code>/data/bams/sample1.bam</code> but not <code>/database/sample1.bam</code>.
+A slash on the end of either box makes no difference.
+When more than one prefix covers a path the longest is used, so the order of the rows doesn't matter.
+
+<p>
 <b>Example:</b>
 <p>
 Alice's lab uses a web server that shares the server's <code>/data/bams</code> directory as <code>http://igv-server:8080/bams</code>.

@@ -72,6 +72,7 @@ export default [
                 createIgvLink: "readonly", // igv.js
                 igvVariantLocus: "readonly", // igv.js - the locus rule the grid and quick links share
                 renderIgvLocusLinks: "readonly", // igv.js
+                userDataPath: "readonly", // igv.js - a server path as the user has it mounted
                 deleteNodesFromDOM: "readonly", // analysis_nodes.js
                 unselectActive: "readonly", // analysis_nodes.js
                 addNodesToDOM: "readonly", // analysis_nodes.js

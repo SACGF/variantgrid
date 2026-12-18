@@ -1,53 +1,38 @@
 """
-Sample files (BAM/CRAM etc, SampleFilePath) beyond the per-sample formset: mapping stored paths to the user's
-local view of them (UserDataPrefix) for IGV links, and bulk creation for every sample in a VCF from a
+Sample files (BAM/CRAM etc, SampleFilePath) beyond the per-sample formset: examples of the user's own for the
+IGV Integration page to preview its path prefixes on, and bulk creation for every sample in a VCF from a
 %-style pattern (#647).
 
-Entry points: get_paths_and_user_data_paths, get_example_replacements, validate_sample_file_path_pattern,
-resolve_sample_file_paths, create_sample_file_paths
+Entry points: get_example_alignment_file_paths, validate_sample_file_path_pattern, resolve_sample_file_paths,
+create_sample_file_paths
 """
-from collections import OrderedDict
+import os
 from dataclasses import dataclass
 from typing import Optional
 
 from django.db.models import QuerySet
 
-from library.common_dir import get_common_prefix_dirs
 from snpdb.enums import SampleFileType
-from snpdb.models.models_user_settings import UserDataPrefix
 from snpdb.models.models_vcf import VCF, Sample, SampleFilePath
 
 # Keys of Sample._get_sample_formatter_params - the same placeholders as the grid sample label template
 PATTERN_KEYS = ("sample_id", "sample", "vcf_sample_name", "patient_id", "patient_code", "patient",
                 "specimen_id", "specimen")
 
-
-def get_paths_and_user_data_paths(user, file_paths):
-    replace_dict = UserDataPrefix.get_replace_dict(user)
-
-    paths_and_user_data_paths = OrderedDict()
-    for from_path in file_paths:
-        to_path = from_path
-        for prefix, replacement in replace_dict.items():
-            if to_path.startswith(prefix):
-                to_path = to_path.replace(prefix, replacement)
-                break
-
-        paths_and_user_data_paths[from_path] = to_path
-
-    return paths_and_user_data_paths
+# Examples are for recognising a directory, so a bounded look at the newest files is enough
+_EXAMPLE_RECENT_FILES = 200
 
 
-def get_example_replacements(user):
-    example_replacements = {}
-    sample_qs = Sample.filter_for_user(user)
-    file_paths = SampleFilePath.objects.filter(sample__in=sample_qs).values_list("file_path", flat=True)
-    if file_paths.exists():
-        fp_set = set(file_paths)
-        prefix_dirs = get_common_prefix_dirs(fp_set)
-        example_replacements = get_paths_and_user_data_paths(user, prefix_dirs)
+def get_example_alignment_file_paths(user, max_examples: int = 5) -> list[str]:
+    """ A BAM/CRAM from each of the directories the user's most recent sample files are in """
+    recent_file_paths = SampleFilePath.objects.filter(
+        sample__in=Sample.filter_for_user(user), file_type__in=SampleFileType.ALIGNMENT_TYPES,
+    ).order_by("-pk").values_list("file_path", flat=True)[:_EXAMPLE_RECENT_FILES]
 
-    return example_replacements
+    example_by_directory = {}
+    for file_path in recent_file_paths:
+        example_by_directory.setdefault(os.path.dirname(file_path), file_path)
+    return list(example_by_directory.values())[:max_examples]
 
 
 @dataclass
