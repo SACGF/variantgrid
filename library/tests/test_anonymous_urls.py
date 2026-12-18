@@ -36,11 +36,9 @@ ANONYMOUS_URLS = {
     "accounts/register/",
     "accounts/register/closed/",
     "accounts/register/complete/",
+    # The OAuth callbacks are reached anonymously too, but answer 401 without a provider's code and state
     "accounts/social/github/login/",
-    "accounts/social/github/login/callback/",
     "accounts/social/google/login/",
-    "accounts/social/google/login/callback/",
-    "accounts/social/google/login/token/",
     "accounts/social/login/",
     "accounts/social/login/cancelled/",
     "accounts/social/signup/",
