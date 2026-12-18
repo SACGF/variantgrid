@@ -59,14 +59,35 @@ def admin_bot() -> User:
         return _cached_admin_bot()
 
 
+def public_pages_enabled() -> bool:
+    """ Does this deployment show any page to visitors without a login (settings.PUBLIC_PAGES, #3039) """
+    return any(settings.PUBLIC_PAGES.values())
+
+
+def group_share_label(group: Group) -> str:
+    """ What sharing with a group reaches, for the sharing pages: where public pages are on, the 'public' group's
+        shares are seen without a login (#3038). Elsewhere every user is in it, as in 'logged_in_users' """
+    if group.name == settings.PUBLIC_GROUP_NAME and public_pages_enabled():
+        return "Anyone on the internet (no login)"
+    return group.name
+
+
 def bot_group() -> Group:
     g, _ = Group.objects.get_or_create(name='variantgrid/bot')
     return g
 
 
 def add_public_group_read_permission(obj):
+    """ Readable by anyone, including visitors without a login where a deployment has public pages (#3038):
+        reference data the deployment publishes, never anything built from a user's samples """
     read_perm = DjangoPermission.perm(obj, DjangoPermission.READ)
     assign_perm(read_perm, public_group(), obj)
+
+
+def add_all_users_group_read_permission(obj):
+    """ Readable by every logged-in user """
+    read_perm = DjangoPermission.perm(obj, DjangoPermission.READ)
+    assign_perm(read_perm, all_users_group(), obj)
 
 
 class DjangoPermission:

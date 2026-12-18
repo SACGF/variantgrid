@@ -4,7 +4,7 @@ import sys
 
 from django.apps import AppConfig
 from django.conf import settings
-from django.db.models.signals import post_save
+from django.db.models.signals import post_migrate, post_save
 
 
 class SnpdbConfig(AppConfig):
@@ -44,6 +44,7 @@ class SnpdbConfig(AppConfig):
         from snpdb.signals.quad_search import search_quad
         from snpdb.signals.sample_search import sample_search
         from snpdb.signals.signal_handlers import (
+            anonymous_user_groups_post_migrate_handler,
             group_post_save_handler,
             trio_post_save_handler,
             user_post_save_handler,
@@ -73,6 +74,9 @@ class SnpdbConfig(AppConfig):
         if settings.REQUESTS_DISABLE_IPV6:
             import requests  # pylint: disable=import-outside-toplevel
             requests.packages.urllib3.util.connection.HAS_IPV6 = False
+
+        # After guardian's own post_migrate (it is earlier in INSTALLED_APPS) creates its anonymous user
+        post_migrate.connect(anonymous_user_groups_post_migrate_handler, sender=self)
 
         # Make global settings share read only with this group by default
         post_save.connect(group_post_save_handler, sender=Group)

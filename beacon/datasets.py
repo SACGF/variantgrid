@@ -12,7 +12,7 @@ from django.conf import settings
 
 from beacon.schema import CLASSIFICATIONS_DATASET_ID, OBSERVATIONS_DATASET_ID
 from beacon.variant_mapping import variant_to_g_variant
-from classification.enums.classification_enums import ShareLevel, SpecialEKeys
+from classification.enums.classification_enums import SpecialEKeys
 from classification.models.classification import ClassificationModification
 from classification.models.evidence_key import EvidenceKeyMap
 from mme.contact import lab_contact
@@ -21,6 +21,7 @@ from patients.models import Patient
 from snpdb.models import Allele, GenomeBuild, Variant
 from snpdb.models.models_zygosity_counts import VariantZygosityCount, VariantZygosityCountCollection
 from snpdb.variant_sample_information import VariantZygosityCounts
+from variantopedia.public_access import public_classifications
 
 
 @dataclass
@@ -148,11 +149,7 @@ def beacon_eligible_classifications():
         # Node layer - a Beacon-disabled deployment exposes nothing here even if a caller
         # reaches this builder without going through the view's check
         return ClassificationModification.objects.none()
-    return (ClassificationModification.objects
-            .filter(is_last_published=True,
-                    share_level=ShareLevel.PUBLIC.value,
-                    classification__withdrawn=False)
-            .select_related("classification", "classification__lab"))
+    return public_classifications().select_related("classification", "classification__lab")
 
 
 def classifications_dataset(user, allele: Optional[Allele], granularity_is_record: bool) -> DatasetResult:

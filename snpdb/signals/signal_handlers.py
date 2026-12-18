@@ -1,9 +1,11 @@
 from django.conf import settings
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, User
 from django.db import transaction
+from guardian.conf import settings as guardian_settings
 
 from analysis.tasks.karyomapping_tasks import create_genome_karyomapping_for_trio
 from eventlog.notifications import AdminNotificationBuilder
+from library.guardian_utils import all_users_group, public_group
 from snpdb.models.models_lab_request import create_user_org_labs
 from snpdb.models.models_user_settings import SettingsInitialGroupPermission, UserDataPrefix
 
@@ -30,6 +32,14 @@ def user_post_save_handler(sender, instance, **kwargs):
         nb.add_field("Username", instance.username)
         nb.add_field("Email", instance.email)
         nb.send()
+
+
+def anonymous_user_groups_post_migrate_handler(sender, **kwargs):
+    """ Guardian's anonymous user stands in for a visitor without a login, so it is in 'public' and never
+        'logged_in_users' (#3038). Guardian creates it after migrating, which user_post_save_handler doesn't see """
+    if anonymous_user := User.objects.filter(username=guardian_settings.ANONYMOUS_USER_NAME).first():
+        anonymous_user.groups.add(public_group())
+        anonymous_user.groups.remove(all_users_group())
 
 
 def group_post_save_handler(sender, instance, **kwargs):

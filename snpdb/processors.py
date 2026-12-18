@@ -4,6 +4,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.sites.models import Site
 
+from library.guardian_utils import public_pages_enabled
 from uicore.utils.form_helpers import FORM_HELPER_HELPER
 from variantgrid.perm_path import get_visible_url_names
 from variantopedia.forms import SearchForm
@@ -38,6 +39,7 @@ def settings_context_processor(request):
         'user_feedback_enabled': settings.ROLLBAR.get('enabled', False) and settings.USER_FEEDBACK_ENABLED,
         "contact_us_enabled": settings.CONTACT_US_ENABLED,
         "data_privacy_enabled": bool(settings.DATA_PRIVACY),
+        "public_pages_enabled": public_pages_enabled(),
     }
 
     # This can fail on bad urls

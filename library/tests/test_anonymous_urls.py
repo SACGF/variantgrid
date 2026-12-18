@@ -82,7 +82,10 @@ ANONYMOUS_URLS = {
 }
 
 # public_page views: answer anonymously only where their PUBLIC_PAGES key is on
-PUBLIC_PAGE_URLS: set[str] = set()
+PUBLIC_PAGE_URLS = {
+    "annotation/view_annotation_descriptions",
+    "annotation/view_annotation_descriptions/<genome_build_name>",
+}
 
 _PLACEHOLDERS = ("1", "x", ".json", str(uuid.UUID(int=1)))
 _REGEX_GROUP_RE = re.compile(r"\(\?P<(\w+)>[^)]*\)")
