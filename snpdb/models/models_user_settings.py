@@ -644,10 +644,13 @@ class UserSettings:
 
     @staticmethod
     def get_genome_build_or_default(user: User, genome_build_name: Optional[str] = None) -> GenomeBuild:
+        """ A visitor without a login (a public page) gets the deployment's default """
         if genome_build_name:
             genome_build = GenomeBuild.get_name_or_alias(genome_build_name)
-        else:
+        elif user.is_authenticated:
             genome_build = UserSettings.get_for_user(user).default_genome_build
+        else:
+            genome_build = UserSettings.get_for().default_genome_build
         return genome_build
 
     @staticmethod

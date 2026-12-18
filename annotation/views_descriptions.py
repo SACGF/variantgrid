@@ -4,10 +4,10 @@ from collections import defaultdict
 from django.conf import settings
 from django.shortcuts import render
 
-from annotation import annotsv_columns, vep_columns
-from annotation.enums import ColumnAnnotationCategory, VariantAnnotationPipelineType
+from annotation.column_sources import ColumnSources, composite_is_anonymous
 from annotation.models import VariantAnnotationVersion
-from annotation.vep_annotation import VEPConfig
+from annotation.source_terms import INTERNAL
+from library.django_utils.view_utils import public_page
 from library.unit_percent import get_allele_frequency_formatter
 from snpdb.enums import ColumnAnnotationLevel
 from snpdb.grid_columns.composite_examples import (
@@ -111,6 +111,8 @@ def _sample_composite_section(format_afs) -> dict:
             "vep": None,
             "min_columns_version": None,
             "max_columns_version": None,
+            "terms": (INTERNAL,),
+            "anonymous": False,
             "level": ColumnAnnotationLevel.SAMPLE_LEVEL.label,
             "role": "headline" if i == 0 else "sort",
         })
@@ -123,6 +125,7 @@ def _sample_composite_section(format_afs) -> dict:
         "sort_by": rows[0]["column"].label,
         "column_json": json.dumps(rich_column_json(rich_column, AbstractVariantGrid.default_column_width)),
         "row_json": json.dumps(row),
+        "anonymous": False,
     }
 
 
@@ -133,99 +136,19 @@ def _member_role(member) -> str:
     return "sort" if member.in_sort_menu else "hover"
 
 
+@public_page("annotation")
 def view_annotation_descriptions(request, genome_build_name=None):
     genome_build = UserSettings.get_genome_build_or_default(request.user, genome_build_name)
     variantgrid_columns_by_annotation_level = defaultdict(list)
     annotation_run_levels = [ColumnAnnotationLevel.TRANSCRIPT_LEVEL, ColumnAnnotationLevel.VARIANT_LEVEL]
     columns_by_annotation_level = {al.label: [] for al in annotation_run_levels}
 
-    # Use a VEPConfig so we hide columns whose data file isn't configured for this build
-    # (e.g. dbNSFP under T2T) - same source of truth as get_vep_command/BulkVEPVCFAnnotationInserter.
-    vep_config = VEPConfig(genome_build)
-    vep_referenced = vep_columns.all_variant_grid_column_ids()
-
-    def _is_sv_only(vep) -> bool:
-        return bool(vep.pipeline_types) and VariantAnnotationPipelineType.STANDARD not in vep.pipeline_types
-
-    def _defs_for_build(vgc_id):
-        """ Every def that writes this column under the installed VEP and this build's data files, one per
-            columns version range, newest first. The page lists them all and the reader picks the version.
-            The structural variant run writes the gnomAD columns too, from gnomAD SV - that def only stands
-            in for a column nothing else writes """
-        defs = [c for c in vep_columns.for_variant_grid_column(vgc_id, vep_config=vep_config)
-                # cosmic_version so cosmic_count describes the INFO field the installed COSMIC release
-                # actually carries the count in (#1673)
-                if c.applies_to(genome_build_name=genome_build.name, vep_version=vep_config.vep_version,
-                                cosmic_version=vep_config.cosmic_version)]
-        if any(not _is_sv_only(c) for c in defs):
-            defs = [c for c in defs if not _is_sv_only(c)]
-        return sorted(defs, key=lambda c: (c.min_columns_version or 0, c.max_columns_version or 0), reverse=True)
-
-    def _vep_source_detail(vep) -> str:
-        details = []
-        if vep.vep_plugin:
-            details.append(f"Plugin: {vep.vep_plugin.label}")
-        if vep.vep_custom:
-            details.append("custom")
-        if _is_sv_only(vep):
-            details.append("structural variants")
-        return ", ".join(details)
-
-    def _vep_row(vep) -> dict:
-        return {
-            "source": "VEP",
-            "source_detail": _vep_source_detail(vep),
-            "category": vep.category,
-            "source_field": vep.source_field,
-            "source_field_processing_description": vep.source_field_processing_description,
-            "vep": vep,
-            "min_columns_version": vep.min_columns_version,
-            "max_columns_version": vep.max_columns_version,
-        }
-
-    def _local_row(vgc, composite) -> dict:
-        """ A column VariantGrid fills without an annotation tool - the variant's own coordinates, ClinVar,
-            or something calculated during annotation import """
-        if composite is not None and composite.pk == "variant":
-            source = "Variant"
-        elif vgc.annotation_level == ColumnAnnotationLevel.CLINVAR_LEVEL:
-            source = "ClinVar"
-        else:
-            source = "VariantGrid"
-        category = None
-        if composite is not None and composite.pk == "classifications":
-            category = ColumnAnnotationCategory.CLASSIFICATIONS
-        return {
-            "source": source,
-            "source_detail": "",
-            "category": category,
-            "source_field": None,
-            "source_field_processing_description": None,
-            "vep": None,
-            "min_columns_version": None,
-            "max_columns_version": None,
-        }
+    # Columns whose data file isn't configured for this build are left out - the same source of truth as
+    # get_vep_command/BulkVEPVCFAnnotationInserter
+    column_sources = ColumnSources(genome_build)
 
     def _column_rows(vgc, composite=None) -> list[dict]:
-        """ Where a column's value comes from - a row per columns version range for a VEP column, and
-            nothing at all for a VEP column this build doesn't populate """
-        if defs := _defs_for_build(vgc.pk):
-            rows = [_vep_row(vep) for vep in defs]
-        elif vgc.pk in vep_referenced:
-            return []
-        elif annotsv := annotsv_columns.for_variant_grid_column(vgc.pk):
-            rows = [{
-                "source": "AnnotSV",
-                "source_detail": "",
-                "category": annotsv.category,
-                "source_field": annotsv.source_field,
-                "source_field_processing_description": annotsv.source_field_processing_description,
-                "vep": None,
-                "min_columns_version": None,
-                "max_columns_version": None,
-            }]
-        else:
-            rows = [_local_row(vgc, composite)]
+        rows = column_sources.rows(vgc, composite=composite)
         for row in rows:
             row["column"] = vgc
             row["level"] = vgc.get_annotation_level_display()
@@ -256,6 +179,7 @@ def view_annotation_descriptions(request, genome_build_name=None):
     def _composite_section(vgc, member_rows, row) -> dict:
         members = [member for member, _ in member_rows]
         rich_column = composite_rich_column(vgc, members, column_overrides)
+        drawn_members_anonymous = [all(r["anonymous"] for r in rows) for _, rows in member_rows]
         return {
             "column": vgc,
             "level": vgc.get_annotation_level_display() or "",
@@ -264,6 +188,7 @@ def view_annotation_descriptions(request, genome_build_name=None):
             "sort_by": members[0].column.label,
             "column_json": json.dumps(rich_column_json(rich_column, AbstractVariantGrid.default_column_width)),
             "row_json": json.dumps(row),
+            "anonymous": composite_is_anonymous(drawn_members_anonymous),
         }
 
     # (composite, [(member, its rows)]) for the cells this build has anything to draw in - a composite
@@ -298,11 +223,13 @@ def view_annotation_descriptions(request, genome_build_name=None):
         if vgc.annotation_level in annotation_run_levels:
             columns_by_annotation_level[vgc.get_annotation_level_display()].extend(_column_rows(vgc))
         else:
+            vgc.source_terms = column_sources.terms(vgc)
+            vgc.anonymous = all(t.anonymous for t in vgc.source_terms)
             variantgrid_columns_by_annotation_level[vgc.annotation_level].append(vgc)
 
     # The versions a reader can pick between - every columns version an annotation run has written for
     # this build, and the one the next run will write
-    latest_columns_version = vep_config.columns_version
+    latest_columns_version = column_sources.vep_config.columns_version
     run_columns_versions = VariantAnnotationVersion.objects.filter(genome_build=genome_build) \
         .values_list("columns_version", flat=True)
     columns_versions = sorted(set(run_columns_versions) | {latest_columns_version})
@@ -315,5 +242,6 @@ def view_annotation_descriptions(request, genome_build_name=None):
         "columns_by_annotation_level": columns_by_annotation_level,
         "columns_versions": columns_versions,
         "latest_columns_version": latest_columns_version,
+        "anonymous_only": not request.user.is_authenticated,
     }
     return render(request, "annotation/view_annotation_descriptions.html", context)

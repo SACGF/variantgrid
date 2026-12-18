@@ -54,32 +54,52 @@ function setupExampleCell(table, exampleExtra) {
 }
 
 // Each row carries the columns version range its definition is written in - a row without one
-// is written in every version. Sections left with nothing to show for the chosen version go too
-function showColumnsVersion(version) {
+// is written in every version - and whether a page without a login may show it. Sections left with
+// nothing to show go too, as does a composite whose cell a page without a login wouldn't draw
+/** @type {{version: (number|string|null), anonymousOnly: boolean}} */
+const descriptionFilters = {version: null, anonymousOnly: false};
+
+function applyDescriptionFilters() {
+    const {version, anonymousOnly} = descriptionFilters;
     const showAll = version === "all";
     $(".annotation-row").each(function() {
         const row = $(this);
         const minVersion = parseInt(row.attr("data-min-cv"));
         const maxVersion = parseInt(row.attr("data-max-cv"));
-        row.toggle(showAll || ((isNaN(minVersion) || version >= minVersion) &&
-                               (isNaN(maxVersion) || version <= maxVersion)));
+        const inVersion = showAll || ((isNaN(minVersion) || version >= minVersion) &&
+                                      (isNaN(maxVersion) || version <= maxVersion));
+        row.toggle(inVersion && (!anonymousOnly || row.attr("data-anonymous") === "true"));
     });
     $(".annotation-columns-version-note").toggle(showAll);
     $(".composite-section, .annotation-level-card").each(function() {
-        $(this).toggle($(this).find(".annotation-row:visible").length > 0);
+        const section = $(this);
+        const hiddenComposite = anonymousOnly && section.attr("data-anonymous") === "false";
+        section.toggle(!hiddenComposite && section.find(".annotation-row:visible").length > 0);
     });
-    $(".columns-version-toggle .btn").removeClass("active");
-    $(".columns-version-toggle .btn").filter(function() {
+    $(".columns-version-toggle .btn").removeClass("active").filter(function() {
         return $(this).data("columnsVersion") === version;
+    }).addClass("active");
+    $(".anonymous-toggle .btn").removeClass("active").filter(function() {
+        return $(this).data("anonymousOnly") === anonymousOnly;
     }).addClass("active");
 }
 
-function initAnnotationDescriptions(exampleExtra, latestColumnsVersion) {
+function initAnnotationDescriptions(exampleExtra, latestColumnsVersion, anonymousOnly) {
     $("table.composite-example").each(function() {
         setupExampleCell($(this), exampleExtra);
     });
     $(".columns-version-toggle .btn").on("click", function() {
-        showColumnsVersion($(this).data("columnsVersion"));
+        descriptionFilters.version = $(this).data("columnsVersion");
+        applyDescriptionFilters();
     });
-    showColumnsVersion(latestColumnsVersion);
+    $(".anonymous-toggle .btn").on("click", function() {
+        descriptionFilters.anonymousOnly = $(this).data("anonymousOnly");
+        applyDescriptionFilters();
+    });
+    $(".licence-toggle").on("click", function() {
+        $(this).toggleClass("active", $(".annotation-descriptions").toggleClass("show-licences").hasClass("show-licences"));
+    });
+    descriptionFilters.version = latestColumnsVersion;
+    descriptionFilters.anonymousOnly = anonymousOnly;
+    applyDescriptionFilters();
 }

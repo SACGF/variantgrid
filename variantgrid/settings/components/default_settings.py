@@ -1321,6 +1321,7 @@ URLS_NAME_REGISTER_SETTINGS = {
 # like every other view. Shariant's URL registers are deny-lists, so this, not unregistering a URL, is the switch.
 # Turning one on needs 'manage.py move_public_shares --apply' run first: gunicorn refuses to start until it has (#3038)
 PUBLIC_PAGES = {
+    "annotation": False,  # the annotation descriptions page, and which sources' terms allow showing each column
     "gene": False,
     "variant": False,
     "search": False,

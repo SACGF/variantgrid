@@ -5,7 +5,7 @@ get their data through, so the rules live here rather than in each view.
 1. Shared objects: only what is shared with the `public` group - the "Anyone on the internet (no login)" level - is
    shown. `public_samples`, and `public_classifications` (published at ShareLevel.PUBLIC, the same outward share
    that gates ClinVar export, MatchMaker Exchange and Beacon).
-2. Annotation: only the columns whose sources' licences allow it (`annotation/anonymous_display.py`) -
+2. Annotation: only the columns whose sources' licences allow it (`annotation/source_terms.py`) -
    `public_annotation_columns`.
 3. Signals from private samples: counts are only over public samples (`public_observations`); an aggregate over
    every sample goes through `reportable_count`, Beacon's small-count floor. A variant has a public page only if it
@@ -20,7 +20,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.db.models import Q, QuerySet
 from django.http import Http404
 
-from annotation.anonymous_display import anonymous_display_columns
+from annotation.column_sources import anonymous_display_columns
 from annotation.models import ClinVar, VariantAnnotationVersion
 from classification.enums import ShareLevel
 from classification.models.classification import ClassificationModification
@@ -39,7 +39,8 @@ def public_classifications() -> QuerySet[ClassificationModification]:
 
 
 def public_annotation_columns(variant_annotation_version: VariantAnnotationVersion) -> frozenset[str]:
-    return variant_annotation_version.visible_columns & anonymous_display_columns()
+    anonymous_columns = anonymous_display_columns(variant_annotation_version.genome_build)
+    return variant_annotation_version.visible_columns & anonymous_columns
 
 
 @dataclass(frozen=True)
