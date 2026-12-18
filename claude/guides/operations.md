@@ -281,6 +281,11 @@ names once added. `upload_file_types` is derived from the import task factories,
 the endpoint answers 404, or on VG3 (which only exempts `^/api/v1/capabilities$`, not `^/api/.*`) a redirect to login. The
 client (variantgrid_api) doesn't follow redirects and reads either as "legacy server".
 
+`library/tests/test_anonymous_urls.py` requests every URL pattern without a login and pins the set that answers, with
+`PUBLIC_PAGES` off and on (#3039): a new `login_not_required` view, a DRF view that lets an anonymous GET through
+(`AllowAny`, `IsAuthenticatedOrReadOnly`) or a `public_page` view fails it until listed there. A DRF view's anonymous
+GET reads `filter_for_user(AnonymousUser)`, which is whatever is shared with the `public` group.
+
 API clients authenticate with an `Authorization: Token <key>` header (`REST_FRAMEWORK`'s `DEFAULT_AUTHENTICATION_CLASSES`).
 Every key is a `snpdb/models/models_api_token.py:ApiToken` (django-rest-knox: several per user, each with an expiry,
 only a digest stored), authenticated by `snpdb/api_token_authentication.py:ApiTokenAuthentication`, which records each token's
