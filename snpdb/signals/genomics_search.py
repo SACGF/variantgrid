@@ -37,7 +37,7 @@ def contig_search(search_input: SearchInputInstance):
     q = Contig.get_q(search_input.search_string, case_sensitive=False)
     all_contigs = Contig.objects.filter(q)
     q_search_build = Q(genomebuildcontig__genome_build__in=search_input.genome_builds)
-    if contigs := list(all_contigs.filter(q_search_build)):
+    if contigs := list(all_contigs.filter(q_search_build).distinct()):
         yield contigs
     else:
         if other_contig := all_contigs.exclude(q_search_build).first():
