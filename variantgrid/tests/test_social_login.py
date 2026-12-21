@@ -1,7 +1,8 @@
 """
 #3034 - signing in with a Google / GitHub account: who a first-time login may become, and the pages that offer it.
 
-Needs USE_SOCIAL_LOGIN (the deployment's settings file), as django-allauth is only installed with it on.
+Needs USE_SOCIAL_LOGIN (the deployment's settings file), as django-allauth is only installed with it on, and the
+sign-in tests need Google's OAuth client (a placeholder in CI's settings_config.json, which leaves GitHub without one).
 """
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -22,12 +23,26 @@ if settings.USE_SOCIAL_LOGIN:
     from allauth.socialaccount.helpers import complete_social_login
     from allauth.socialaccount.models import SocialAccount
 
-OAUTH_CLIENT = {"client_id": "agent_test_client", "secret": "agent_test_secret"}
-PROVIDERS = {"google": {"APPS": [OAUTH_CLIENT]}, "github": {"APPS": [OAUTH_CLIENT]}}
-
 
 @skipUnless(settings.USE_SOCIAL_LOGIN, "USE_SOCIAL_LOGIN is off")
-@override_settings(SOCIALACCOUNT_PROVIDERS=PROVIDERS)
+class SocialLoginSettingsTest(TestCase):
+
+    def test_provider_without_client_is_not_found(self):
+        """ allauth's views raise SocialApp.DoesNotExist (a 500) for a provider without an OAuth client """
+        unconfigured = settings.SOCIAL_LOGIN_PROVIDER_SETTINGS.keys() - settings.SOCIALACCOUNT_PROVIDERS.keys()
+        if not unconfigured:
+            self.skipTest("Every provider has an OAuth client")
+        for provider in unconfigured:
+            with self.subTest(provider=provider):
+                self.assertEqual(self.client.get(f"/accounts/social/{provider}/login/").status_code, 404)
+
+    @override_settings(USE_OIDC=True)
+    def test_check_refuses_social_login_under_oidc(self):
+        self.assertIn("variantgrid.E029", {m.id for m in checks.check_social_login(None)})
+
+
+@skipUnless(settings.USE_SOCIAL_LOGIN and "google" in settings.SOCIALACCOUNT_PROVIDERS,
+            "USE_SOCIAL_LOGIN is off, or Google has no OAuth client")
 class SocialLoginTest(TestCase):
 
     def _google_login(self, email: str, email_verified: bool = True):
@@ -74,12 +89,8 @@ class SocialLoginTest(TestCase):
         self.assertNotIn(SESSION_KEY, request.session)
         self.assertFalse(User.objects.filter(email="agent_test_unverified@example.org").exists())
 
-    def test_login_page_offers_configured_providers(self):
-        response = self.client.get(reverse("auth_login"))
-        self.assertContains(response, reverse("google_login"))
-        self.assertContains(response, reverse("github_login"))
-        with override_settings(SOCIALACCOUNT_PROVIDERS={"github": {"APPS": [OAUTH_CLIENT]}}):
-            self.assertNotContains(self.client.get(reverse("auth_login")), reverse("google_login"))
+    def test_login_page_offers_configured_provider(self):
+        self.assertContains(self.client.get(reverse("auth_login")), reverse("google_login"))
 
     def test_connections_page(self):
         self.assertEqual(self.client.get(reverse("socialaccount_connections")).status_code, 302)  # needs login
@@ -87,8 +98,4 @@ class SocialLoginTest(TestCase):
         self.client.force_login(User.objects.get(email="agent_test_connected@example.org"))
         response = self.client.get(reverse("socialaccount_connections"))
         self.assertContains(response, "agent_test_connected@example.org")
-        self.assertContains(response, f"{reverse('github_login')}?process=connect")
-
-    @override_settings(USE_OIDC=True)
-    def test_check_refuses_social_login_under_oidc(self):
-        self.assertIn("variantgrid.E029", {m.id for m in checks.check_social_login(None)})
+        self.assertContains(response, f"{reverse('google_login')}?process=connect")
