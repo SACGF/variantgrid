@@ -30,6 +30,11 @@ from library.request_context import get_current_request
 from library.utils import invert_dict
 
 
+def public_pages_enabled() -> bool:
+    """ Does this deployment show any page to visitors without a login (settings.PUBLIC_PAGES, #3039) """
+    return any(settings.PUBLIC_PAGES.values())
+
+
 def get_url_from_view_path(view_path):
     if request := get_current_request():
         return request.build_absolute_uri(view_path)

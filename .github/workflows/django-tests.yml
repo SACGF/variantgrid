@@ -91,6 +91,10 @@ jobs:
           uv venv --python 3.12
           uv pip install -r requirements.txt -r requirements-dev.txt
 
+      - name: gunicorn loads the app
+        # wsgi.py runs before the app registry is ready, which the test runner never exercises
+        run: .venv/bin/gunicorn --check-config variantgrid.wsgi:application
+
       - name: Restore migrated test database
         # Building the test database from the migrations is half the job (~3 min of ~6), and the result only
         # changes when a migration, an installed package or what the runner seeds does - so it is cached on those
