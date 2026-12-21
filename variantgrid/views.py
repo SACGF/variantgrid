@@ -197,9 +197,12 @@ def external_help(request):
 
 @login_not_required
 def credits(request):
-    """ Public page crediting the data, software, fonts and images VariantGrid uses, with their licences """
+    """ Public page crediting the data, software, fonts and images VariantGrid uses, with their licences.
+        Exact versions are for logged-in users only: they would tell an anonymous visitor which known
+        vulnerabilities the server is open to """
     third_party = load_third_party()
     context = {
+        "show_versions": request.user.is_authenticated,
         "credited_sources": credited_sources(),
         "data": third_party["data"],
         "tools": third_party["tool"],

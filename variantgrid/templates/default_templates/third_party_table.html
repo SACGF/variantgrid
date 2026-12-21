@@ -1,13 +1,14 @@
 {% comment %}
-Rows of variantgrid/third_party.toml entries (name, version, licence, url, note) for the credits page
+Rows of variantgrid/third_party.toml entries (name, version, licence, url, note) for the credits page;
+versions only when show_versions
 {% endcomment %}
 <table class="table table-sm">
-    <thead><tr><th>Name</th><th>Version</th><th>Licence</th><th></th></tr></thead>
+    <thead><tr><th>Name</th>{% if show_versions %}<th>Version</th>{% endif %}<th>Licence</th><th></th></tr></thead>
     <tbody>
     {% for e in entries %}
         <tr>
             <td>{% if e.url %}<a class="hover-link" target="_blank" href="{{ e.url }}">{{ e.name }}</a>{% else %}{{ e.name }}{% endif %}</td>
-            <td>{{ e.version|default:"" }}</td>
+            {% if show_versions %}<td>{{ e.version|default:"" }}</td>{% endif %}
             <td>{% if e.licence == "unstated" %}Not stated{% else %}{{ e.licence|default:"" }}{% endif %}</td>
             <td class="text-muted">{% if e.package %}Shipped in {{ e.package }}. {% endif %}{{ e.note|default:"" }}</td>
         </tr>

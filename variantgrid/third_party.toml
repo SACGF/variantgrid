@@ -52,10 +52,10 @@ paths = ["js/lib/double-helix.jquery.js"]
 
 [[static]]
 name = "FilePond"
-version = "4.32.12"
+version = "4.32.12, File Poster 2.5.2"
 licence = "MIT"
 url = "https://pqina.nl/filepond/"
-note = "With the File Poster plugin 2.5.2"
+note = "With the File Poster plugin"
 paths = ["js/lib/filepond"]
 
 [[static]]
