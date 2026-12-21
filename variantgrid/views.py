@@ -25,6 +25,7 @@ from django_recaptcha.widgets import ReCaptchaV3
 from registration.backends.simple.views import RegistrationView as SimpleRegistrationView
 from registration.signals import user_registered
 
+from annotation.source_terms import credited_sources
 from email_manager.models import EmailLog
 from eventlog.notifications import AdminNotificationBuilder
 from library.django_utils import require_superuser
@@ -32,6 +33,7 @@ from library.django_utils.database_utils import get_postgresql_version
 from library.email import Email
 from library.git import Git
 from library.log_utils import report_exc_info
+from library.third_party import load_third_party, python_packages
 from manual.models import Deployment
 from snpdb.forms import KeycloakUserForm
 from snpdb.keycloak import Keycloak, KeycloakError, KeycloakNewUser
@@ -191,6 +193,21 @@ def external_help(request):
 
     context = {}
     return render(request, 'external_help.html', context)
+
+
+@login_not_required
+def credits(request):
+    """ Public page crediting the data, software, fonts and images VariantGrid uses, with their licences """
+    third_party = load_third_party()
+    context = {
+        "credited_sources": credited_sources(),
+        "data": third_party["data"],
+        "tools": third_party["tool"],
+        "front_end": third_party["static"] + third_party["bundled"],
+        "python_packages": python_packages(),
+        "credits": third_party["credit"],
+    }
+    return render(request, 'credits.html', context)
 
 
 @login_not_required

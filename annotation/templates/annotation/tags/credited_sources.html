@@ -1,0 +1,20 @@
+{% comment %}
+The outside sources annotation draws on, one row each, with their terms (annotation/source_terms.py:credited_sources).
+Shared by the credits page and the annotation descriptions page's Licences expand.
+{% endcomment %}
+<table class="table table-sm credited-sources">
+    <thead>
+        <tr><th>Source</th><th>Terms</th></tr>
+    </thead>
+    <tbody>
+    {% for t in sources %}
+        <tr>
+            <td>{{ t.source }}</td>
+            <td>
+                {% if t.reviewed %}{{ t.terms }}{% else %}<span class="text-muted">Terms not yet confirmed</span>{% endif %}
+                {% if t.url %} - <a class="hover-link" target="_blank" href="{{ t.url }}">{% if t.reviewed %}terms{% else %}source{% endif %}</a>{% endif %}
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>

@@ -295,6 +295,14 @@
     {% endif %}
     </ul>
 
+    <div class="card mb-3 annotation-licence">
+        <div class="card-header"><b>Sources and licences</b> Where annotation comes from and the terms it is under -
+            <a class="hover-link" href="{% url 'credits' %}">credits</a> lists the software and other data too</div>
+        <div class="card-body">
+            {% include "annotation/tags/credited_sources.html" with sources=credited_sources %}
+        </div>
+    </div>
+
     <div>
         <div class="card">
             <div class="card-header align-center">

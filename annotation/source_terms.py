@@ -24,11 +24,12 @@ class SourceTerms:
     terms: str
     anonymous: bool  # may be shown to a visitor without a login
     url: Optional[str] = None  # where the terms are stated
+    reviewed: bool = True
 
 
 def not_reviewed(source: str, url: Optional[str] = None, notes: str = "") -> SourceTerms:
     terms = f"Not reviewed: {notes}" if notes else "Not reviewed"
-    return SourceTerms(source, terms, False, url)
+    return SourceTerms(source, terms, False, url, reviewed=False)
 
 
 # A column nothing here describes - unreviewed_columns() lists them, and the test fails on any
@@ -189,3 +190,17 @@ VARIANT_COLUMN_TERMS: dict[str, SourceTerms] = {
 
 def variant_column_terms(variant_column: str) -> Optional[SourceTerms]:
     return VARIANT_COLUMN_TERMS.get(variant_column) or VARIANT_COLUMN_TERMS.get(variant_column.rpartition("__")[0])
+
+
+def credited_sources() -> list[SourceTerms]:
+    """ One entry per outside source annotation draws on, for the credits page. A source recorded under several
+        terms (Ensembl, and columns computed from it) is shown by the entry that links its terms """
+    by_source: dict[str, SourceTerms] = {}
+    for terms in [*VEP_PLUGIN_TERMS.values(), *VEP_CUSTOM_TERMS.values(), *ANNOTSV_COLUMN_TERMS.values(),
+                  *LEVEL_TERMS.values(), *VARIANT_COLUMN_TERMS.values()]:
+        if terms in (INTERNAL, UNRECORDED, VARIANT):
+            continue
+        existing = by_source.get(terms.source)
+        if existing is None or (terms.url and not existing.url):
+            by_source[terms.source] = terms
+    return sorted(by_source.values(), key=lambda t: t.source.lower())

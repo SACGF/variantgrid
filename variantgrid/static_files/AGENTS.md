@@ -31,8 +31,9 @@ version goes in the path (`variantgrid/static_files/default_static/js/lib/jquery
 `variantgrid/static_files/default_static/js/lib/moment-2.30.1/moment-2.30.1.min.js`) so an upgrade
 is a rename that shows in every template, and a scanner can read the version without opening the file (#1955).
 Copy the file the project publishes (npm `min/` for moment) rather than a CDN's re-minified build, so the
-`.map` matches. `double-helix.jquery.js` is the one unversioned file: a loading-animation snippet with no upstream
-release.
+`.map` matches. `double-helix.jquery.js` is the one unversioned file: phobetron/double-helix (no release, no stated
+licence) with our changes. A vendored library or font gets an entry in `variantgrid/third_party.toml`, which the
+credits page lists; `library/tests/test_third_party.py` fails on one without.
 
 Page JS goes in a static file by default, written there from the start rather than inline and moved later: static JS
 is cached by the browser, linted, and can't change with the context it renders in. A JS block in a template you are

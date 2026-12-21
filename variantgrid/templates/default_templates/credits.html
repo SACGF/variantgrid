@@ -1,0 +1,60 @@
+{% extends "registration/abstract_login_vg.html" %}
+{% comment %}
+Credits and licences: built from annotation/source_terms.py, variantgrid/third_party.toml and the installed Python
+packages (library/third_party.py), so vendoring a library or adding an annotation source is credited here.
+{% endcomment %}
+{% block inner_content %}
+    <div class="row">
+        <div class="col-12">
+            <div class="jumbo-box">
+                <h1>Credits &amp; licences</h1>
+                <p>{{ site_name }} is built on VariantGrid, which relies on the data, software and artwork below.
+                    Our thanks to everyone who made and shares them.</p>
+
+                <h4 class="mt-4">Annotation data</h4>
+                {% include "annotation/tags/credited_sources.html" with sources=credited_sources %}
+
+                <h4 class="mt-4">Other data</h4>
+                <table class="table table-sm">
+                    <tbody>
+                    {% for d in data %}
+                        <tr>
+                            <td><a class="hover-link" target="_blank" href="{{ d.url }}">{{ d.name }}</a></td>
+                            <td>{{ d.note }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+
+                <h4 class="mt-4">Tools and services</h4>
+                {% include "third_party_table.html" with entries=tools %}
+
+                <h4 class="mt-4">Web interface</h4>
+                <p>JavaScript, CSS and fonts the pages load.</p>
+                {% include "third_party_table.html" with entries=front_end %}
+
+                <h4 class="mt-4">Python packages</h4>
+                <p>The packages VariantGrid depends on directly, at the versions this server runs.</p>
+                <table class="table table-sm">
+                    <thead><tr><th>Package</th><th>Version</th><th>Licence</th></tr></thead>
+                    <tbody>
+                    {% for p in python_packages %}
+                        <tr>
+                            <td>{% if p.url %}<a class="hover-link" target="_blank" href="{{ p.url }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</td>
+                            <td>{{ p.version }}</td>
+                            <td>{{ p.licence }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+
+                <h4 class="mt-4">Icons, images and acknowledgements</h4>
+                <ul>
+                    {% for c in credits %}
+                        <li>{% if c.url %}<a class="hover-link" target="_blank" href="{{ c.url }}">{{ c.credit }}</a>{% else %}{{ c.credit }}{% endif %}{% if c.licence %} ({{ c.licence }}){% endif %}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+    </div>
+{% endblock %}
