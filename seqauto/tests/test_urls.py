@@ -65,6 +65,17 @@ class Test(URLTestCase):
         self._test_urls([("sequencing_software_versions", {}, 302)] + [(name, {}, 302) for name in names],
                         self.user_non_owner)
 
+    def testQCColumnGraph(self):
+        """ A percentage is only possible for a QC type with a total field (#3056) """
+        with_total = QCColumn.objects.filter(qc_type__total_field__isnull=False).first()
+        without_total = QCColumn.objects.filter(qc_type__total_field__isnull=True).first()
+        self._test_urls([
+            ("qc_column_graph", {"qc_column_id": with_total.pk, "use_percent": "true"}, 200),
+            ("qc_column_graph", {"qc_column_id": without_total.pk, "use_percent": "false"}, 200),
+            ("qc_column_graph", {"qc_column_id": without_total.pk, "use_percent": "true"}, 400),
+            ("qc_column_graph", {"qc_column_id": with_total.pk, "use_percent": "yes"}, 400),
+        ], self.user_non_owner)
+
     def testAutocompleteUrls(self):
         # panel_app_forward = json.dumps({"server_id": self.panel_app_panel.server_id})
         AUTOCOMPLETE_URLS = [

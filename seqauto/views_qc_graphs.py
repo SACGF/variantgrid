@@ -1,7 +1,7 @@
-import json
 import logging
 from collections import defaultdict
 
+from django.core.exceptions import BadRequest
 from django.db.models.aggregates import Count
 from django.shortcuts import get_object_or_404, redirect, render
 
@@ -125,8 +125,7 @@ def _qc_column_box_data(qc_column: QCColumn, use_percent: bool) -> dict[str, lis
     if use_percent:
         total_field = qc_column.qc_type.total_field
         if total_field is None:
-            msg = f"Asked for percentage for {qc_column} ({qc_column.qc_type}) with no total field!"
-            raise ValueError(msg)
+            raise BadRequest(f"{qc_column} ({qc_column.qc_type}) has no total field to give a percentage of")
         total_path = get_field(total_field)
         args.append(total_path)
 
@@ -151,7 +150,10 @@ def _qc_column_box_data(qc_column: QCColumn, use_percent: bool) -> dict[str, lis
 def qc_column_graph(request, qc_column_id, use_percent):
     qc_column = get_object_or_404(QCColumn, pk=qc_column_id)
     logging.info("Using %s", qc_column)
-    use_percent = json.loads(use_percent)  # Boolean
+    try:
+        use_percent = {"true": True, "false": False}[use_percent]
+    except KeyError as e:
+        raise BadRequest(f"use_percent must be 'true' or 'false', not {use_percent!r}") from e
 
     graph_title = str(qc_column)
     if use_percent:
