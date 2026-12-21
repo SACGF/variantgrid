@@ -121,17 +121,25 @@ def render_user(username: str = AGENT_USERNAME, session_hours: int | None = None
     return "\n".join(lines)
 
 
-def _send_task_queued(app: Celery, name, *args, task_id=None, result_cls=None, **kwargs):  # pylint: disable=unused-argument
+def _send_task_queued(task_ids: set[str] | None):
     """ Celery.send_task with no broker: the AsyncResult of a task that is queued and never picked up (PENDING),
-        so callers storing its id (CachedGeneratedFile) behave as they do while a worker is busy """
-    return (result_cls or app.AsyncResult)(task_id or str(uuid.uuid4()))
+        so callers storing its id (CachedGeneratedFile) behave as they do while a worker is busy. Each id handed out
+        is added to task_ids, for a caller whose writes aren't rolled back to clean up after """
+
+    def send_task(app: Celery, name, *args, task_id=None, result_cls=None, **kwargs):  # pylint: disable=unused-argument
+        result = (result_cls or app.AsyncResult)(task_id or str(uuid.uuid4()))
+        if task_ids is not None:
+            task_ids.add(result.id)
+        return result
+
+    return send_task
 
 
-def quiet_side_effects(block_subprocesses: bool = True) -> ExitStack:
-    """ Everything a view could send off the box, stubbed: celery's send_task, Rollbar, outgoing POSTs (Slack,
-        ClinVar submission), email and (optionally) subprocesses """
+def quiet_side_effects(block_subprocesses: bool = True, task_ids: set[str] | None = None) -> ExitStack:
+    """ Everything a view could send off the box, stubbed: celery's send_task (its ids collected in task_ids),
+        Rollbar, outgoing POSTs (Slack, ClinVar submission), email and (optionally) subprocesses """
     stack = ExitStack()
-    stack.enter_context(mock.patch.object(Celery, "send_task", _send_task_queued))
+    stack.enter_context(mock.patch.object(Celery, "send_task", _send_task_queued(task_ids)))
     stack.enter_context(mock.patch.object(rollbar, "report_exc_info"))
     stack.enter_context(mock.patch.object(rollbar, "report_message"))
     stack.enter_context(mock.patch.object(requests, "post"))

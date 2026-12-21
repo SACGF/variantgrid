@@ -9,8 +9,10 @@ a JS or CSS edit shows up after collectstatic). The browser is scripts/browser/c
 ($VG_BROWSER_HOME, made by scripts/browser/setup.sh), logged in with a short-lived session. Unlike `vg page`, NOTHING
 IS ROLLED BACK, hence the flag's name: the page and the ajax it fires on load write to the database as they would for
 a user. Celery's send_task (a task is queued but no worker runs it), Rollbar, outgoing POSTs and email are stubbed for
-the duration. It refuses to run outside a developer box or a listed shared test deployment (`check_box_allows_writes`),
-so production is never written to.
+the duration. A cached generated file (e.g. a graph) left waiting on a stubbed task is deleted afterwards, so users get
+it regenerated rather than "generating" until it counts as stalled; other rows left waiting on one are reported. It
+refuses to run outside a developer box or a listed shared test deployment (`check_box_allows_writes`), so production is
+never written to.
 
 Entry points: `run_page_js` (returns a JsReport) and `render_js_report`.
 """
@@ -26,10 +28,12 @@ from importlib import import_module
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.staticfiles.handlers import StaticFilesHandler
 from django.core.handlers.wsgi import WSGIHandler
 from django.core.servers.basehttp import ThreadedWSGIServer, WSGIRequestHandler
+from django.db.models import Model
 from django.http import Http404, HttpResponseNotFound
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
@@ -38,6 +42,7 @@ from django.views.static import serve as static_serve
 from library.vg.page import AGENT_USERNAME, agent_session_key, get_agent_user, quiet_side_effects
 from library.vg.repo import REPO_ROOT
 from library.vg.settings_chain import resolved_settings_module
+from snpdb.models.models import CachedGeneratedFile
 
 # An allow-list, so production - and a new host nobody has classified yet - is refused rather than missed
 SHARED_TEST_SETTINGS = {"vgtest2", "sharianttest", "shariantdemo", "shariantsecurity"}
@@ -83,6 +88,7 @@ class JsReport:
     console: list[str] = field(default_factory=list)
     requests: list[str] = field(default_factory=list)
     click_failures: list[str] = field(default_factory=list)
+    waiting_on_stubbed_tasks: list[str] = field(default_factory=list)
 
 
 class _DocumentRootHandler(StaticFilesHandler):
@@ -210,6 +216,24 @@ def build_report(data: dict, template_names: list[str]) -> JsReport:
     return report
 
 
+def _task_id_fields() -> list[tuple[type[Model], str]]:
+    return [(model, f.name) for model in apps.get_models() for f in model._meta.concrete_fields
+            if f.name == "task_id" or f.name.endswith("celery_task")]
+
+
+def release_stubbed_tasks(task_ids: set[str]) -> list[str]:
+    """ No worker will run the stub's tasks and nothing is rolled back. A CachedGeneratedFile waiting on one is a
+        shared cache entry every user would get as "generating" until CACHED_GENERATED_FILE_STALLED_MINUTES, so it
+        is deleted and the next request launches the real task. Returns the other rows left waiting on one """
+    if not task_ids:
+        return []
+    for cgf in CachedGeneratedFile.objects.filter(task_id__in=task_ids):
+        cgf.delete()
+    return [f"{model._meta.label} {pk} ({field_name})"
+            for model, field_name in _task_id_fields()
+            for pk in model.objects.filter(**{f"{field_name}__in": task_ids}).values_list("pk", flat=True)]
+
+
 def run_page_js(url: str, username: str | None = None, template_names: list[str] | None = None,
                 wait_ms: int = 1500, clicks: list[str] | None = None) -> JsReport:
     check_box_allows_writes()
@@ -219,15 +243,19 @@ def run_page_js(url: str, username: str | None = None, template_names: list[str]
     session_key = agent_session_key(user, SESSION_SECONDS)
     command = [str(HARNESS_PYTHON), str(CONSOLE_SCRIPT), "--wait", str(wait_ms),
                *(arg for selector in clicks or [] for arg in ("--click", selector)), url]
+    task_ids: set[str] = set()
     try:
-        with quiet_side_effects(block_subprocesses=False), _serve() as base:
+        with quiet_side_effects(block_subprocesses=False, task_ids=task_ids), _serve() as base:
             env = {**os.environ, "VG_BROWSER_BASE": base, "VG_BROWSER_SESSION": session_key}
             proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=300, check=False)
     finally:
         import_module(settings.SESSION_ENGINE).SessionStore(session_key=session_key).delete()
+        waiting = release_stubbed_tasks(task_ids)
     if proc.returncode:
         raise HarnessFailed(f"{CONSOLE_SCRIPT.name} exited {proc.returncode}:\n{proc.stderr[-2000:]}")
-    return build_report(json.loads(proc.stdout), template_names or [])
+    report = build_report(json.loads(proc.stdout), template_names or [])
+    report.waiting_on_stubbed_tasks = waiting
+    return report
 
 
 def render_js_report(report: JsReport) -> str:
@@ -237,4 +265,5 @@ def render_js_report(report: JsReport) -> str:
     lines += ["  " + c.replace("\n", "\n    ") for c in report.console]
     lines += [f"  request: {r}" for r in report.requests]
     lines += [f"  click failed (its JS never ran): {c}" for c in report.click_failures]
+    lines += [f"  left waiting on a stubbed celery task no worker will run: {w}" for w in report.waiting_on_stubbed_tasks]
     return "\n".join(lines)
