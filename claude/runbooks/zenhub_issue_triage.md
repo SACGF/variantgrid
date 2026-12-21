@@ -93,6 +93,7 @@ gh issue view N -R SACGF/variantgrid --json comments --jq '.comments[-4:][].body
   and comment: the branch commit shas, one line on why Shariant needs it, and Shariant testing steps for sharianttest.
 - **Shariant doesn't need it**: close-ready once the VariantGrid test passed (section 5).
 - **Undecided**: move it back to **New Issues** so it comes up at the triage meeting.
+- **Failed testing**: label it `rework` and move it to **In Progress** (`claude/runbooks/agent_testing.md`, Outcome).
 
 Releases are per workspace; the open ones (`releases(first: 100, state: {eq: OPEN})` on the workspace) include a
 `Shariant <year> <Early|Late> *UPCOMING*` bucket. Assign with

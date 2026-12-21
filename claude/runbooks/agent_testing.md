@@ -56,7 +56,9 @@ Another agent or a human tester may be on the box at the same time.
      the comment says it is ready to close, and no label is added.
    - **Leave open** (and move it per the triage runbook) when it needs Shariant testing (the comments say whether it
      is required), a cherry-pick to a release or production branch, a manual deploy step (`manage.py
-     manual_outstanding`) or install steps, or when testing failed or was inconclusive. Say which in the comment.
+     manual_outstanding`) or install steps, or when testing was inconclusive. Say which in the comment.
+   - **Failed**: add the `rework` label and move the issue to **In Progress**; the comment lists what failed, each
+     with its cause where found, so whoever picks it up can start from there.
    - A failure outside what the issue's commits touch is a new issue to draft for the user, not a fail of this one.
    - Anything noted as a problem, in or out of scope, ends up pointing somewhere: once its issue exists, edit the
      note in the testing comment to say "raised as #M" (`claude/guides/github.md`, Issues). Before closing, re-read
