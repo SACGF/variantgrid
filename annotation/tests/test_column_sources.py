@@ -24,6 +24,11 @@ class ColumnSourcesTest(TestCase):
         self.assertNotIn("annotsv_omim_phenotype", anonymous, "OMIM")
         self.assertNotIn("annotsv_omim", anonymous, "A composite of OMIM fields")
 
+    def test_a_plugin_writing_two_sources_follows_each_columns_own(self):
+        anonymous = anonymous_display_columns()
+        self.assertIn("eve_score", anonymous, "EVE's data is MIT licensed")
+        self.assertNotIn("popeve_score", anonymous, "Same plugin, but popEVE states no licence")
+
     def test_internal_data_is_never_a_public_column(self):
         anonymous = anonymous_display_columns()
         for column in ("total_db_het", "tags", "internally_classified", "Sample"):

@@ -9,7 +9,8 @@ source into each), or the annotation level of a column VariantGrid fills itself.
 that for a column whose level doesn't name one source - a key is a column's whole `variant_column`, or a relation
 whose every field it covers.
 
-Entries marked "Not reviewed" are off until someone has read that source's licence; turning one on is a change here.
+A source is shown without a login only once someone has read its licence; a source with no licence stated stays
+login only.
 """
 from dataclasses import dataclass
 from typing import Optional
@@ -24,12 +25,6 @@ class SourceTerms:
     terms: str
     anonymous: bool  # may be shown to a visitor without a login
     url: Optional[str] = None  # where the terms are stated
-    reviewed: bool = True
-
-
-def not_reviewed(source: str, url: Optional[str] = None, notes: str = "") -> SourceTerms:
-    terms = f"Not reviewed: {notes}" if notes else "Not reviewed"
-    return SourceTerms(source, terms, False, url, reviewed=False)
 
 
 # A column nothing here describes - unreviewed_columns() lists them, and the test fails on any
@@ -39,6 +34,8 @@ INTERNAL = SourceTerms("VariantGrid", "VariantGrid's own data about samples and 
 
 ENSEMBL = SourceTerms("Ensembl", "No restrictions on use", True,
                       "https://www.ensembl.org/info/about/legal/disclaimer.html")
+# Files Ensembl publishes on its public FTP site with no terms of their own (TOPMed's frequencies, SpliceVault)
+ENSEMBL_FTP_TERMS = "Published on Ensembl's public FTP site with no terms of its own, so under Ensembl's"
 COMPUTED_FROM_ENSEMBL = SourceTerms("Ensembl", "Computed from Ensembl transcripts", True)
 COMPUTED_FROM_TRANSCRIPTS = SourceTerms("Ensembl / RefSeq", "Computed from Ensembl or RefSeq transcripts", True)
 VARIANT = SourceTerms("Variant", "The variant's own coordinates and identifiers", True)
@@ -62,8 +59,9 @@ VEP_PLUGIN_TERMS: dict[VEPPlugin, SourceTerms] = {
                                                              "decision-making", False, ALPHAGENOME_URL),
     VEPPlugin.DBNSFP: DBNSFP,
     VEPPlugin.DBSCSNV: SourceTerms("dbscSNV", "Via dbNSFP: non-commercial", False),
-    VEPPlugin.EVE: not_reviewed("EVE / popEVE", "https://evemodel.org/download",
-                                "the code is MIT; no licence found for the scores"),
+    # The plugin also writes popEVE, whose terms differ - see VARIANT_COLUMN_TERMS
+    VEPPlugin.EVE: SourceTerms("EVE", "MIT licence, covering all data on the site", True,
+                               "https://evemodel.org/download/bulk"),
     VEPPlugin.GRANTHAM: SourceTerms("Grantham", "Grantham (1974) matrix, computed locally", True),
     VEPPlugin.LOFTOOL: SourceTerms("LoFtool", "Supplementary scores of Fadista et al. 2017, which Ensembl redistributes "
                                               "in its VEP_plugins repo", True,
@@ -77,8 +75,7 @@ VEP_PLUGIN_TERMS: dict[VEPPlugin, SourceTerms] = {
     VEPPlugin.PROTVAR: SourceTerms("ProtVar", "EMBL-EBI: CC BY 4.0, attribution", True),
     VEPPlugin.SPLICEAI: SourceTerms("SpliceAI", "Illumina precomputed scores: non-commercial", False),
     VEPPlugin.SPLICEREGION: COMPUTED_FROM_ENSEMBL,
-    VEPPlugin.SPLICEVAULT: not_reviewed("SpliceVault", "https://www.nature.com/articles/s41588-022-01293-8",
-                                        "only a citation request found; data is on the Ensembl FTP site"),
+    VEPPlugin.SPLICEVAULT: SourceTerms("SpliceVault", ENSEMBL_FTP_TERMS, True, ENSEMBL.url),
     VEPPlugin.UTR_ANNOTATOR: COMPUTED_FROM_ENSEMBL,
 }
 
@@ -102,8 +99,7 @@ VEP_CUSTOM_TERMS: dict[VEPCustom, SourceTerms] = {
     VEPCustom.PHYLOP_30_WAY: UCSC_CONSERVATION,
     VEPCustom.PHYLOP_46_WAY: UCSC_CONSERVATION,
     VEPCustom.REPEAT_MASKER: REPEAT_MASKER,
-    VEPCustom.TOPMED: not_reviewed("TOPMed", "https://bravo.sph.umich.edu/",
-                                   "BRAVO's terms for the freeze 5 frequencies not found"),
+    VEPCustom.TOPMED: SourceTerms("TOPMed", ENSEMBL_FTP_TERMS, True, ENSEMBL.url),
     VEPCustom.UK10K: SourceTerms("UK10K", "Managed access: the data access agreement forbids redistributing the data "
                                           "or any subset or derivative", False,
                                  "https://www.uk10k.org/data_access.html"),
@@ -118,8 +114,9 @@ ANNOTSV_BENIGN_SV = SourceTerms(
 ANNOTSV_RANKING = SourceTerms("AnnotSV ACMG ranking", "AnnotSV's own score; cite AnnotSV. OMIM morbid status is one "
                                                       "of its inputs, but no OMIM content is shown", True,
                               ANNOTSV_TERMS_URL)
-ENCODE_BLACKLIST = not_reviewed("ENCODE blacklist", "https://github.com/Boyle-Lab/Blacklist",
-                                "the code is GPL-3; no licence stated for the region lists")
+ENCODE_BLACKLIST = SourceTerms("ENCODE blacklist", "ENCODE data may be downloaded, analysed and published without "
+                                                     "restrictions", True,
+                               "https://www.encodeproject.org/help/citing-encode/")
 
 # AnnotSV gathers a different source into each field, so its terms are per field (keyed by VariantGridColumn)
 ANNOTSV_COLUMN_TERMS: dict[str, SourceTerms] = {
@@ -185,6 +182,9 @@ VARIANT_COLUMN_TERMS: dict[str, SourceTerms] = {
     f"{_GENE_ANNOTATION}__hpo_terms": SourceTerms("HPO", "Free to use with attribution, unmodified", True),
     f"{_GENE_ANNOTATION}__mondo_terms": SourceTerms("MONDO", "CC BY 4.0, attribution", True),
     f"{_GENE_ANNOTATION}__omim_terms": OMIM,
+    # Written by the EVE plugin, but from popEVE's own file
+    "variantannotation__popeve_score": SourceTerms("popEVE", "No licence stated on its site or download", False,
+                                                   "https://pop.evemodel.org/documentation"),
 }
 
 
