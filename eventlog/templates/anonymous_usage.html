@@ -1,0 +1,95 @@
+{% extends "uicore/page/base.html" %}
+{% block title %}Anonymous Use{% endblock title %}
+{% block content %}
+    <div class="container">
+        <h3>Anonymous Use</h3>
+        <p class="text-muted">
+            Views of public pages by visitors who aren't logged in. Nothing identifies a visitor, so a visit is counted
+            where it starts: a landing is a view not referred from this site. Crawlers that say so in their user agent are
+            not recorded, nor are pages a CDN or nginx cache answered.
+            Public pages on: {% for page, enabled in public_pages.items %}{% if enabled %}<code>{{ page }}</code> {% endif %}{% endfor %}
+        </p>
+
+        <form class="form-inline mb-3">
+            <label class="mr-2" for="anonymous-usage-days">Over the last</label>
+            <select id="anonymous-usage-days" name="days" class="form-control form-control-sm">
+                {% for d in day_choices %}
+                    <option value="{{ d }}" {% if d == days %}selected{% endif %}>{{ d }} days</option>
+                {% endfor %}
+            </select>
+            <button type="submit" class="btn btn-sm btn-outline-secondary ml-2">Show</button>
+        </form>
+
+        <h4>Funnel</h4>
+        <table class="table table-sm w-auto">
+            {% for label, count in usage.funnel %}
+                <tr><th>{{ label }}</th><td class="text-right">{{ count }}</td></tr>
+            {% endfor %}
+        </table>
+
+        <div class="row">
+            <div class="col-md-6">
+                <h4>Views per page</h4>
+                <table class="table table-sm">
+                    <thead><tr><th>Page</th><th class="text-right">Views</th><th class="text-right">Landings</th></tr></thead>
+                    {% for row in usage.page_views %}
+                        <tr><td>{{ row.view_name }}</td><td class="text-right">{{ row.views }}</td><td class="text-right">{{ row.landings }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="3" class="text-muted">No anonymous views</td></tr>
+                    {% endfor %}
+                </table>
+
+                <h4>Landing pages</h4>
+                <table class="table table-sm">
+                    <thead><tr><th>Path</th><th class="text-right">Landings</th></tr></thead>
+                    {% for row in usage.landing_pages %}
+                        <tr><td><a href="{{ row.path }}">{{ row.path }}</a></td><td class="text-right">{{ row.views }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="2" class="text-muted">None</td></tr>
+                    {% endfor %}
+                </table>
+
+                <h4>Top referers</h4>
+                <table class="table table-sm">
+                    <thead><tr><th>Site</th><th class="text-right">Views</th></tr></thead>
+                    {% for row in usage.top_referers %}
+                        <tr><td>{{ row.referer_host }}</td><td class="text-right">{{ row.views }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="2" class="text-muted">None</td></tr>
+                    {% endfor %}
+                </table>
+            </div>
+            <div class="col-md-6">
+                <h4>Searches that found nothing</h4>
+                <table class="table table-sm">
+                    <thead><tr><th>Search</th><th class="text-right">Times</th></tr></thead>
+                    {% for row in usage.failed_searches %}
+                        <tr><td>{{ row.args__search }}</td><td class="text-right">{{ row.searches }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="2" class="text-muted">None</td></tr>
+                    {% endfor %}
+                </table>
+
+                <h4>Most viewed genes</h4>
+                <table class="table table-sm">
+                    <thead><tr><th>Gene symbol</th><th class="text-right">Views</th></tr></thead>
+                    {% for gene_symbol, views in usage.top_gene_symbols %}
+                        <tr><td><a href="{% url 'view_gene_symbol' gene_symbol %}">{{ gene_symbol }}</a></td><td class="text-right">{{ views }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="2" class="text-muted">None</td></tr>
+                    {% endfor %}
+                </table>
+
+                <h4>Most viewed variants</h4>
+                <table class="table table-sm">
+                    <thead><tr><th>Allele</th><th class="text-right">Views</th></tr></thead>
+                    {% for allele_id, views in usage.top_alleles %}
+                        <tr><td><a href="{% url 'view_allele' allele_id %}">Allele {{ allele_id }}</a></td><td class="text-right">{{ views }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="2" class="text-muted">None</td></tr>
+                    {% endfor %}
+                </table>
+            </div>
+        </div>
+    </div>
+{% endblock content %}

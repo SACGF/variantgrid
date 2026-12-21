@@ -919,6 +919,7 @@ MIDDLEWARE = (
 
     'library.request_context.RequestContextMiddleware',
     'eventlog.middleware.IntegrationApiMiddleware',
+    'eventlog.middleware.PublicPageViewsMiddleware',  # anonymous views of public pages (#3043)
     # 'querycount.middleware.QueryCountMiddleware',
     # 'mozilla_django_oidc.middleware.SessionRefresh',
 

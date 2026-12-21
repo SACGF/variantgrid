@@ -85,7 +85,7 @@ def stream_user_activity_rows(interval: timedelta) -> Iterator[UserActivitiesRow
 
     # exclude blank searches (which is the user going to the advanced search) as well as the
     # occasionally blank gene symbol when viewing a gene symbol (caused by admins putting in bad URL data typically)
-    ve_qs = ViewEvent.objects.all()\
+    ve_qs = ViewEvent.objects.filter(user__isnull=False)\
         .exclude(user__in=excluded_users)\
         .exclude(Q(view_name='variantopedia:search') & Q(args__search=""))\
         .exclude(Q(view_name='genes:view_gene_symbol') & Q(args__gene_symbol="")) \

@@ -9,6 +9,7 @@ urlpatterns = [
     path('detail/<int:pk>', views.eventlog_detail, name='eventlog_detail'),
     path('create_event', views.create_event, name='create_event'),
     path('datatable', DatabaseTableView.as_view(column_class=EventColumns), name='event_log_datatable'),
+    path('anonymous_usage', views.anonymous_usage, name='anonymous_usage'),
     path('api_request_log', views.api_request_log, name='api_request_log'),
     path('api_request_log/detail/<int:pk>', views.api_request_log_detail, name='api_request_log_detail'),
     path('api_request_log/datatable', require_superuser(DatabaseTableView.as_view(column_class=ApiRequestLogColumns)),
