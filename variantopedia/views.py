@@ -30,6 +30,7 @@ from annotation.models import (
 from annotation.transcripts_annotation_selections import VariantTranscriptSelections
 from classification.models.classification import Classification, ClassificationModification
 from classification.models.classification_grouping import ClassificationGrouping
+from eventlog.middleware import add_view_event_args
 from eventlog.models import create_event
 from genes.gene_splice import SpliceEventVariant, get_splice_event_variant
 from genes.models import (
@@ -327,6 +328,7 @@ def search(request):
     #results, _search_types, _search_errors = search_results.results, search_results.search_types, search_results.search_errors
     details = search_results.summary
     create_event(request.user, 'search', details=details)
+    add_view_event_args(request, results=len(search_results.results))
 
     single_preferred_result = search_results.single_preferred_result()
     if not preview_mode and single_preferred_result:

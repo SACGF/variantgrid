@@ -30,5 +30,9 @@ class Test(URLTestCase):
         self._test_datatable_urls([("api_request_log_object_datatable", object_kwargs, 200)], self.admin_user)
         self._test_datatable_urls([("api_request_log_object_datatable", object_kwargs, 403)], self.user)
 
+    def testAnonymousUsageUrl(self):
+        self._test_urls([("anonymous_usage", {}, 200)], self.admin_user)
+        self._test_urls([("anonymous_usage", {}, 403)], self.user)
+
 if __name__ == "__main__":
     unittest.main()
