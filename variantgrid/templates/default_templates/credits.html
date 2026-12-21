@@ -34,14 +34,14 @@ packages (library/third_party.py), so vendoring a library or adding an annotatio
                 {% include "third_party_table.html" with entries=front_end %}
 
                 <h4 class="mt-4">Python packages</h4>
-                <p>The packages VariantGrid depends on directly, at the versions this server runs.</p>
+                <p>The packages VariantGrid depends on directly{% if show_versions %}, at the versions this server runs{% endif %}.</p>
                 <table class="table table-sm">
-                    <thead><tr><th>Package</th><th>Version</th><th>Licence</th></tr></thead>
+                    <thead><tr><th>Package</th>{% if show_versions %}<th>Version</th>{% endif %}<th>Licence</th></tr></thead>
                     <tbody>
                     {% for p in python_packages %}
                         <tr>
                             <td>{% if p.url %}<a class="hover-link" target="_blank" href="{{ p.url }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</td>
-                            <td>{{ p.version }}</td>
+                            {% if show_versions %}<td>{{ p.version }}</td>{% endif %}
                             <td>{{ p.licence }}</td>
                         </tr>
                     {% endfor %}
