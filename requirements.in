@@ -40,7 +40,7 @@ hgvs @ git+https://github.com/davmlaw/hgvs@56f73505c9c0db5af31a434ff62c8a3fe8679
 html2docx
 ijson
 kombu
-levenshtein
+rapidfuzz
 lxml
 Markdown
 matplotlib

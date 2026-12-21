@@ -10,9 +10,9 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any, Optional
 
-import Levenshtein
 from cache_memoize import cache_memoize
 from nltk.corpus import words as nltk_words
+from rapidfuzz.distance import Levenshtein
 
 from library.log_utils import log_traceback
 from library.utils import is_not_none

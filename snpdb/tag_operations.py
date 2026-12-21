@@ -25,7 +25,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.db.models import Count, Model, QuerySet, TextChoices
 from django.utils import timezone
-from Levenshtein import distance
+from rapidfuzz.distance.Levenshtein import distance
 
 from analysis.models import VariantTag
 from analysis.models.nodes.filters.tag_node import TagNode, TagNodeTag
