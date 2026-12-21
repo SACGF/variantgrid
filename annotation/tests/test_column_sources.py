@@ -15,6 +15,8 @@ class ColumnSourcesTest(TestCase):
         anonymous = anonymous_display_columns()
         self.assertIn("gnomad", anonymous, "Every member is gnomAD")
         self.assertNotIn("cadd", anonymous, "Members come from dbNSFP")
+        self.assertIn("classifications", anonymous, "Its ClinVar members are public")
+        self.assertNotIn("max_internal_classification", anonymous, "Lab data inside the same cell")
 
     def test_annotsv_fields_follow_their_own_sources(self):
         anonymous = anonymous_display_columns()

@@ -59,22 +59,31 @@ function setupExampleCell(table, exampleExtra) {
 /** @type {{version: (number|string|null), anonymousOnly: boolean}} */
 const descriptionFilters = {version: null, anonymousOnly: false};
 
+function descriptionRowPassesFilters(row) {
+    const {version, anonymousOnly} = descriptionFilters;
+    const minVersion = parseInt(row.attr("data-min-cv"));
+    const maxVersion = parseInt(row.attr("data-max-cv"));
+    const inVersion = version === "all" || ((isNaN(minVersion) || version >= minVersion) &&
+                                            (isNaN(maxVersion) || version <= maxVersion));
+    return inVersion && (!anonymousOnly || row.attr("data-anonymous") === "true");
+}
+
+// A section is shown from its rows' filter state, not jQuery's :visible - a row in a section the
+// last filter hid is never :visible, so the section would stay hidden under every later filter
 function applyDescriptionFilters() {
     const {version, anonymousOnly} = descriptionFilters;
-    const showAll = version === "all";
-    $(".annotation-row").each(function() {
-        const row = $(this);
-        const minVersion = parseInt(row.attr("data-min-cv"));
-        const maxVersion = parseInt(row.attr("data-max-cv"));
-        const inVersion = showAll || ((isNaN(minVersion) || version >= minVersion) &&
-                                      (isNaN(maxVersion) || version <= maxVersion));
-        row.toggle(inVersion && (!anonymousOnly || row.attr("data-anonymous") === "true"));
-    });
-    $(".annotation-columns-version-note").toggle(showAll);
+    $(".annotation-columns-version-note").toggle(version === "all");
     $(".composite-section, .annotation-level-card").each(function() {
         const section = $(this);
+        let anyRowShown = false;
+        section.find(".annotation-row").each(function() {
+            const row = $(this);
+            const shown = descriptionRowPassesFilters(row);
+            row.toggle(shown);
+            anyRowShown = anyRowShown || shown;
+        });
         const hiddenComposite = anonymousOnly && section.attr("data-anonymous") === "false";
-        section.toggle(!hiddenComposite && section.find(".annotation-row:visible").length > 0);
+        section.toggle(!hiddenComposite && anyRowShown);
     });
     $(".columns-version-toggle .btn").removeClass("active").filter(function() {
         return $(this).data("columnsVersion") === version;
