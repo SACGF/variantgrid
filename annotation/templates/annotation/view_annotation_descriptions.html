@@ -334,8 +334,10 @@
                                         <div class="ml-1">{{ section.level }} level</div>
                                     {% endif %}
                                     <div class="annotation-licence ml-2">
-                                        {% if section.anonymous %}
+                                        {% if section.every_member_anonymous %}
                                             <span class="badge badge-success" title="Every member's sources allow it">Shown without login</span>
+                                        {% elif section.anonymous %}
+                                            <span class="badge badge-info" title="Without a login the cell draws only the members whose sources allow it - see the members' licences">Partly shown without login</span>
                                         {% else %}
                                             <span class="badge badge-secondary" title="A member's source doesn't allow it - see the members' licences">Login only</span>
                                         {% endif %}

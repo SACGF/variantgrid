@@ -2,7 +2,8 @@
 Where each VariantGridColumn's value comes from on a genome build - a VEP field (core, plugin or custom file), an
 AnnotSV field, something VariantGrid calculates from other columns, or a column it fills itself - and the licence
 terms (`annotation/source_terms.py`) that puts it under. The annotation descriptions page draws these rows, and a page
-for visitors without a login draws only the columns whose every source allows it (#3038).
+for visitors without a login draws only the columns whose every source allows it, and a composite cell with only
+those of its members (#3038).
 
 Entry points: `ColumnSources(genome_build).rows(vgc)`, `anonymous_display_columns(genome_build)`, and
 `unreviewed_columns()` for the test that every column has a recorded source.
@@ -157,8 +158,10 @@ class ColumnSources:
 
 
 def composite_is_anonymous(drawn_members_anonymous: list[bool]) -> bool:
-    """ A composite cell may be drawn for a visitor without a login when every member it draws may be """
-    return bool(drawn_members_anonymous) and all(drawn_members_anonymous)
+    """ A composite cell may be drawn for a visitor without a login when any member it draws may be: it then draws
+        only those members, as the grid leaves out the members a build doesn't annotate. So the ClinVar members of
+        Classifications are shown and its internal classification members are not """
+    return any(drawn_members_anonymous)
 
 
 def anonymous_display_columns(genome_build: Optional[GenomeBuild] = None) -> frozenset[str]:

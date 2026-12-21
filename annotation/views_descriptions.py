@@ -189,6 +189,7 @@ def view_annotation_descriptions(request, genome_build_name=None):
             "column_json": json.dumps(rich_column_json(rich_column, AbstractVariantGrid.default_column_width)),
             "row_json": json.dumps(row),
             "anonymous": composite_is_anonymous(drawn_members_anonymous),
+            "every_member_anonymous": all(drawn_members_anonymous),
         }
 
     # (composite, [(member, its rows)]) for the cells this build has anything to draw in - a composite
