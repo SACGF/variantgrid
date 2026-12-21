@@ -86,8 +86,11 @@ requests; `--click '#tab'` runs a tab's JS too. Pick a URL whose data reaches th
 database and nothing is rolled back** - plain `vg page` rolls back, this does not: the page and the ajax it fires run
 as `claude_agent` exactly as for a user. It counts as a write under the root `AGENTS.md` "This box": fine on a
 developer box, ask first on a shared test one, and the command refuses to run anywhere else (production included).
-It needs `scripts/browser/setup.sh` once per box and serves static files from `STATIC_ROOT` (run `collectstatic`
-after a static JS edit).
+It needs `scripts/browser/setup.sh` once per box and serves `/static/` from `STATIC_ROOT` and `/media/` from
+`MEDIA_ROOT` as nginx does (run `collectstatic` after a static JS edit, and in a new worktree before the first run:
+`collectstatic_js_reverse`, then `collectstatic`). A worktree's `MEDIA_ROOT` is its own empty `media_root`, so files the
+deployment generated aren't there and their cached graphs are requested again. Celery tasks are queued but never run: a
+graph it launches shows as generating, to users too, until `CACHED_GENERATED_FILE_STALLED_MINUTES` retries it.
 For layout - what a CSS or template change actually looks like - `scripts/browser/README.md` has a headless
 chromium harness (screenshots, element boxes, quirks-vs-standards diff, try-a-fix patches) that runs against a
 working-tree `runserver` as `claude_agent`; read the PNGs it writes rather than guessing at a render.

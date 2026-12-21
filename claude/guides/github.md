@@ -79,8 +79,8 @@ origin/master`; a commit straight to master goes in one too when the checkout is
 virtualenv but not gitignored files: copy the box's settings module if it lives in `env_developers/`, symlink
 `variantgrid/settings/django_secret_key.txt` from the checkout (otherwise the worktree generates its own `SECRET_KEY`,
 so `vg user --session-key` sessions made elsewhere redirect to login and `SECRET_KEY`-salted file names differ), give tests their own database
-(`claude/guides/testing.md`), and `collectstatic` there before a `vg page` or `runserver` (`STATIC_ROOT` is per
-checkout). `git worktree remove` it when the PR is up.
+(`claude/guides/testing.md`), and `collectstatic_js_reverse` then `collectstatic` there before a `vg page` or `runserver` (`STATIC_ROOT`
+is per checkout, as is `MEDIA_ROOT`). `git worktree remove` it when the PR is up.
 
 Worktrees share one repository, so its refs are shared too: the stash list, local branches and tags. Don't
 `git stash` - another worktree stashing or popping at the same moment takes your change and leaves you theirs. To check
