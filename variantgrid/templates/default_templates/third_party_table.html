@@ -8,7 +8,7 @@ Rows of variantgrid/third_party.toml entries (name, version, licence, url, note)
         <tr>
             <td>{% if e.url %}<a class="hover-link" target="_blank" href="{{ e.url }}">{{ e.name }}</a>{% else %}{{ e.name }}{% endif %}</td>
             <td>{{ e.version|default:"" }}</td>
-            <td>{% if e.licence == "first-party" %}VariantGrid{% elif e.licence == "unstated" %}Not stated{% else %}{{ e.licence|default:"" }}{% endif %}</td>
+            <td>{% if e.licence == "unstated" %}Not stated{% else %}{{ e.licence|default:"" }}{% endif %}</td>
             <td class="text-muted">{% if e.package %}Shipped in {{ e.package }}. {% endif %}{{ e.note|default:"" }}</td>
         </tr>
     {% endfor %}

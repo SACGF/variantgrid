@@ -39,7 +39,8 @@
             container.appendChild(cv);
             const ctx = cv.getContext("2d");
 
-            let cols, charW, leftX, rightX, chRowH, callY, chanY0, t0 = 0, glows = {}, gs, raf;
+            const glows = {};
+            let cols, charW, leftX, rightX, chRowH, callY, chanY0, t0 = 0, gs, raf;
 
             const COL = [];
             for (let i = 0; i <= 16; i++) {
@@ -104,7 +105,7 @@
                     const k = baseIdx + j, x = leftX - offset + j * charW;
                     if (x < leftX - charW || x > rightX + charW) continue;
                     const age = (rightX - x) / (SPEED * charW), b = baseOf(k), r = CH.indexOf(b);
-                    let a = Math.min(1, age / FADE_IN) * (0.55 + 0.45 * Math.exp(-age / 3));
+                    const a = Math.min(1, age / FADE_IN) * (0.55 + 0.45 * Math.exp(-age / 3));
                     if (a <= 0.02) continue;
                     ctx.globalAlpha = a;
                     ctx.drawImage(glows[b], x + charW / 2 - gs / 2, chanY(r) - gs / 2);

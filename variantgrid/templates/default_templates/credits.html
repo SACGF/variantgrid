@@ -48,7 +48,7 @@ packages (library/third_party.py), so vendoring a library or adding an annotatio
                     </tbody>
                 </table>
 
-                <h4 class="mt-4">Icons, images and acknowledgements</h4>
+                <h4 class="mt-4">Icons and images</h4>
                 <ul>
                     {% for c in credits %}
                         <li>{% if c.url %}<a class="hover-link" target="_blank" href="{{ c.url }}">{{ c.credit }}</a>{% else %}{{ c.credit }}{% endif %}{% if c.licence %} ({{ c.licence }}){% endif %}</li>

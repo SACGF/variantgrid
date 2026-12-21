@@ -99,12 +99,6 @@ url = "https://github.com/iatkin/leaflet-svgicon"
 paths = ["js/lib/leaflet-svgicon"]
 
 [[static]]
-name = "VariantGrid loaders"
-licence = "first-party"
-note = "Our own loading animations"
-paths = ["js/lib/loaders"]
-
-[[static]]
 name = "LoadingOverlay"
 version = "2.1.6"
 licence = "MIT"
@@ -248,7 +242,7 @@ name = "PanelApp (Genomics England) and PanelApp Australia"
 note = "Gene panels"
 url = "https://panelapp.genomicsengland.co.uk/"
 
-# --- Icons, images and acknowledgements ---------------------------------------------------------------------------
+# --- Icons and images --------------------------------------------------------------------------------------------
 
 [[credit]]
 name = "Flaticon icons"
@@ -275,8 +269,3 @@ name = "Resource logos"
 credit = "Logos of HPO, OMIM, ClinGen, GenCC, PanelApp and IGV belong to their projects and link to them"
 paths = ["icons/HPO-logo-stacked-black.png", "icons/omim.png", "icons/IGV_64.png", "images/clingen.jpeg",
          "images/gencc-logo-standard.jpg", "images/panel_app.png", "images/panel_app_australia_icon.png"]
-
-[[credit]]
-name = "AWS Cloud Credits for Research"
-credit = "Supported by the AWS Cloud Credits for Research program"
-url = "https://aws.amazon.com/government-education/research-and-technical-computing/cloud-credit-for-research/"
