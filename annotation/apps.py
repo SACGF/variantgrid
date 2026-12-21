@@ -20,6 +20,7 @@ class AnnotationConfig(AppConfig):
         from annotation.signals import (  # noqa: F401
             citation_preview,
             clinvar_annotation_health_check,
+            shared_page_cache_bump,
         )
         from annotation.signals.annotation_run_cleanup import (
             annotation_run_complete_cleanup_handler,

@@ -105,6 +105,9 @@ class Command(BaseCommand):
         page_parser.add_argument("--as", dest="username", help="Render as this user instead of claude_agent")
         page_parser.add_argument("--kwargs", nargs="*", default=[], metavar="k=v", help="URL name kwargs")
         page_parser.add_argument("--queries", action="store_true", help="Report production query count and repeats")
+        page_parser.add_argument("--user-reads", action="store_true",
+                                 help="List where the view and its templates read the user, session, CSRF token or messages: "
+                                      "a page can use shared_page_cache only when there are none")
         page_parser.add_argument("--create-user", action="store_true", help="Create the claude_agent user and exit")
         page_parser.add_argument("--js-writes-to-database", dest="js", action="store_true",
                                  help="Also load it in headless chromium and report JS errors, console warnings and failed requests. "
@@ -232,7 +235,7 @@ class Command(BaseCommand):
 
     # --- page ---
 
-    def handle_page(self, url, username, kwargs, queries, create_user, text, html, links, forms, json: bool,  # pylint: disable=redefined-outer-name
+    def handle_page(self, url, username, kwargs, queries, user_reads, create_user, text, html, links, forms, json: bool,  # pylint: disable=redefined-outer-name
                     js, click, wait, **_):
         if create_user:
             user, created = create_agent_user()
@@ -242,7 +245,8 @@ class Command(BaseCommand):
             raise CommandError("Give a path or URL name, e.g. `vg page /variantopedia/dashboard` or `vg page view_variant --kwargs variant_id=1`")
         url_kwargs = dict(pair.split("=", 1) for pair in kwargs)
         try:
-            result = render_page(url, username=username, kwargs=url_kwargs, queries=queries)
+            result = render_page(url, username=username, kwargs=url_kwargs, queries=queries,
+                                 user_reads=user_reads)
         except (AgentUserMissing, ValueError) as e:
             raise CommandError(str(e)) from e
         js_report = None
@@ -276,6 +280,10 @@ class Command(BaseCommand):
             self.stdout.write(f"queries: {result.production_queries} production ({result.total_queries} total)")
             for sql, n in result.repeated[:10]:
                 self.stdout.write(f"  x{n}: {sql[:200]}")
+        if user_reads and not json:
+            self.stdout.write(f"user reads: {len(result.user_reads)} place(s)" + ("" if result.user_reads else " - can be shared"))
+            for read in result.user_reads:
+                self.stdout.write(f"  {read}")
         if js_report and not json:
             self.stdout.write(render_js_report(js_report))
             self.stdout.write("js: not rolled back - anything the page or its ajax wrote is still in the database")
