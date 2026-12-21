@@ -23,12 +23,12 @@ SOCIAL_LOGIN_AUTHENTICATION_BACKEND = 'allauth.account.auth_backends.Authenticat
 
 # A provider is offered once its OAuth client is in settings_config.json:
 # "SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...}, "github": {...}}
-_SOCIAL_LOGIN_PROVIDER_SETTINGS = {
+SOCIAL_LOGIN_PROVIDER_SETTINGS = {
     "google": {"SCOPE": ["openid", "email", "profile"]},
     "github": {"SCOPE": ["user:email"]},  # the profile's email may be hidden, this lists the verified ones
 }
 SOCIALACCOUNT_PROVIDERS = {}
-for _provider, _provider_settings in _SOCIAL_LOGIN_PROVIDER_SETTINGS.items():
+for _provider, _provider_settings in SOCIAL_LOGIN_PROVIDER_SETTINGS.items():
     _oauth_client = get_secrets(f"SOCIAL_LOGIN.{_provider}", ["client_id", "secret"], mandatory=False)
     if all(_oauth_client.values()):
         SOCIALACCOUNT_PROVIDERS[_provider] = {**_provider_settings, "APPS": [_oauth_client]}
