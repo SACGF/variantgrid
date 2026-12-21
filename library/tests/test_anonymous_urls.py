@@ -72,6 +72,7 @@ ANONYMOUS_URLS = {
     "classification/api/evidence_keys",
     "classification/evidence_keys",
     "classification/public_info",
+    "credits",
     "data_privacy",
     "external_help",
     "genes/hotspot_graph/public",

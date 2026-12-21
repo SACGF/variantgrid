@@ -6,7 +6,7 @@ from django.shortcuts import render
 
 from annotation.column_sources import ColumnSources, composite_is_anonymous
 from annotation.models import VariantAnnotationVersion
-from annotation.source_terms import INTERNAL
+from annotation.source_terms import INTERNAL, credited_sources
 from library.django_utils.view_utils import public_page
 from library.unit_percent import get_allele_frequency_formatter
 from snpdb.enums import ColumnAnnotationLevel
@@ -243,5 +243,6 @@ def view_annotation_descriptions(request, genome_build_name=None):
         "columns_versions": columns_versions,
         "latest_columns_version": latest_columns_version,
         "anonymous_only": not request.user.is_authenticated,
+        "credited_sources": credited_sources(),
     }
     return render(request, "annotation/view_annotation_descriptions.html", context)

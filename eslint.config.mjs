@@ -28,7 +28,7 @@ export default [
                 chainedfk: "readonly", // django-smart-selects
                 chainedm2m: "readonly", // django-smart-selects
                 Urls: "readonly", // django-js-reverse
-                VGLoaders: "readonly", // js/lib/loaders/vg-loaders.js
+                VGLoaders: "readonly", // js/loaders/vg-loaders.js
                 // cross-file project globals (defined at top level of first-party files)
                 EKey: "readonly", // vc_keys.js
                 EKeys: "readonly", // vc_keys.js
