@@ -12,7 +12,7 @@ BROWSER = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/133.0"
 
 @public_page("gene")
 def _public_gene_view(_request, gene_symbol):
-    return HttpResponse(gene_symbol)
+    return HttpResponse("gene page")
 
 
 urlpatterns = [path("genes/view_gene_symbol/<gene_symbol>", _public_gene_view, name="view_gene_symbol")]
