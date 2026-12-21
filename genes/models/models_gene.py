@@ -1075,14 +1075,17 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         return get_transcript_id_and_version(transcript_accession)
 
     @staticmethod
-    def transcript_versions_by_id(genome_build: GenomeBuild = None, annotation_consortium=None) -> \
-            dict[str, dict[str, int]]:
-        """ {transcript_id: {1: PK of TranscriptVersion.1, 2: PK of TranscriptVersion.2} """
+    def transcript_versions_by_id(genome_build: GenomeBuild = None, annotation_consortium=None,
+                                  transcript_ids: Optional[Iterable[str]] = None) -> dict[str, dict[str, int]]:
+        """ {transcript_id: {1: PK of TranscriptVersion.1, 2: PK of TranscriptVersion.2}
+            transcript_ids: only these - a short list is a quick index lookup, where a whole build is millions """
         filter_kwargs = {}
         if genome_build:
             filter_kwargs["genome_build"] = genome_build
         if annotation_consortium:
             filter_kwargs["transcript__annotation_consortium"] = annotation_consortium
+        if transcript_ids is not None:
+            filter_kwargs["transcript_id__in"] = set(transcript_ids)
 
         qs = TranscriptVersion.objects.filter(**filter_kwargs)
         tv_by_id = defaultdict(dict)
