@@ -14,6 +14,10 @@
         });
     </script>
     <div class="container">
+        {% if url_name_visible.igv_integration %}
+        <p>IGV opens these paths on your machine. If it sees them somewhere else, map the prefix in
+           <a href="{% url 'igv_integration' %}">IGV Integration</a>.</p>
+        {% endif %}
         <form id="sample-files-form" method="post" action="{% url 'sample_files_tab' sample.pk %}">
             {% csrf_token %}
             {% crispy sample_files_formset form_helper.horizontal %}
