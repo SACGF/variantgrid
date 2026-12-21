@@ -78,6 +78,8 @@ ANONYMOUS_URLS = {
     "loading_animations",
     "mme/disclaimers",
     "mme/metrics",
+    "robots.txt",
+    "sitemap.xml",  # 404 without public pages
     "snpdb/uptime_check",
     "uicore/page_frame",
 }

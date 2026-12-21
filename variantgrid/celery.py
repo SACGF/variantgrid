@@ -20,6 +20,7 @@ from celery.schedules import crontab
 from django.conf import settings
 
 from library.constants import HOUR_SECS, MINUTE_SECS
+from library.django_utils import public_pages_enabled
 from library.django_utils.rollbar_middleware import RollbarIgnoreException
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'variantgrid.settings')
@@ -65,6 +66,13 @@ app.conf.beat_schedule['prefetch-classification-citations'] = {
     'task': 'classification.tasks.classification_citation_tasks.prefetch_classification_citations',
     'schedule': crontab(hour=2, minute=30),
 }
+
+# Public pages hot set (#3040): what robots.txt and sitemap.xml let search engines into
+if public_pages_enabled():
+    app.conf.beat_schedule['update-public-hot-set'] = {
+        'task': 'variantopedia.tasks.public_hot_set_tasks.update_public_hot_set_task',
+        'schedule': crontab(hour=4, minute=15),
+    }
 
 app.conf.beat_schedule['notify-server-status'] = {
     'task': 'variantopedia.tasks.server_status_tasks.notify_server_status',

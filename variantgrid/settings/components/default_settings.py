@@ -920,6 +920,7 @@ MIDDLEWARE = (
     'library.request_context.RequestContextMiddleware',
     'eventlog.middleware.IntegrationApiMiddleware',
     'eventlog.middleware.PublicPageViewsMiddleware',  # anonymous views of public pages (#3043)
+    'variantopedia.middleware.PublicHotSetRobotsMiddleware',  # noindex outside the public pages hot set (#3040)
     # 'querycount.middleware.QueryCountMiddleware',
     # 'mozilla_django_oidc.middleware.SessionRefresh',
 
@@ -1327,6 +1328,18 @@ PUBLIC_PAGES = {
     "variant": False,
     "search": False,
 }
+
+# Public pages hot set (#3040, variantopedia/public_hot_set.py): the gene and variant pages search engines are let
+# into - listed in sitemap.xml, the only gene / variant pages robots.txt allows, and the rest sent with noindex
+PUBLIC_HOT_GENES = 100
+PUBLIC_HOT_VARIANTS = 100
+PUBLIC_HOT_PINNED_GENES = []  # gene symbols always in the set
+PUBLIC_HOT_PINNED_ALLELES = []  # allele pks always in the set
+PUBLIC_HOT_SET_MIN_DAYS = 30  # an entry stays this long after it was last chosen, so the sitemap doesn't churn
+# AI-training crawlers, disallowed everything rather than let into the hot set
+PUBLIC_ROBOTS_DISALLOWED_AGENTS = ["GPTBot", "ChatGPT-User", "CCBot", "ClaudeBot", "anthropic-ai", "Google-Extended",
+                                   "Applebot-Extended", "Bytespider", "meta-externalagent", "PerplexityBot",
+                                   "Amazonbot", "cohere-ai", "Diffbot", "omgili"]
 
 # The top bar and sub-menus (uicore/menus.py); a deployment repo may point this at its own tuple built on the default
 MENUS = "variantgrid.menus.MENUS"
