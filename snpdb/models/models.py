@@ -140,9 +140,15 @@ class CachedGeneratedFile(TimeStampedModel):
             was copied from a deployment with a different MEDIA_ROOT """
         if not self.filename:
             return False  # Still generating - nothing promised yet
-        if not self.filename.startswith(os.path.join(settings.MEDIA_ROOT, "")):
+        if not self.filename_in_media_root:
             return True
         return not os.path.exists(self.filename)
+
+    @property
+    def filename_in_media_root(self) -> bool:
+        """ False for a file another checkout's MEDIA_ROOT holds (a worktree, a copied database): not ours to serve
+            or delete """
+        return bool(self.filename) and self.filename.startswith(os.path.join(settings.MEDIA_ROOT, ""))
 
     @property
     def generation_stalled(self) -> bool:
@@ -217,9 +223,8 @@ class CachedGeneratedFile(TimeStampedModel):
 
 @receiver(pre_delete, sender=CachedGeneratedFile)
 def cgf_pre_delete_handler(sender, instance, **kwargs):  # pylint: disable=unused-argument
-    if instance.filename:
-        if os.path.exists(instance.filename):
-            os.unlink(instance.filename)
+    if instance.filename_in_media_root and os.path.exists(instance.filename):
+        os.unlink(instance.filename)
     # Files derived from it on request (eg the API's zip of a CSV export) sit beside it in its own dir
     cgf_dir = os.path.join(settings.GENERATED_DIR, instance.generator, str(instance.pk))
     if os.path.isdir(cgf_dir):

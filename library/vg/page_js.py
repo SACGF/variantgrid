@@ -4,12 +4,13 @@ about - uncaught exceptions, console errors and warnings, failed requests and 4x
 inline-script frame mapped back to the template line it came from.
 
 The page is served from this process: a threaded WSGI server on a free localhost port running the working tree,
-with static files from STATIC_ROOT (templates name the manifest's hashed files, so a JS or CSS edit shows up
-after collectstatic). The browser is scripts/browser/console.py in the harness venv ($VG_BROWSER_HOME, made by
-scripts/browser/setup.sh), logged in with a short-lived session. Unlike `vg page`, NOTHING IS ROLLED BACK, hence
-the flag's name: the page and the ajax it fires on load write to the database as they would for a user. Celery's send_task, Rollbar,
-outgoing POSTs and email are stubbed for the duration. It refuses to run outside a developer box or a listed
-shared test deployment (`check_box_allows_writes`), so production is never written to.
+serving STATIC_URL and MEDIA_URL from their directories as nginx does (templates name the manifest's hashed files, so
+a JS or CSS edit shows up after collectstatic). The browser is scripts/browser/console.py in the harness venv
+($VG_BROWSER_HOME, made by scripts/browser/setup.sh), logged in with a short-lived session. Unlike `vg page`, NOTHING
+IS ROLLED BACK, hence the flag's name: the page and the ajax it fires on load write to the database as they would for
+a user. Celery's send_task (a task is queued but no worker runs it), Rollbar, outgoing POSTs and email are stubbed for
+the duration. It refuses to run outside a developer box or a listed shared test deployment (`check_box_allows_writes`),
+so production is never written to.
 
 Entry points: `run_page_js` (returns a JsReport) and `render_js_report`.
 """
@@ -29,6 +30,7 @@ from django.conf import settings
 from django.contrib.staticfiles.handlers import StaticFilesHandler
 from django.core.handlers.wsgi import WSGIHandler
 from django.core.servers.basehttp import ThreadedWSGIServer, WSGIRequestHandler
+from django.http import Http404, HttpResponseNotFound
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
 from django.views.static import serve as static_serve
@@ -83,11 +85,27 @@ class JsReport:
     click_failures: list[str] = field(default_factory=list)
 
 
-class _StaticRootHandler(StaticFilesHandler):
-    """ Serves STATIC_URL from STATIC_ROOT: the finders behind StaticFilesHandler don't know hashed names """
+class _DocumentRootHandler(StaticFilesHandler):
+    """ Serves one URL prefix from a directory, as nginx's `location` does on a deployment: STATIC_URL from
+        STATIC_ROOT (the finders behind StaticFilesHandler don't know hashed names), MEDIA_URL from MEDIA_ROOT.
+        A missing file is a bare 404, as from nginx, so it never reaches Django's request logging (eventlog) """
+
+    def __init__(self, application, url: str, document_root: str):
+        self.url = url
+        self.document_root = document_root
+        super().__init__(application)
+
+    def get_base_url(self):
+        return self.url
 
     def serve(self, request):
-        return static_serve(request, self.file_path(request.path), document_root=settings.STATIC_ROOT)
+        return static_serve(request, self.file_path(request.path), document_root=self.document_root)
+
+    def get_response(self, request):
+        try:
+            return self.serve(request)
+        except Http404:
+            return HttpResponseNotFound()
 
 
 class _QuietRequestHandler(WSGIRequestHandler):
@@ -98,7 +116,8 @@ class _QuietRequestHandler(WSGIRequestHandler):
 @contextmanager
 def _serve():
     server = ThreadedWSGIServer(("localhost", 0), _QuietRequestHandler, allow_reuse_address=False)
-    server.set_app(_StaticRootHandler(WSGIHandler()))
+    media = _DocumentRootHandler(WSGIHandler(), settings.MEDIA_URL, settings.MEDIA_ROOT)
+    server.set_app(_DocumentRootHandler(media, settings.STATIC_URL, settings.STATIC_ROOT))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

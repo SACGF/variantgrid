@@ -10,6 +10,7 @@ for the duration of the request.
 """
 import re
 import subprocess
+import uuid
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -120,11 +121,17 @@ def render_user(username: str = AGENT_USERNAME, session_hours: int | None = None
     return "\n".join(lines)
 
 
+def _send_task_queued(app: Celery, name, *args, task_id=None, result_cls=None, **kwargs):  # pylint: disable=unused-argument
+    """ Celery.send_task with no broker: the AsyncResult of a task that is queued and never picked up (PENDING),
+        so callers storing its id (CachedGeneratedFile) behave as they do while a worker is busy """
+    return (result_cls or app.AsyncResult)(task_id or str(uuid.uuid4()))
+
+
 def quiet_side_effects(block_subprocesses: bool = True) -> ExitStack:
     """ Everything a view could send off the box, stubbed: celery's send_task, Rollbar, outgoing POSTs (Slack,
         ClinVar submission), email and (optionally) subprocesses """
     stack = ExitStack()
-    stack.enter_context(mock.patch.object(Celery, "send_task"))
+    stack.enter_context(mock.patch.object(Celery, "send_task", _send_task_queued))
     stack.enter_context(mock.patch.object(rollbar, "report_exc_info"))
     stack.enter_context(mock.patch.object(rollbar, "report_message"))
     stack.enter_context(mock.patch.object(requests, "post"))
