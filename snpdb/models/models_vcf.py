@@ -817,6 +817,11 @@ class SamplePloidy(models.Model):
             return Sex.MALE if m.group(2) else Sex.FEMALE
         return Sex.UNKNOWN
 
+    @property
+    def is_sex_chromosome_aneuploidy(self) -> bool:
+        """ A karyotype we can read (@see sex) that isn't XX or XY - XXY, X0, XYY, XXX """
+        return self.sex != Sex.UNKNOWN and self.sex_karyotype.upper() not in ("XX", "XY")
+
     def get_sex_detail(self, for_sample: Sample) -> str:
         detail = f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
         if self.sample_id != for_sample.pk:

@@ -225,6 +225,7 @@ $(document).ready(function() {
         <div class="tab-content">
         <div class="tab-pane show active" role="tabpanel" id="details">
             {% page_help user 'data/view_sample_help' 'Sample Help' %}
+            {% patient_sex_check sample.patient %}
 
             <form method="post" id='sample-form'>
                 {% csrf_token %}

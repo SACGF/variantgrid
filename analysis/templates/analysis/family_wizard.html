@@ -132,6 +132,10 @@
             </div>
         </div>
 
+        {% for patient in sample_patients %}
+            {% patient_sex_check patient %}
+        {% endfor %}
+
         <div id='proband-sex-mismatch' class="alert alert-warning" style="display: none;">
             <div id='proband-sex-message'></div>
             {{ form.proband_sex }}{{ form.proband_sex.errors }}

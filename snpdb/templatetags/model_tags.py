@@ -4,7 +4,9 @@ from django.template.library import Library
 from django.utils.html import escape
 from django.utils.safestring import mark_safe
 
+from patients.models.models_patient import Patient
 from snpdb.models import DETECTED_SEX_HELP, CohortGenotypeStats, Duo, Quad, Sample, Trio
+from snpdb.patient_sex_check import PatientSexCheck
 from snpdb.variant_contents import get_sample_variant_contents
 
 register = Library()
@@ -73,3 +75,11 @@ def detected_sex(sample: Sample, stats: Optional[CohortGenotypeStats] = None):
         fetched for a table of samples to save the lookup """
     sex, detail = sample.get_detected_sex(stats)
     return {"sex": sex, "detail": detail}
+
+
+@register.inclusion_tag("snpdb/tags/patient_sex_check.html", takes_context=True)
+def patient_sex_check(context, patient: Optional[Patient], show_agreement: bool = False):
+    """ Warns when the patient's samples disagree on detected sex, with each other or the patient record, and
+        lists sex karyotypes other than XX / XY. show_agreement says so in a line when nothing disagrees """
+    check = PatientSexCheck.for_patient(context.request.user, patient) if patient else None
+    return {"check": check, "show_agreement": show_agreement}
