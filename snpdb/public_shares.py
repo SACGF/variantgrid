@@ -7,22 +7,27 @@ deployment with settings.PUBLIC_PAGES on that has not run it would show them to 
 Entry points: record_public_shares_moved (the command), refuse_to_serve_unmoved_public_shares (wsgi.py, so gunicorn
 and runserver stop at startup rather than serve them) and the check behind it, public_shares_unsafe_to_serve.
 """
+from django.apps import apps
 from django.db import DatabaseError, connections
 
+from library.django_utils import public_pages_enabled
 from library.git import Git
-from library.guardian_utils import public_pages_enabled
-from manual.models import ManualGateSatisfied
 
 PUBLIC_SHARES_MOVED = "public-shares-moved"
 MOVE_PUBLIC_SHARES_COMMAND = "python3 manage.py move_public_shares --apply"
 
 
+def _manual_gate_satisfied():
+    """ Looked up rather than imported: wsgi.py imports this module before the app registry is ready """
+    return apps.get_model("manual", "ManualGateSatisfied")
+
+
 def record_public_shares_moved(note: str):
-    ManualGateSatisfied.objects.create(name=PUBLIC_SHARES_MOVED, note=note, source_version=Git().hash)
+    _manual_gate_satisfied().objects.create(name=PUBLIC_SHARES_MOVED, note=note, source_version=Git().hash)
 
 
 def public_shares_moved() -> bool:
-    return ManualGateSatisfied.is_satisfied(PUBLIC_SHARES_MOVED)
+    return _manual_gate_satisfied().is_satisfied(PUBLIC_SHARES_MOVED)
 
 
 def public_shares_unsafe_to_serve() -> bool:

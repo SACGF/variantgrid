@@ -4,7 +4,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.sites.models import Site
 
-from library.guardian_utils import public_pages_enabled
+from library.django_utils import public_pages_enabled
 from uicore.utils.form_helpers import FORM_HELPER_HELPER
 from variantgrid.perm_path import get_visible_url_names
 from variantopedia.forms import SearchForm

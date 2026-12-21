@@ -16,6 +16,8 @@ from guardian.ctypes import get_content_type
 from guardian.models import GroupObjectPermission, UserObjectPermission
 from guardian.shortcuts import assign_perm, get_groups_with_perms, get_users_with_perms, remove_perm
 
+from library.django_utils import public_pages_enabled
+
 
 def is_superuser(user):
     """
@@ -57,11 +59,6 @@ def admin_bot() -> User:
         return User.objects.get(username='admin_bot')
     else:
         return _cached_admin_bot()
-
-
-def public_pages_enabled() -> bool:
-    """ Does this deployment show any page to visitors without a login (settings.PUBLIC_PAGES, #3039) """
-    return any(settings.PUBLIC_PAGES.values())
 
 
 def group_share_label(group: Group) -> str:
