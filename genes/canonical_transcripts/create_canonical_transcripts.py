@@ -82,7 +82,9 @@ def import_gene_table(user: User, genome_build: GenomeBuild, data: bytes, filena
     if gene_matcher is None:
         gene_matcher = GeneSymbolMatcher()
     gene_matcher.resolve_names(df["gene_symbol"])
-    transcript_versions_by_id = TranscriptVersion.transcript_versions_by_id(genome_build, annotation_consortium)
+    transcript_ids = {TranscriptVersion.get_transcript_id_and_version(t)[0] for t in df["transcript"] if t}
+    transcript_versions_by_id = TranscriptVersion.transcript_versions_by_id(genome_build, annotation_consortium,
+                                                                            transcript_ids=transcript_ids)
 
     with transaction.atomic():
         collection = CanonicalTranscriptCollection.objects.create(user=user,
