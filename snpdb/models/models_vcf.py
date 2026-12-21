@@ -538,6 +538,11 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
         own_first = Case(When(sample=self, then=0), default=1)
         return ploidy_qs.order_by(own_first, "-sample_id").first()
 
+    @property
+    def ploidy_shared_through(self) -> Optional[str]:
+        """ What this sample shares with the sample its ploidy result is from, None if its own (@see ploidy) """
+        return self.ploidy.shared_through(self) if self.ploidy else None
+
     def get_detected_sex(self, genotype_stats: Optional['CohortGenotypeStats'] = None) -> tuple[Sex, str]:
         """ (sex, what it was detected from): the ploidy caller's sex karyotype (@see ploidy), else the chrX
             hom/het guess. Pass genotype_stats already fetched for a table of samples to save the lookup """
@@ -817,13 +822,17 @@ class SamplePloidy(models.Model):
             return Sex.MALE if m.group(2) else Sex.FEMALE
         return Sex.UNKNOWN
 
+    def shared_through(self, for_sample: Sample) -> Optional[str]:
+        """ What for_sample shares with the sample this result is from (@see Sample.ploidy), None if it is its own """
+        if self.sample_id == for_sample.pk:
+            return None
+        if for_sample.extraction_id and self.sample.extraction_id == for_sample.extraction_id:
+            return "extraction"
+        return "sequencing sample"
+
     def get_sex_detail(self, for_sample: Sample) -> str:
         detail = f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
-        if self.sample_id != for_sample.pk:
-            if for_sample.extraction_id and self.sample.extraction_id == for_sample.extraction_id:
-                shared = "extraction"
-            else:
-                shared = "sequencing sample"
+        if shared := self.shared_through(for_sample):
             detail += f" of sample {self.sample.name}, which shares this sample's {shared}"
         return detail
 

@@ -246,7 +246,9 @@ $(document).ready(function() {
                         {% labelled id="sex-karyotype" label="Sex Karyotype" help="Estimated from depth by the ploidy caller, read from its VCF header" %}
                             {{ ploidy.sex_karyotype }}
                             {% if ploidy.reference_sex_karyotype %}<span class="text-muted">(reference {{ ploidy.reference_sex_karyotype }})</span>{% endif %}
-                            {% if ploidy.sample_id != sample.pk %}from <a href="{% url 'view_sample' ploidy.sample_id %}">{{ ploidy.sample.name }}</a>, which shares this sample's extraction{% endif %}
+                            {% with shared_through=sample.ploidy_shared_through %}
+                                {% if shared_through %}from <a href="{% url 'view_sample' ploidy.sample_id %}">{{ ploidy.sample.name }}</a>, which shares this sample's {{ shared_through }}{% endif %}
+                            {% endwith %}
                         {% endlabelled %}
                         {% if ploidy.autosome_depth_of_coverage is not None %}
                             {% labelled label="Autosome Depth" help="Mean autosome depth of coverage the ploidy caller normalised against" %}{{ ploidy.autosome_depth_of_coverage|floatformat:1 }}x{% endlabelled %}

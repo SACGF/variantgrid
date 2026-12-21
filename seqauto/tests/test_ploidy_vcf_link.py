@@ -63,9 +63,11 @@ class PloidyVCFFromSequencingSampleTest(TestCase):
         ploidy_sample = self._send_ploidy_vcf(sequencing_sample, "XXY")
         self.assertIsNone(small_variant_sample.extraction)
 
-        sex, detail = Sample.objects.get(pk=small_variant_sample.pk).get_detected_sex()
+        small_variant_sample = Sample.objects.get(pk=small_variant_sample.pk)
+        sex, detail = small_variant_sample.get_detected_sex()
         self.assertEqual(Sex.MALE, sex)
         self.assertIn(f"of sample {ploidy_sample.name}, which shares this sample's sequencing sample", detail)
+        self.assertEqual("sequencing sample", small_variant_sample.ploidy_shared_through)  # the sample page's karyotype row
 
     def test_another_sequencing_samples_ploidy_is_not_shared(self):
         small_variant_sample = self._send_vcf(self.sequencing_samples[0], "hard-filtered", self.small_variant_caller)
