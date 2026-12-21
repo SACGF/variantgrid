@@ -13,9 +13,11 @@ def get_results_from_variant_coordinate(genome_build: GenomeBuild, qs: QuerySet,
     :param genome_build: genome build (used for format variant_coordinate.chromosome for variant search
     :param qs: A query set that we'll be searching inside of (including variants found via ModifiedImportedVariant)
     :param variant_coordinate: The variant coordinate to lookup
-    :param any_alt: If true, search without using alt and return all matches
+    :param any_alt: If true, search without using alt and return all matches other than the reference row
     :return: A QuerySet of variants
     """
+    if any_alt:
+        qs = qs.exclude(alt__seq=Variant.REFERENCE_ALT)
     chrom = format_chrom(variant_coordinate.chrom, genome_build.reference_fasta_has_chr)
     results = qs.filter(Variant.get_chrom_q(chrom),
                         locus__position=variant_coordinate.position,
