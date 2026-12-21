@@ -8,8 +8,8 @@ packages (library/third_party.py), so vendoring a library or adding an annotatio
         <div class="col-12">
             <div class="jumbo-box">
                 <h1>Credits &amp; licences</h1>
-                <p>{{ site_name }} is built on VariantGrid, which relies on the data, software and artwork below.
-                    Our thanks to everyone who made and shares them.</p>
+                <p>{% if "VariantGrid" in site_name %}{{ site_name }} relies{% else %}{{ site_name }} runs on VariantGrid, which relies{% endif %}
+                    on the data, software and artwork below. Our thanks to everyone who made and shares them.</p>
 
                 <h4 class="mt-4">Annotation data</h4>
                 {% include "annotation/tags/credited_sources.html" with sources=credited_sources %}
