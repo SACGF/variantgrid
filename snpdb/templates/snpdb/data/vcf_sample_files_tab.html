@@ -10,6 +10,10 @@
         });
     </script>
     <div class="container">
+        {% if url_name_visible.igv_integration %}
+        <p>IGV opens these paths on your machine. If it sees them somewhere else, map the prefix in
+           <a href="{% url 'igv_integration' %}">IGV Integration</a>.</p>
+        {% endif %}
         {% if has_write_permission %}
         <p>Add a file to every sample in this VCF from a pattern. Preview to check each sample's path, then Save.
            Existing files are kept - remove or relabel them on each sample's Files tab.</p>
