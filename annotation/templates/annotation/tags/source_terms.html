@@ -1,0 +1,15 @@
+{% comment %}
+The licence terms a column's value is under, one per source, and whether each lets a page without a login show it.
+@see annotation/source_terms.py
+{% endcomment %}
+{% for t in terms %}
+    <div class="source-terms">
+        <b>{{ t.source }}</b>
+        {% if t.anonymous %}
+            <span class="badge badge-success">Shown without login</span>
+        {% else %}
+            <span class="badge badge-secondary">Login only</span>
+        {% endif %}
+        <div class="text-muted">{{ t.terms }}{% if t.url %} - <a class="hover-link" target="_blank" href="{{ t.url }}">terms</a>{% endif %}</div>
+    </div>
+{% endfor %}

@@ -30,6 +30,8 @@ Patterns here:
   `get_permission_object`, and `allow_group_permission_delete` is opt-in (default False).
 - Build permission strings with `library/guardian_utils.py:DjangoPermission.perm(obj, DjangoPermission.READ|WRITE)`;
   standard groups are `library/guardian_utils.py:all_users_group` / `public_group` / `bot_group`, the system user `admin_bot`.
+  Share with `public_group` only what a visitor without a login may see (reference data); anything built from a
+  user's samples goes to `all_users_group` (#3038). What public pages show is decided in `variantopedia/public_access.py`.
 - Report caught exceptions with `library/log_utils.py:report_exc_info` (Rollbar + traceback) and non-fatal problems
   with `library/log_utils.py:report_message`; both find the current request via `library/request_context.py`.
   `report_message` and `eventlog/notifications.py:report_event` (level info) drop Rollbar messages below `ROLLBAR['min_level']` (default warning);

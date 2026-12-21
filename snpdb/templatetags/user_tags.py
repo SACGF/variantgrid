@@ -8,13 +8,18 @@ from django.conf import settings
 from django.contrib.auth.models import User
 
 from library.cache import timed_cache
-from library.guardian_utils import user_in_group, user_in_group_or_superuser
+from library.guardian_utils import group_share_label, user_in_group, user_in_group_or_superuser
 from library.utils import first
 from snpdb.models import AvatarDetails, Lab
 from snpdb.models.models_user_settings import UserSettings
 from snpdb.user_awards import get_award_definitions
 
 register = template.Library()
+
+
+@register.filter
+def share_group_label(group) -> str:
+    return group_share_label(group)
 
 
 @register.filter(name='has_group')

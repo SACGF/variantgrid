@@ -16,6 +16,11 @@
                         shared with. Which groups get access to new uploads can be changed in your user settings.</li>
                     <li>Some data is deliberately shared with all users.
                         {% if data_privacy.shared_data %}{{ data_privacy.shared_data }}{% endif %}</li>
+                    {% if public_pages_enabled %}
+                        <li>Some pages can be seen without logging in. They show public reference data (eg ClinVar,
+                            gnomAD) and only data its owner has shared with "Anyone on the internet", which nothing
+                            you upload is unless you choose it. Counts on these pages leave out everything else.</li>
+                    {% endif %}
                     <li>System administrators can see everything. They look at user data only to diagnose a problem
                         (eg a failed import); otherwise it appears only in aggregate statistics (eg import times).</li>
                 </ul>

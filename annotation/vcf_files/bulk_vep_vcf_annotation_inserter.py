@@ -36,7 +36,7 @@ from annotation.sv_conservation import (
 from annotation.vcf_files.gene_transcript_lookup import GeneTranscriptLookup
 from annotation.vcf_files.vcf_types import VCFVariant
 from annotation.vep_annotation import VEPConfig
-from annotation.vep_columns import VEPColumnDef
+from annotation.vep_columns import SPLICEAI_DS_COLUMNS, VEPColumnDef
 from annotation.vep_field_formatters import EMPTY_VALUES, VEP_SEPARATOR
 from annotation.vep_plugin_display import (
     GNOMAD_SV_OVERLAP_MULTI_VALUE_FIELDS,
@@ -752,8 +752,7 @@ class BulkVEPVCFAnnotationInserter:
     @staticmethod
     def _add_spliceai_max_ds(transcript_data: TranscriptData):
         ds_values = []
-        for key in ("spliceai_pred_ds_ag", "spliceai_pred_ds_al",
-                    "spliceai_pred_ds_dg", "spliceai_pred_ds_dl"):
+        for key in SPLICEAI_DS_COLUMNS:
             v = transcript_data.get(key)
             if v is not None:
                 ds_values.append(float(v))

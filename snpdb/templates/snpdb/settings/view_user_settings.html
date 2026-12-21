@@ -85,9 +85,7 @@
 
             <div id="user-group-permissions">
                 {% if group_initial_perm_forms %}
-                {% page_help_embedded "Groups" %}
-                    <b>Groups</b>: Speak to your administrator to manage groups. Everyone is a member of the 'public' group, use this to share with everyone.
-                {% end_page_help_embedded %}
+                {% include "snpdb/settings/_groups_help.html" %}
 
                 <p class="text-info">
                     The settings below are how data is initially shared with your groups.
@@ -109,7 +107,7 @@
                     <tbody>
                     {% for group, gip_form in group_initial_perm_forms.items %}
                         <tr>
-                            <td><a href="{% url 'view_group' group.pk %}">{{ group }}</a></td>
+                            <td><a href="{% url 'view_group' group.pk %}">{{ group|share_group_label }}</a></td>
                             <td class="text-center">{{ gip_form.read }}</td>
                             <td class="text-center">{{ gip_form.write }}</td>
                         {% if labs_by_group_name %}

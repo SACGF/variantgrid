@@ -1,9 +1,10 @@
 {% comment %}
 One column of an annotations table - shared by the level cards and the composite member tables.
 show_role adds the member's role in its composite cell, and its own annotation level colour box.
-data-min-cv / data-max-cv carry the columns version range the row is written in, for the page's toggle
+data-min-cv / data-max-cv carry the columns version range the row is written in, and data-anonymous whether a page
+without a login may show it, for the page's toggles
 {% endcomment %}
-<tr class='annotation-row' data-min-cv="{{ row.min_columns_version|default_if_none:'' }}" data-max-cv="{{ row.max_columns_version|default_if_none:'' }}">
+<tr class='annotation-row' data-min-cv="{{ row.min_columns_version|default_if_none:'' }}" data-max-cv="{{ row.max_columns_version|default_if_none:'' }}" data-anonymous="{{ row.anonymous|yesno:'true,false' }}">
     <th>
         <div><b>{{ row.column.label }}</b></div>
         <div class="text-muted annotation-grid-column-name">{{ row.column.pk }}</div>
@@ -54,4 +55,5 @@ data-min-cv / data-max-cv carry the columns version range the row is written in,
         </div>
     {% endif %}
     </td>
+    <td class="annotation-licence">{% include "annotation/tags/source_terms.html" with terms=row.terms %}</td>
 </tr>

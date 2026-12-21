@@ -136,6 +136,16 @@
             background-color: #6c757d;
         }
 
+        /* Licence terms are an optional expand (the Licences button) */
+        .annotation-descriptions:not(.show-licences) .annotation-licence {
+            display: none;
+        }
+
+        .annotation-descriptions .source-terms {
+            min-width: 200px;
+            margin-bottom: 4px;
+        }
+
         /* Which columns version a row is written in only matters when every version is on show */
         .annotation-columns-version-note {
             display: none;
@@ -248,7 +258,7 @@
     <script src="{% static 'js/annotation/view_annotation_descriptions.js' %}"></script>
     <script>
         $(document).ready(() => {
-            initAnnotationDescriptions({{ example_extra|jsonify }}, {{ latest_columns_version }});
+            initAnnotationDescriptions({{ example_extra|jsonify }}, {{ latest_columns_version }}, {{ anonymous_only|jsonify }});
         });
     </script>
 {% endblock head %}
@@ -265,6 +275,13 @@
             {% endfor %}
             <a href="javascript:void(0)" class="btn btn-outline-secondary" data-columns-version="all">All versions</a>
         </div>
+        <div class="btn-group anonymous-toggle"
+             title="Annotation is shown on a page without a login only where every source it comes from allows it">
+            <a href="javascript:void(0)" class="btn btn-outline-secondary" data-anonymous-only="false">All columns</a>
+            <a href="javascript:void(0)" class="btn btn-outline-secondary" data-anonymous-only="true">Shown without login</a>
+        </div>
+        <a href="javascript:void(0)" class="btn btn-outline-secondary licence-toggle"
+           title="Each column's sources, their licence terms and whether they allow showing it without a login">Licences</a>
     </div>
 
 	{% page_help page_id='annotation/view_annotation_descriptions_help' title="VariantGrid Annotations"%}
@@ -272,6 +289,7 @@
     <ul>
     <li>To customise how these annotations appear in analysis grids, see <a class="hover-link" href="{% url 'custom_columns' %}">VariantGrid Columns</a><br>
     <li>To see an example of annotations in use, <a class="hover-link" href="{% url 'search' %}">search</a> for a variant in the top right box.
+    <li><b>Licences</b> shows each column's sources and their terms. A page for visitors without a login shows a column only where every source it comes from allows it - <b>Shown without login</b> lists just those.
     {% if url_name_visible.variant_types %}
     <li>Which annotation pipeline a variant goes through depends on its type and size - see <a class="hover-link" href="{% url 'variant_types' %}">Variant Types</a>. Columns marked "structural variants" are only filled by that pipeline.
     {% endif %}
@@ -291,7 +309,7 @@
                     made up data - no real variant, sample or lab appears on this page.
                 </p>
                 {% for section in composite_sections %}
-                    <div class="composite-section" id="composite-{{ section.column.pk }}">
+                    <div class="composite-section" id="composite-{{ section.column.pk }}" data-anonymous="{{ section.anonymous|yesno:'true,false' }}">
                         <div class="composite-section-header">
                             <table class="variantgrid-datatable dataTable composite-example"
                                    data-column-json="{{ section.column_json }}"
@@ -307,6 +325,13 @@
                                         <div class="color-box {{ section.level_css }}-column ml-2">&nbsp;</div>
                                         <div class="ml-1">{{ section.level }} level</div>
                                     {% endif %}
+                                    <div class="annotation-licence ml-2">
+                                        {% if section.anonymous %}
+                                            <span class="badge badge-success" title="Every member's sources allow it">Shown without login</span>
+                                        {% else %}
+                                            <span class="badge badge-secondary" title="A member's source doesn't allow it - see the members' licences">Login only</span>
+                                        {% endif %}
+                                    </div>
                                 </div>
                                 <div>{{ section.column.description | safe }}</div>
                                 <div class="text-muted">Sorts by {{ section.sort_by }}. Hover the cell for the detail.</div>
@@ -320,6 +345,7 @@
                             <th>Category</th>
                             <th>Source field</th>
                             <th>Details</th>
+                            <th class="annotation-licence">Licence</th>
                         </tr>
                         {% for row in section.rows %}
                             {% include "annotation/tags/annotation_column_row.html" with row=row show_role=True %}
@@ -331,7 +357,7 @@
         </div>
 
         {% if variantgrid_columns_by_annotation_level.D %}
-        <div class="card mt-4">
+        <div class="card mt-4 annotation-level-card">
             <div class="card-header d-flex align-center">
                 <div class="color-box database-column">&nbsp;</div>
                 <div class="annotation-level-title"><b>Database</b> Internal database stats</div>
@@ -339,12 +365,13 @@
             <div class="card-body">
                 <table class='annotations-table table'>
                 {% for v in variantgrid_columns_by_annotation_level.D %}
-                    <tr class='annotation-row'>
+                    <tr class='annotation-row' data-anonymous="{{ v.anonymous|yesno:'true,false' }}">
                         <th>
                             <div><b>{{ v.label }}</b></div>
                             <div class="text-muted annotation-grid-column-name">{{ v.pk }}</div>
                         </th>
                         <td>{{ v.description | safe }}</td>
+                        <td class="annotation-licence">{% include "annotation/tags/source_terms.html" with terms=v.source_terms %}</td>
                     </tr>
                 {% endfor %}
                 </table>
@@ -370,6 +397,7 @@
                         <th>Category</th>
                         <th>Source field</th>
                         <th>Details</th>
+                        <th class="annotation-licence">Licence</th>
                     </tr>
                     {% for row in columns %}
                         {% include "annotation/tags/annotation_column_row.html" with row=row %}
@@ -380,7 +408,7 @@
         {% endfor %}
 
         {% if variantgrid_columns_by_annotation_level.H %}
-        <div class="card mt-4">
+        <div class="card mt-4 annotation-level-card">
             <div class="card-header align-center">
                 <div class="color-box hgnc-column">&nbsp;</div>
                 <div class="annotation-level-title"><b>HGNC</b> From <a class="hover-link" target="_blank" href="https://www.genenames.org/">HUGO Gene Nomenclature Committee</a></div>
@@ -388,12 +416,13 @@
             <div class="card-body">
                 <table class='annotations-table table'>
                 {% for v in variantgrid_columns_by_annotation_level.H %}
-                    <tr class='annotation-row'>
+                    <tr class='annotation-row' data-anonymous="{{ v.anonymous|yesno:'true,false' }}">
                         <th>
                             <div><b>{{ v.label }}</b></div>
                             <div class="text-muted annotation-grid-column-name">{{ v.pk }}</div>
                         </th>
                         <td>{{ v.description | safe }}</td>
+                        <td class="annotation-licence">{% include "annotation/tags/source_terms.html" with terms=v.source_terms %}</td>
                     </tr>
                 {% endfor %}
                 </table>
@@ -402,7 +431,7 @@
         {% endif %}
 
         {% if variantgrid_columns_by_annotation_level.U %}
-        <div class="card mt-4">
+        <div class="card mt-4 annotation-level-card">
             <div class="card-header align-center">
                 <div class="color-box uniprot-column">&nbsp;</div>
                 <div class="annotation-level-title"><b>UniProt</b> Protein function from <a class="hover-link" target="_blank" href="https://www.uniprot.org/">UniProt</a></div>
@@ -410,12 +439,13 @@
             <div class="card-body">
                 <table class='annotations-table table'>
                 {% for v in variantgrid_columns_by_annotation_level.U %}
-                    <tr class='annotation-row'>
+                    <tr class='annotation-row' data-anonymous="{{ v.anonymous|yesno:'true,false' }}">
                         <th>
                             <div><b>{{ v.label }}</b></div>
                             <div class="text-muted annotation-grid-column-name">{{ v.pk }}</div>
                         </th>
                         <td>{{ v.description | safe }}</td>
+                        <td class="annotation-licence">{% include "annotation/tags/source_terms.html" with terms=v.source_terms %}</td>
                     </tr>
                 {% endfor %}
                 </table>
@@ -424,7 +454,7 @@
         {% endif %}
 
         {% if variantgrid_columns_by_annotation_level.C %}
-        <div class="card mt-4">
+        <div class="card mt-4 annotation-level-card">
             <div class="card-header align-center">
                 <div class="color-box clinvar-column">&nbsp;</div>
                 <div class="annotation-level-title"><b>ClinVar</b> Clinical Variants from <a class="hover-link" target="_blank" href="https://www.ncbi.nlm.nih.gov/clinvar/intro/">NCBI</a></div>
@@ -432,12 +462,13 @@
             <div class="card-body">
                 <table class='annotations-table table'>
                 {% for v in variantgrid_columns_by_annotation_level.C %}
-                    <tr class='annotation-row'>
+                    <tr class='annotation-row' data-anonymous="{{ v.anonymous|yesno:'true,false' }}">
                         <th>
                             <div><b>{{ v.label }}</b></div>
                             <div class="text-muted annotation-grid-column-name">{{ v.pk }}</div>
                         </th>
                         <td>{{ v.description | safe }}</td>
+                        <td class="annotation-licence">{% include "annotation/tags/source_terms.html" with terms=v.source_terms %}</td>
                     </tr>
                 {% endfor %}
                 </table>
@@ -446,7 +477,7 @@
         {% endif %}
 
         {% if variantgrid_columns_by_annotation_level.G %}
-        <div class="card mt-4">
+        <div class="card mt-4 annotation-level-card">
             <div class="card-header align-center">
                 <div class="color-box gene-column">&nbsp;</div>
                 <div class="annotation-level-title"><b>Gene Level</b> Per-gene information, matched via gene associated with variant's assigned ensembl_transcript_id</div>
@@ -454,12 +485,13 @@
             <div class="card-body">
                 <table class='annotations-table table'>
                 {% for v in variantgrid_columns_by_annotation_level.G %}
-                    <tr class='annotation-row'>
+                    <tr class='annotation-row' data-anonymous="{{ v.anonymous|yesno:'true,false' }}">
                         <th>
                             <div><b>{{ v.label }}</b></div>
                             <div class="text-muted annotation-grid-column-name">{{ v.pk }}</div>
                         </th>
                         <td>{{ v.description | safe }}</td>
+                        <td class="annotation-licence">{% include "annotation/tags/source_terms.html" with terms=v.source_terms %}</td>
                     </tr>
                 {% endfor %}
                 </table>

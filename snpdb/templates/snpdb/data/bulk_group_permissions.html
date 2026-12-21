@@ -1,5 +1,6 @@
 {% extends "uicore/page/base_container_table.html" %}
 {% load static %}
+{% load user_tags %}
 {% block css %}
 {{ block.super }}
 
@@ -61,7 +62,7 @@ function checkboxSetup(addClickHandler) {
         <th>Name
         {% for g in groups %}
         <th colspan=2>
-            {{ g }}
+            {{ g|share_group_label }}
         </th>        
         {% endfor %}
     </tr>

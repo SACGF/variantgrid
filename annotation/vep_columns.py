@@ -3,9 +3,9 @@ The VEP column registry: `VEP_COLUMNS`, one `VEPColumnDef` per VEP CSQ / plugin 
 VariantGridColumn(s) it fills, how its value is formatted, and which builds, pipeline types and columns / VEP /
 COSMIC / gnomAD versions it applies to. `filter_for` is the one selector the VEP command builder, the inserter and
 the annotation descriptions page share; given a `VEPConfig` it also drops defs whose plugin or custom data file the
-deployment hasn't configured. To add a column to builds already annotated, gate it on min_columns_version /
-min_vep_version at the existing version rather than bumping columns_version, or `annotation_backfill_columns` can't
-fill it.
+deployment hasn't configured. `CALCULATED_COLUMN_INPUTS` names the columns the inserter works out from these. To
+add a column to builds already annotated, gate it on min_columns_version / min_vep_version at the existing version
+rather than bumping columns_version, or `annotation_backfill_columns` can't fill it.
 """
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -26,6 +26,7 @@ from annotation.enums import (
     VEPCustom,
     VEPPlugin,
 )
+from annotation.pathogenicity_predictions import PREDICTION_INPUT_COLUMNS
 from annotation.vep_config import VEPConfig
 from library.genomics.vcf_enums import VariantClass
 
@@ -1333,6 +1334,19 @@ VEP_COLUMNS: tuple[VEPColumnDef, ...] = (
         formatter=fmt.format_pick_highest_float,
     ),
 )
+
+SPLICEAI_DS_COLUMNS = ("spliceai_pred_ds_ag", "spliceai_pred_ds_al", "spliceai_pred_ds_dg", "spliceai_pred_ds_dl")
+
+# Columns the VEP inserter calculates rather than reads from VEP's output, by the columns each is calculated from
+CALCULATED_COLUMN_INPUTS: dict[str, tuple[str, ...]] = {
+    "gnomad_hemi_count": ("gnomad_non_par", "gnomad_xy_ac"),
+    "hgvs_g": ("variant",),
+    "maxentscan_percent_diff_ref": ("maxentscan_diff", "maxentscan_ref"),
+    "overlapping_symbols": ("symbol",),
+    "predictions_num_benign": PREDICTION_INPUT_COLUMNS,
+    "predictions_num_pathogenic": PREDICTION_INPUT_COLUMNS,
+    "spliceai_max_ds": SPLICEAI_DS_COLUMNS,
+}
 
 # vep_config setting keys (under settings.ANNOTATION[<build>]["vep_config"]) that must be
 # present (non-None) for a VEPColumnDef to actually be populated. Empty tuple means the

@@ -1319,7 +1319,9 @@ URLS_NAME_REGISTER_SETTINGS = {
 # Pages a visitor without a login may see (#1360), each off unless a deployment's env file turns it on. A view
 # decorated public_page("<key>") (library/django_utils/view_utils.py) otherwise sends an anonymous request to login
 # like every other view. Shariant's URL registers are deny-lists, so this, not unregistering a URL, is the switch.
+# Turning one on needs 'manage.py move_public_shares --apply' run first: gunicorn refuses to start until it has (#3038)
 PUBLIC_PAGES = {
+    "annotation": False,  # the annotation descriptions page, and which sources' terms allow showing each column
     "gene": False,
     "variant": False,
     "search": False,

@@ -1,0 +1,11 @@
+{% load ui_help %}
+{% page_help_embedded "Groups" %}
+    <b>Groups</b>: Speak to your administrator to manage groups.
+    {% if public_pages_enabled %}
+        Everyone is a member of 'logged_in_users', use this to share with every user. Sharing with
+        'public' ("Anyone on the internet (no login)") shows the data to visitors who have not logged in: use it
+        only for consented open data, as genotypes identify a person.
+    {% else %}
+        Everyone is a member of the 'public' group, use this to share with everyone.
+    {% endif %}
+{% end_page_help_embedded %}
