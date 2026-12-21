@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
@@ -8,6 +9,7 @@ from annotation.fake_data import get_fake_annotation_version
 from genes.hgvs import HGVSMatcher
 from library.preview_request import PreviewData
 from snpdb.models import GenomeBuild, Sample, Sequence, Variant, VariantCoordinate
+from snpdb.models.models_dbsnp import DbSNP
 from snpdb.models.models_variant import VARIANT_PATTERN
 from snpdb.search import (
     SearchInput,
@@ -22,16 +24,19 @@ from snpdb.tests.utils.vcf_testing_utils import (
     slowly_create_test_variant,
     slowly_create_test_variant_from_coordinate,
 )
+from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
 from upload.models.models import ModifiedImportedVariant
 from variantopedia.signals.variant_search import (
     _alt_description,
     _alt_mismatch_message,
     search_allele_id,
+    search_variant_db_snp,
     search_variant_id,
     search_variant_label_abbreviated,
     search_variant_label_span,
     search_variant_locus_no_ref,
     search_variant_locus_with_ref,
+    variant_cosmic_search,
     yield_search_variant_match,
 )
 
@@ -84,6 +89,62 @@ class VariantSearchAltMismatchMessageTestCase(TestCase):
     def test_coordinate_search_describes_alts(self):
         message = _alt_mismatch_message(self.searched, self.found_variant, None)
         self.assertEqual(message, 'No results for alt "G", but found this using alt "T"')
+
+
+class SamePositionOtherAltTestCase(TestCase):
+    """ A search that resolves to a variant not in the database also lists the variants at that position with another
+        alt, flagged so search doesn't open one as if it were the match (#2989) """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_superuser(username="same_position_admin")
+        cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
+        get_fake_annotation_version(cls.grch37)
+        cls.a_t = slowly_create_test_variant("3", 128198980, "A", "T", cls.grch37)
+        cls.a_c = slowly_create_test_variant("3", 128198980, "A", "C", cls.grch37)
+
+    def _results(self, receiver, search_string: str, hgvs_list: list[str]) -> list[SearchResult]:
+        """ hgvs_list is what COSMIC or dbSNP resolves search_string to on GRCh37 (and nothing on other builds) """
+        def hgvs_for_build(genome_build):
+            return hgvs_list if genome_build == self.grch37 else []
+
+        def cosmic_init(cosmic, _mutation_id, genome_build):
+            cosmic.genome_build = genome_build
+
+        dbsnp = SimpleNamespace(get_alleles_for_genome_build=lambda gb: [{"hgvs": h} for h in hgvs_for_build(gb)])
+        with patch.object(CosmicAPI, "__init__", cosmic_init), \
+                patch.object(CosmicAPI, "get_hgvs_list", lambda cosmic: hgvs_for_build(cosmic.genome_build)), \
+                patch.object(DbSNP, "get", return_value=dbsnp):
+            search_input = SearchInput(user=self.user, search_string=search_string, genome_build_preferred=self.grch37)
+            return receiver.search(search_input).results
+
+    def _results_for(self, results, variant) -> list[SearchResult]:
+        return [r for r in results if r.preview.obj == variant]
+
+    def test_cosmic_other_alt_is_not_presented_as_the_match(self):
+        results = self._results(variant_cosmic_search, "COSM7659094", ["NC_000003.11:g.128198980A>G"])
+        [other_alt] = self._results_for(results, self.a_t)
+        self.assertFalse(other_alt.is_perfectly_valid)
+
+    def test_cosmic_exact_match_still_opens(self):
+        results = self._results(variant_cosmic_search, "COSM7659094", ["NC_000003.11:g.128198980A>T"])
+        [match] = self._results_for(results, self.a_t)
+        self.assertTrue(match.is_perfectly_valid)
+
+    def test_dbsnp_allele_found_is_not_also_another_alleles_other_alt(self):
+        hgvs_list = [f"NC_000003.11:g.128198980A>{alt}" for alt in "TCG"]
+        results = self._results(search_variant_db_snp, "rs1060499616", hgvs_list)
+        for variant in (self.a_t, self.a_c):
+            with self.subTest(variant=variant):
+                [match] = self._results_for(results, variant)
+                self.assertTrue(match.is_perfectly_valid)
+
+    def test_other_alts_leave_out_the_reference_row(self):
+        reference_row = slowly_create_test_variant("3", 128198980, "A", Variant.REFERENCE_ALT, self.grch37)
+        searched = VariantCoordinate(chrom="3", position=128198980, ref="A", alt="G")
+        other_alts = get_results_from_variant_coordinate(self.grch37, Variant.objects.all(), searched, any_alt=True)
+        self.assertNotIn(reference_row, other_alts)
+        self.assertIn(self.a_t, other_alts)
 
 
 class CosmicSearchGenomeBuildTestCase(TestCase):

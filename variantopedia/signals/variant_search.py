@@ -179,14 +179,14 @@ def variant_cosmic_search(search_input: SearchInputInstance):
                     hgvs_by_variant_identifier[variant_identifier].append(hgvs_string)
 
         for variant_identifier, results_for_record in results_by_variant_identifier.items():
+            # A variant at the same position with another alt keeps its "No results for ..." ERROR, which stops
+            # search opening it as the match - unless another of the COSMIC HGVS resolved to it exactly
+            exact_results = [r for r in results_for_record if not _is_alt_substitution(r)]
+            messages = list(dict.fromkeys(m for r in (exact_results or results_for_record) for m in r.messages))
             if settings.SEARCH_COSMIC_TRANSCRIPT_MESSAGES:
                 transcript_hgvs = ', '.join(hgvs_by_variant_identifier[variant_identifier])
-                messages = [
-                    SearchMessage(f"COSMIC {search_input.search_string} resolved to: {transcript_hgvs}",
-                                  severity=LogLevel.INFO)
-                ]
-            else:
-                messages = []
+                messages.append(SearchMessage(f"COSMIC {search_input.search_string} resolved to: {transcript_hgvs}",
+                                              severity=LogLevel.INFO))
             preview = results_for_record[0].preview  # These will all be the same
             yield SearchResult(preview=preview, messages=messages)
 
@@ -300,6 +300,11 @@ def _alt_description(v: Union[Variant, VariantCoordinate]) -> str:
     if v.is_symbolic:
         return _sv_alt_description(v)
     return Sequence.abbreviate(str(v.alt))
+
+
+def _is_alt_substitution(result: SearchResult) -> bool:
+    """ A variant found at the searched position with another alt, rather than the variant searched for """
+    return any(m.substituted and m.severity == LogLevel.ERROR for m in result.messages)
 
 
 def _alt_mismatch_message(variant_coordinate: VariantCoordinate, alternative_variant: Variant,
@@ -547,16 +552,23 @@ def search_variant_db_snp(search_input: SearchInputInstance):
 
     for genome_build in search_input.genome_builds:
         matcher = HGVSMatcher.instance(genome_build)
+        results = []
         for data in dbsnp.get_alleles_for_genome_build(genome_build):
             if hgvs_string := data.get("hgvs"):
                 search_message = SearchMessage(f'dbSNP "{search_input.search_string}" resolved to "{hgvs_string}"',
                                                severity=LogLevel.INFO)
                 try:
-                    for r in _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string):
-                        yield r, search_message
+                    results.extend((r, search_message)
+                                   for r in _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string))
                 except (ValueError, HGVSException) as e:
                     yield SearchMessageOverall(f'dbSNP "{search_input.search_string}" resolved to "{hgvs_string}": {e}',
                                                severity=LogLevel.ERROR, genome_builds=[genome_build])
+        # A multi-allelic rsID's alleles share a position, so each one found would also be offered as the "other alt"
+        # of every allele that isn't
+        exact_previews = {r.preview for r, _ in results if not _is_alt_substitution(r)}
+        for r, search_message in results:
+            if not (_is_alt_substitution(r) and r.preview in exact_previews):
+                yield r, search_message
 
 
 def _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string) -> Iterable[SearchResult]:
