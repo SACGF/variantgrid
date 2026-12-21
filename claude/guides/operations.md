@@ -303,7 +303,8 @@ username/password login. A deployment's env file turns it on (`variantgrid/setti
 it off none of allauth is loaded.
 A provider is offered once its OAuth client is in `settings_config.json`, `"SOCIAL_LOGIN": {"google": {"client_id": ..., "secret": ...},
 "github": {...}}`, registered at the provider with the callback `https://<host>/accounts/social/<provider>/login/callback/`
-(a client per deployment). A first login creates a normal user (so `snpdb/signals/signal_handlers.py:user_post_save_handler`
+(a client per deployment). Only a provider with a client has its allauth app installed, so the others' urls 404
+rather than fail without a client. A first login creates a normal user (so `snpdb/signals/signal_handlers.py:user_post_save_handler`
 gives it its groups and private lab), but only on an email the provider has verified and no account already has: a
 matching local account is never linked, because local registration doesn't verify emails, and its owner connects the
 provider from Settings → Sign-in accounts instead (`variantgrid/social_login/adapters.py:SocialAccountAdapter`). Not for

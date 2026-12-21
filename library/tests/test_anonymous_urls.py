@@ -5,9 +5,8 @@ anonymously, with placeholder arguments, and the set that answers - anything but
 
 Adding a view that answers without a login (login_not_required, a DRF view allowing anonymous access, public_page)
 means adding its pattern here in the same change, so the diff shows the exposure. Patterns a deployment's settings
-don't mount (Shariant's OIDC, registration, social login, unregistered apps) are skipped, so one list serves every
-settings module the suite runs under. Every social login provider gets an OAuth client, so its callbacks answer as on
-a deployment that offers it, whatever secrets the box running the suite holds.
+don't mount (Shariant's OIDC, registration, social login and its providers without an OAuth client, unregistered apps)
+are skipped, so one list serves every settings module the suite runs under.
 """
 import logging
 import re
@@ -119,14 +118,6 @@ def _walk(resolver, pattern_prefix: str = "", path_prefix: str = ""):
             yield pattern_prefix + str(pattern), path_prefix + path, entry
 
 
-# A placeholder client per provider: without one allauth's callbacks fail with SocialApp.DoesNotExist
-_SOCIAL_LOGIN_CONFIGURED = {
-    provider: {**provider_settings, "APPS": [{"client_id": "anonymous-urls-test", "secret": "anonymous-urls-test"}]}
-    for provider, provider_settings in settings.SOCIAL_LOGIN_PROVIDER_SETTINGS.items()
-}
-
-
-@override_settings(SOCIALACCOUNT_PROVIDERS=_SOCIAL_LOGIN_CONFIGURED)
 class AnonymousUrlsTest(TestCase):
 
     def _answering_anonymously(self) -> set[str]:
