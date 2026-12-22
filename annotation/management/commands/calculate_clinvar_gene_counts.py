@@ -10,7 +10,7 @@ from snpdb.models import GenomeBuild
 
 
 class Command(BaseCommand):
-    help = "Count pathogenic / uncertain / benign ClinVar variants per gene"
+    help = "Count ClinVar variants per gene by germline classification"
 
     def handle(self, *args, **options):
         for genome_build in GenomeBuild.builds_with_annotation():

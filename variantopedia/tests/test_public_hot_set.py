@@ -94,6 +94,13 @@ class PublicHotSetTest(TestCase):
         self.assertEqual(hot_genes(), {well_studied})
 
     @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
+    def test_likely_pathogenic_variants_count_towards_the_rank(self):
+        self._count_clinvar(HOTCLINVAR=2, HOTLESS=1)
+        ClinVarGeneCount.objects.filter(pathogenic=1).update(likely_pathogenic=2)
+        update_public_hot_set()
+        self.assertEqual(self._hot_keys(), {"HOTLESS"})
+
+    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
     def test_renamed_gene_is_listed_once_by_its_current_symbol(self):
         create_fake_gene_version(GenomeBuild.grch38(), "980001", "HOTRENAMED", AnnotationConsortium.REFSEQ)
         self._count_clinvar(HOTCLINVAR=3)

@@ -7,7 +7,7 @@ from functools import cached_property, reduce
 from typing import Optional, Union
 
 from django.conf import settings
-from django.db.models import Exists, OuterRef, QuerySet, Sum
+from django.db.models import Exists, F, OuterRef, QuerySet, Sum
 from django.db.models.query_utils import Q
 from django.urls import reverse
 from django.utils import timezone
@@ -165,7 +165,10 @@ class GeneSymbolViewInfo:
         clinvar_version = counted_versions.order_by("annotation_date").last()
         gene_counts = ClinVarGeneCount.objects.filter(clinvar_version=clinvar_version,
                                                       gene__in=self.gene_symbol.genes)
-        totals = gene_counts.aggregate(pathogenic=Sum("pathogenic"), uncertain=Sum("uncertain"), benign=Sum("benign"))
+        totals = gene_counts.aggregate(pathogenic=Sum(F("pathogenic") + F("likely_pathogenic")),
+                                       uncertain=Sum("uncertain"),
+                                       benign=Sum(F("benign") + F("likely_benign")),
+                                       conflicting=Sum("conflicting"))
         if totals["pathogenic"] is None:  # No rows
             return None
         return {"clinvar_version": clinvar_version, **totals}
