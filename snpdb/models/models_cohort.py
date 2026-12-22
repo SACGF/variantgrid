@@ -630,16 +630,16 @@ class CohortGenotypeCollection(DataArchiveMixin, RelatedModelsPartitionModel):
             parts.append(str(self.common_filter))
         return " ".join(parts)
 
+    @property
+    def build_sql_comment(self) -> str:
+        """ Starts cohort_genotype_task's INSERT, as Postgres only shows the first 1kB of a running query """
+        return f"-- build {self.get_partition_table()}"
+
     def cancel_build(self):
         """ Stop cohort_genotype_task building this collection: revoke it if still queued, and cancel a running
             INSERT into its partitions so delete_old_cohort_genotypes_task's DROP doesn't wait for it """
         celery.current_app.control.revoke(self.celery_task)
-
-        partition_tables = [self.get_partition_table()]
-        if self.common_collection:
-            partition_tables.append(self.common_collection.get_partition_table())
-        insert_regex = rf"^\s*insert into ({'|'.join(partition_tables)})\s"
-        signal_backends(get_active_backend_pids(insert_regex))
+        signal_backends(get_active_backend_pids(rf"^{self.build_sql_comment}\s"))
 
     def get_common_filter_info(self) -> str:
         default_or_rare = self.cohortgenotype_set.count()
