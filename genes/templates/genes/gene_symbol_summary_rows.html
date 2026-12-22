@@ -28,7 +28,8 @@
         <span id="gene-symbol-clinvar-counts">
             <b>{{ clinvar_gene_count.pathogenic }}</b> pathogenic / likely pathogenic &middot;
             <b>{{ clinvar_gene_count.uncertain }}</b> uncertain &middot;
-            <b>{{ clinvar_gene_count.benign }}</b> benign / likely benign
+            <b>{{ clinvar_gene_count.benign }}</b> benign / likely benign &middot;
+            <b>{{ clinvar_gene_count.conflicting }}</b> conflicting
         </span>
         <span class="text-muted">({{ clinvar_gene_count.clinvar_version.genome_build }}, {{ clinvar_gene_count.clinvar_version.annotation_date|date:"F Y" }})</span>
     {% endlabelled %}
