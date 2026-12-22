@@ -26,6 +26,7 @@ class SnpdbConfig(AppConfig):
         # silently unregistering them
         from snpdb.signals import (  # noqa: F401
             common_variants_classification_changed,
+            common_variants_clinvar_changed,
             disk_usage_health_check,
             jobs_autopause,  # registers worker_ready crash-safety auto-pause
             somalier_patient_relate,

@@ -545,7 +545,7 @@ class CohortGenotypeTaskVersion(TimeStampedModel):
 
 class CohortGenotypeCommonFilterVersion(TimeStampedModel):
     """
-        We split a VCF up into 2 partitions based on how common the variants are (also classification)
+        We split a VCF up into 2 partitions based on how common the variants are (also classification / ClinVar)
 
         @see https://github.com/SACGF/variantgrid/wiki/Cohort-Genotype-Common-Filters
 
@@ -574,7 +574,9 @@ class CohortGenotypeCommonFilterVersion(TimeStampedModel):
 
 
 class CommonVariantClassified(TimeStampedModel):
-    """ We store this so we know we've handled a variant being classified """
+    """ A variant whose genotypes are kept in the uncommon partition however common it is, as it was classified or is
+        P/LP in ClinVar (snpdb.common_variants). Once there's a row, the common partitions have none of its genotypes
+        and VCF imports won't add any """
     variant = models.ForeignKey(Variant, on_delete=CASCADE)
     common_filter = models.ForeignKey(CohortGenotypeCommonFilterVersion, on_delete=CASCADE)
 

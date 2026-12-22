@@ -84,6 +84,10 @@ def upgrade_legacy_node_fields(model_name: str, data: dict):
     if model_name == "analysis.DamageNode" and "splice_allow_null_any_missing" not in data:
         data["splice_allow_null_any_missing"] = bool(data.get("splice_required") and data.get("splice_allow_null")
                                                      and data.get("splice_min") is not None)
+    # Exports from before keep_clinvar_pathogenic (#2814) keep returning what they did, as
+    # analysis/migrations/0027_populationnode_keep_clinvar_pathogenic.py does for the nodes in the database
+    if model_name == "analysis.PopulationNode":
+        data.setdefault("keep_clinvar_pathogenic", False)
 
 
 def analysis_export_to_dict(analysis: Analysis) -> dict:

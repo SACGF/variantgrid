@@ -18,6 +18,7 @@ from django.db import models, transaction
 from django.db.models import OuterRef, Q, QuerySet, Subquery
 from django.db.models.deletion import CASCADE
 from django.db.models.signals import pre_delete
+from django.dispatch import Signal
 from django.dispatch.dispatcher import receiver
 from django.utils import timezone
 
@@ -54,6 +55,9 @@ from snpdb.models import (
 
 class InvalidAnnotationVersionError(Exception):
     pass
+
+
+variant_annotation_version_promoted_signal = Signal()  # args: "variant_annotation_version"
 
 
 class SubVersionPartition(RelatedModelsPartitionModel):
@@ -438,6 +442,8 @@ class VariantAnnotationVersion(DataArchiveMixin, SubVersionPartition):
         logging.info("Promoted VariantAnnotationVersion pk=%s (build=%s) to ACTIVE; demoted prior ACTIVE pks=%s to "
                      "HISTORICAL, cancelling %d incomplete annotation runs", self.pk, self.genome_build, prior_pks,
                      num_cancelled)
+        variant_annotation_version_promoted_signal.send(sender=VariantAnnotationVersion,
+                                                        variant_annotation_version=self)
 
     def get_any_annotation_version(self):
         """ Often you don't care what annotation version you use, only that variant annotation version is this one """
