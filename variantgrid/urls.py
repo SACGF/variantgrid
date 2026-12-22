@@ -13,6 +13,7 @@ from library.django_utils.view_utils import login_not_required_include
 from variantgrid import views
 from variantgrid.views import ContactFormView, OneStepRegistrationView
 from variantgrid.views_rest import CapabilitiesView
+from variantopedia.views_robots import view_robots_txt, view_sitemap_xml
 
 admin.autodiscover()
 # Django marks the admin login login_not_required - send anonymous users to the site login (OIDC on Shariant) instead
@@ -43,6 +44,8 @@ APPS_WITH_URLS = [
 urlpatterns = [
     path('', views.index),
     path('loading_animations', views.loading_animations, name='loading_animations'),
+    path('robots.txt', view_robots_txt, name='robots_txt'),
+    path('sitemap.xml', view_sitemap_xml, name='sitemap_xml'),
     path('admin/', admin.site.urls),
     path('authenticated', views.authenticated, name='authenticated'),
     path('external_help', views.external_help, name='external_help'),

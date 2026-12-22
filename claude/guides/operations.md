@@ -306,6 +306,15 @@ client (variantgrid_api) doesn't follow redirects and reads either as "legacy se
 (`AllowAny`, `IsAuthenticatedOrReadOnly`) or a `public_page` view fails it until listed there. A DRF view's anonymous
 GET reads `filter_for_user(AnonymousUser)`, which is whatever is shared with the `public` group.
 
+Crawlers on a deployment with public pages are kept to the public pages hot set (#3040,
+`variantopedia/public_hot_set.py`): `robots.txt` (`variantopedia/views_robots.py`) disallows everything but the login,
+landing and tool pages and the hot set's gene and variant pages, each by exact match, and `sitemap.xml` lists them.
+Every other gene or variant public page is sent with `X-Robots-Tag: noindex, nofollow`
+(`variantopedia/middleware.py:PublicHotSetRobotsMiddleware`). Without public pages `robots.txt` is the static file and
+`sitemap.xml` is a 404. Both come from Django, so a deployment's nginx must not alias `/robots.txt` to the static file
+(`config/nginx.conf`). The set is re-chosen when a new ClinVar version has been counted per gene, or now with `manage.py update_public_hot_set`
+after turning a gene or variant page on.
+
 API clients authenticate with an `Authorization: Token <key>` header (`REST_FRAMEWORK`'s `DEFAULT_AUTHENTICATION_CLASSES`).
 Every key is a `snpdb/models/models_api_token.py:ApiToken` (django-rest-knox: several per user, each with an expiry,
 only a digest stored), authenticated by `snpdb/api_token_authentication.py:ApiTokenAuthentication`, which records each token's

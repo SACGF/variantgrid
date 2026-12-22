@@ -7,6 +7,7 @@ class VariantopediaConfig(AppConfig):
     # noinspection PyUnresolvedReferences
     def ready(self):
         # pylint: disable=import-outside-toplevel,unused-import
+        from annotation.clinvar_gene_counts import clinvar_gene_counts_complete_signal
         from snpdb.search import search_registry
 
         # Registers receivers on import - noqa: F401 keeps the unused-import autofix from
@@ -32,6 +33,7 @@ class VariantopediaConfig(AppConfig):
             variant_cosmic_search,
             variant_search_vcf,
         )
+        from variantopedia.tasks.public_hot_set_tasks import clinvar_gene_counts_complete_handler
         # pylint: enable=import-outside-toplevel,unused-import
 
         search_registry.register(
@@ -41,3 +43,4 @@ class VariantopediaConfig(AppConfig):
             search_variant_gene_copy_number, search_variant_splice_event, search_variant_label_abbreviated,
             search_variant_label_span, search_variant_whole_chromosome,
         )
+        clinvar_gene_counts_complete_signal.connect(clinvar_gene_counts_complete_handler)

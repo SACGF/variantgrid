@@ -920,6 +920,7 @@ MIDDLEWARE = (
     'library.request_context.RequestContextMiddleware',
     'eventlog.middleware.IntegrationApiMiddleware',
     'eventlog.middleware.PublicPageViewsMiddleware',  # anonymous views of public pages (#3043)
+    'variantopedia.middleware.PublicHotSetRobotsMiddleware',  # noindex outside the public pages hot set (#3040)
     # 'querycount.middleware.QueryCountMiddleware',
     # 'mozilla_django_oidc.middleware.SessionRefresh',
 
@@ -1332,6 +1333,12 @@ PUBLIC_PAGES = {
     "variant": False,
     "search": False,
 }
+
+# Public pages hot set (#3040, variantopedia/public_hot_set.py): the gene and variant pages search engines are let
+# into - listed in sitemap.xml, the only gene / variant pages robots.txt allows, and the rest sent with noindex
+# User agents disallowed everything rather than let into the hot set. AI crawlers get the same rules as search engines
+# by default, so public pages can be found and cited; a deployment can opt out with e.g. ["GPTBot", "ClaudeBot", "CCBot"]
+PUBLIC_ROBOTS_DISALLOWED_AGENTS = []
 
 # The top bar and sub-menus (uicore/menus.py); a deployment repo may point this at its own tuple built on the default
 MENUS = "variantgrid.menus.MENUS"
