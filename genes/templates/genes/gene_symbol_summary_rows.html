@@ -12,7 +12,7 @@
 {% endif %}
 {% labelled label="Location" help=annotation_description.band %}
     {% if gene_location %}
-        {% if visitor %}{{ gene_location.cytoband_label|default:gene_location.contig.name }}{% else %}<a href="{{ gene_location.contig_url }}">{{ gene_location.cytoband_label|default:gene_location.contig.name }}</a>{% endif %}
+        {% if logged_in %}<a href="{{ gene_location.contig_url }}">{{ gene_location.cytoband_label|default:gene_location.contig.name }}</a>{% else %}{{ gene_location.cytoband_label|default:gene_location.contig.name }}{% endif %}
         <span class="text-monospace">{{ gene_location.coordinates_label }}</span> ({{ gene_location.genome_build }})
         {% if hgnc.location and hgnc.location != gene_location.cytoband_label %}
             <span class="text-muted">&middot; HGNC: {{ hgnc.location }}</span>

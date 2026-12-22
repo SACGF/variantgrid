@@ -123,5 +123,5 @@ def clinvar(
         "data": data,
         "expert_panel_only": expert_panel_only,
         "min_stars": CLINVAR_REVIEW_EXPERT_PANEL_STARS_VALUE if expert_panel_only else 0,
-        "visitor": context.get("visitor", False),
+        "logged_in": context.get("logged_in", True),
     }

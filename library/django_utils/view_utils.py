@@ -3,7 +3,7 @@ View helpers: is_ajax, render_ajax_view (a template rendered bare for an AJAX lo
 snpdb/embedded_ajax.html when opened as a page), view_to_string (a resolved view's dotted name) and
 login_not_required_include (a third-party URLconf that LoginRequiredMiddleware must let through),
 public_page (a view shown without a login only where the deployment's PUBLIC_PAGES turns it on, #3039),
-public_fragment (the same for the ajax endpoints a public page loads) and is_visitor.
+public_fragment (the same for the ajax endpoints a public page loads).
 """
 import inspect
 from functools import wraps
@@ -78,11 +78,6 @@ def login_not_required_include(urlconf_module: str):
     return include(urlconf)
 
 
-def is_visitor(request: HttpRequest) -> bool:
-    """ Someone without a login, on a public page """
-    return not request.user.is_authenticated
-
-
 def _login_not_required_where_public(view_func, pages: tuple[str, ...]):
     for page in pages:
         if page not in settings.PUBLIC_PAGES:
@@ -91,7 +86,7 @@ def _login_not_required_where_public(view_func, pages: tuple[str, ...]):
     @login_not_required
     @wraps(view_func)
     def wrapper(request, *args, **kwargs):
-        if is_visitor(request) and not any(settings.PUBLIC_PAGES.get(page, False) for page in pages):
+        if not request.user.is_authenticated and not any(settings.PUBLIC_PAGES.get(page, False) for page in pages):
             return LoginRequiredMiddleware(lambda _request: None).handle_no_permission(request, view_func)
         return view_func(request, *args, **kwargs)
     return wrapper

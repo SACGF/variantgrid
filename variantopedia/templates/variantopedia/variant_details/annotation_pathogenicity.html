@@ -3,7 +3,7 @@
     <div class="card">
         <div class="card-header">Pathogenicity</div>
         <div class="card-body">
-            {% if visitor and 'revel_score' not in visible_fields %}
+            {% if not logged_in and 'revel_score' not in visible_fields %}
                 <div class="text-muted mb-2">
                     The licences of dbNSFP and other predictors don't let us show their scores without a login.
                 </div>

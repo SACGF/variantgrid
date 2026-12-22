@@ -41,7 +41,7 @@ from genes.models import (
 )
 from library.django_utils import get_field_counts, require_superuser
 from library.django_utils.shared_page_cache import shared_page_cache
-from library.django_utils.view_utils import is_visitor, public_fragment
+from library.django_utils.view_utils import public_fragment
 from ontology.enums import OntologyService
 from ontology.models import OntologyImport, OntologyTerm, OntologyVersion
 from snpdb.models import (
@@ -431,5 +431,5 @@ def view_clinvar_records_detail(request, clinvar_variation_id: int, min_stars: i
     return render(request, "annotation/clinvar_records_detail.html", {
         "clinvar_record_collection": clinvar_record_collection,
         "records": clinvar_record_collection.records_with_min_stars(min_stars),
-        "visitor": is_visitor(request),
+        "logged_in": request.user.is_authenticated,
     })

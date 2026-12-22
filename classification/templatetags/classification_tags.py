@@ -196,15 +196,15 @@ def classification_groupings(context, show_allele_origin_filter=True, show_summa
     :param show_allele_origin_filter: True by default, set to False to hardcode the filtering to all records
     :param show_summary_counts: Set to True to show clinical significance counts above the table, worth it where the
     table can run to many rows. Only shown when settings.CLASSIFICATION_GRID_SUMMARY_COUNTS is on
-    A page with "visitor" in its context (someone without a login, #1360) gets the public records' grid
+    A page whose context has "logged_in" False (#1360) gets the public records' grid
     """
-    visitor = context.get("visitor", False)
+    logged_in = context.get("logged_in", True)
     return {
-        "datatable_url": reverse("public_classification_grouping_datatables" if visitor
-                                 else "classification_grouping_datatables"),
-        "show_allele_origin_filter": show_allele_origin_filter and not visitor,
-        "show_download": not visitor,
-        "show_summary_counts": show_summary_counts and settings.CLASSIFICATION_GRID_SUMMARY_COUNTS and not visitor,
+        "datatable_url": reverse("classification_grouping_datatables" if logged_in
+                                 else "public_classification_grouping_datatables"),
+        "show_allele_origin_filter": show_allele_origin_filter and logged_in,
+        "show_download": logged_in,
+        "show_summary_counts": show_summary_counts and settings.CLASSIFICATION_GRID_SUMMARY_COUNTS and logged_in,
         "genome_build": GenomeBuildManager.get_current_genome_build()
     }
 
