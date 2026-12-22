@@ -180,6 +180,7 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
             "annotation_description",
             "consortium_genes_and_aliases",
             "citations_ids",
+            "clinvar_gene_count",
             "dbnsfp_gene_annotation",
             "gene_symbol",
             "gene_external_urls",

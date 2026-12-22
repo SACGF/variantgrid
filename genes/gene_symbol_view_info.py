@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.utils.http import urlencode
 
 from analysis.models import VariantTag
-from annotation.models import Citation
+from annotation.models import Citation, ClinVarGeneCount
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_gene_annotation import (
     DBNSFPGeneAnnotation,
@@ -156,6 +156,13 @@ class GeneSymbolViewInfo:
     @cached_property
     def gene_constraint(self) -> Optional[GnomADGeneConstraint]:
         return GnomADGeneConstraint.objects.filter(gene_symbol=self.gene_symbol).order_by("-mane_select").first()
+
+    @cached_property
+    def clinvar_gene_count(self) -> Optional[ClinVarGeneCount]:
+        """ From the latest ClinVar version that has been counted for the page's build """
+        qs = ClinVarGeneCount.objects.filter(gene_symbol=self.gene_symbol,
+                                             clinvar_version__genome_build=self.genome_build)
+        return qs.select_related("clinvar_version").order_by("clinvar_version__annotation_date").last()
 
     @cached_property
     def gene_summary(self) -> Optional[str]:
