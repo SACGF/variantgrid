@@ -485,8 +485,8 @@ class ClinVarExportConverter:
                             messages += JsonMessages.error("This record is in discordance")
 
             if triage := OverlapContribution.contributions_for_classification(classification).get(ClassificationResultValue.ONC_PATH):
-                if triage.triage_state_obj.status == TriageStatus.PENDING:
-                    messages += JsonMessages.error("This record has pending changes that have not yet been applied")
+                if triage.triage_state_obj.status == TriageStatus.REVIEWED_WILL_FIX:
+                    messages += JsonMessages.error("This record has a pending change that has not yet been applied")
 
             if not self.classification_based_on.classification.allele_info.latest_validation.include:
                 messages += JsonMessages.error("There are outstanding variant matching warnings for this record")
