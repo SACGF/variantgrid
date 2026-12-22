@@ -10,6 +10,7 @@ An allele has one canonical URL: its canonical c.HGVS in the first of CANONICAL_
 its ClinGen allele ID, else the pk URL. A name is only used if it resolves back to the variant. Resolving uses what is
 loaded: it asks no other server and creates nothing, as anyone can request any name.
 """
+import re
 from collections.abc import Iterable
 from typing import Optional
 
@@ -21,13 +22,15 @@ from genes.hgvs import HGVSException, HGVSMatcher
 from genes.models import NoTranscript, TranscriptVersion
 from genes.transcripts_utils import get_refseq_type
 from snpdb.models import Allele, ClinGenAllele, GenomeBuild, Variant
-from snpdb.models.models_variant import VARIANT_GNOMAD_PATTERN, VariantCoordinate
+from snpdb.models.models_variant import VariantCoordinate
 from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
 
 CANONICAL_BUILDS = ("GRCh38", "GRCh37")
 # Beyond this an HGVS spells out inserted sequence, and is no use to a reader
 MAX_CANONICAL_NAME_LENGTH = 100
 MAX_NAME_LENGTH = 1000
+# "7-117509123-G-A", without the spaces search allows (VARIANT_GNOMAD_PATTERN): anyone can send these any text
+COORDINATE_PATTERN = re.compile(r"(\w{1,20})-(\d{1,12})-([GATC]+)-([GATC]+)", re.IGNORECASE)
 
 
 def gene_path(gene_symbol: str) -> str:
@@ -42,7 +45,7 @@ def builds_in_canonical_order() -> list[GenomeBuild]:
     def order(genome_build: GenomeBuild):
         name = genome_build.name
         return CANONICAL_BUILDS.index(name) if name in CANONICAL_BUILDS else len(CANONICAL_BUILDS), name
-    return sorted(GenomeBuild.builds_with_annotation(), key=order)
+    return sorted(GenomeBuild.builds_with_annotation().filter(annotationversion__isnull=False).distinct(), key=order)
 
 
 def _hgvs_coordinate(genome_build: GenomeBuild, hgvs_string: str) -> Optional[VariantCoordinate]:
@@ -62,7 +65,7 @@ def get_coordinate(genome_build: GenomeBuild, name: str) -> Optional[VariantCoor
     if len(name) > MAX_NAME_LENGTH:
         return None
     try:
-        if match := VARIANT_GNOMAD_PATTERN.fullmatch(name):
+        if match := COORDINATE_PATTERN.fullmatch(name):
             return VariantCoordinate.from_variant_match(match, genome_build)
         if ":" in name:
             return _hgvs_coordinate(genome_build, name)
