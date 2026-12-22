@@ -1,6 +1,6 @@
 """
 Re-chooses the public pages hot set (#3040) now, rather than waiting for the next ClinVar version: after turning on the gene
-or variant public page, or changing PUBLIC_HOT_PINNED_GENES / PUBLIC_HOT_PINNED_ALLELES.
+or variant public page.
 """
 from django.core.management import BaseCommand
 

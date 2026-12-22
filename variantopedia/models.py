@@ -15,7 +15,6 @@ class PublicHotPage(models.Model):
     key = models.TextField()  # gene symbol, or allele pk
     path = models.TextField(unique=True)
     added = models.DateTimeField(auto_now_add=True)
-    last_selected = models.DateTimeField()
 
     class Meta:
         unique_together = ("kind", "key")

@@ -8,21 +8,19 @@ Entry points: update_public_hot_set (run when a new ClinVar version has been cou
 update_public_hot_set), robots_txt and sitemap_paths (variantopedia/views_robots.py), is_hot_path
 (variantopedia/middleware.py).
 
-A kind is in the set only while its settings.PUBLIC_PAGES key is on. Pinned entries come first. Genes are then the
-top by ClinVar pathogenic variants (annotation/models/models_clinvar.py:ClinVarGeneCount) and PubMed articles. Variants
-are the pages anonymous visitors opened most (#3043), then the most public classifications, then ClinVar's expert
-panel / practice guideline records. Every gene symbol and allele has a public page (variantopedia/public_access.py),
-so any that exists qualifies. An entry stays for PUBLIC_HOT_SET_MIN_DAYS after it was last selected.
+A kind is in the set only while its settings.PUBLIC_PAGES key is on. Genes are the top by ClinVar pathogenic variants
+(annotation/models/models_clinvar.py:ClinVarGeneCount) and PubMed articles. Variants are the pages anonymous visitors
+opened most (#3043), then the most public classifications, then ClinVar's expert panel / practice guideline records.
+Every gene symbol and allele has a public page (variantopedia/public_access.py), so any that exists qualifies.
 """
 from collections import Counter
 from collections.abc import Iterable
-from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.staticfiles import finders
+from django.db import transaction
 from django.db.models import Count, Max
 from django.urls import reverse
-from django.utils.timezone import now
 
 from annotation.enums import ClinVarReviewStatus
 from annotation.models import (
@@ -35,11 +33,15 @@ from eventlog.public_usage import (
     ALLELE_VIEW_NAME,
     most_viewed_public_objects,
 )
-from genes.models import GeneSymbol, GeneVersion
+from genes.models import GeneVersion
 from library.django_utils import public_pages_enabled
 from snpdb.models import Allele, GenomeBuild
 from variantopedia.models import PublicHotPage, PublicHotPageKind
 from variantopedia.public_access import public_classifications
+
+# About half of ClinVar's pathogenic variants and of the articles on disease genes; each further 100 genes adds < 5%
+HOT_GENES = 500
+HOT_VARIANTS = 100
 
 # settings.PUBLIC_PAGES key of each kind
 PUBLIC_PAGE_KEYS = {
@@ -108,17 +110,15 @@ def _clinvar_allele_ids() -> Iterable[int]:
                                     review_status__in=CLINVAR_TOP_REVIEW_STATUSES,
                                     variant__variantallele__genome_build=annotation_version.genome_build)
         qs = qs.order_by("-review_status", "clinvar_variation_id")  # Practice guideline ('P') first
-        yield from qs.values_list("variant__variantallele__allele_id", flat=True)[:settings.PUBLIC_HOT_VARIANTS]
+        yield from qs.values_list("variant__variantallele__allele_id", flat=True)[:HOT_VARIANTS]
 
 
 def _variant_candidates() -> Iterable[int]:
-    yield from settings.PUBLIC_HOT_PINNED_ALLELES
-    for allele_id, _views in most_viewed_public_objects(ALLELE_VIEW_NAME, "allele_id",
-                                                        limit=settings.PUBLIC_HOT_VARIANTS):
+    for allele_id, _views in most_viewed_public_objects(ALLELE_VIEW_NAME, "allele_id", limit=HOT_VARIANTS):
         yield allele_id
     qs = public_classifications().filter(classification__allele__isnull=False)
     qs = qs.values_list("classification__allele_id").annotate(count=Count("pk")).order_by("-count", "classification__allele_id")
-    for allele_id, _count in qs[:settings.PUBLIC_HOT_VARIANTS]:
+    for allele_id, _count in qs[:HOT_VARIANTS]:
         yield allele_id
     yield from _clinvar_allele_ids()
 
@@ -134,17 +134,15 @@ def _first_unique(values: Iterable, limit: int) -> list:
 
 def _select_genes() -> dict[str, str]:
     """ {gene symbol: path} """
-    pinned = GeneSymbol.objects.filter(symbol__in=settings.PUBLIC_HOT_PINNED_GENES).values_list("symbol", flat=True)
-    symbols = _first_unique([*pinned, *_disease_gene_symbols()], limit=max(settings.PUBLIC_HOT_GENES, len(pinned)))
+    symbols = _disease_gene_symbols()[:HOT_GENES]
     return {gs: reverse("view_gene_symbol", kwargs={"gene_symbol": gs}) for gs in symbols}
 
 
 def _select_variants() -> dict[str, str]:
     """ {allele pk: path} """
-    candidates = _first_unique((int(a) for a in _variant_candidates()),
-                               limit=len(settings.PUBLIC_HOT_PINNED_ALLELES) + settings.PUBLIC_HOT_VARIANTS * 3)
+    candidates = _first_unique((int(a) for a in _variant_candidates()), limit=HOT_VARIANTS * 3)
     existing = set(Allele.objects.filter(pk__in=candidates).values_list("pk", flat=True))
-    allele_ids = [a for a in candidates if a in existing][:max(settings.PUBLIC_HOT_VARIANTS, len(settings.PUBLIC_HOT_PINNED_ALLELES))]
+    allele_ids = [a for a in candidates if a in existing][:HOT_VARIANTS]
     return {str(a): reverse("view_allele", kwargs={"allele_id": a}) for a in allele_ids}
 
 
@@ -155,24 +153,18 @@ SELECTORS = {
 
 
 def update_public_hot_set():
-    """ Re-chooses each kind's entries. Ones no longer chosen stay until PUBLIC_HOT_SET_MIN_DAYS after they were
-        last chosen; a kind whose public page is off is emptied """
-    selected_at = now()
-    expired = selected_at - timedelta(days=settings.PUBLIC_HOT_SET_MIN_DAYS)
+    """ Re-chooses each kind's entries; a kind whose public page is off is emptied """
     for kind, select in SELECTORS.items():
         kind_qs = PublicHotPage.objects.filter(kind=kind)
-        if not kind_enabled(kind):
-            kind_qs.delete()
-            continue
-
-        selected = select()
-        kind_qs.filter(key__in=selected).update(last_selected=selected_at)
-        existing = set(kind_qs.values_list("key", flat=True))
-        PublicHotPage.objects.bulk_create([
-            PublicHotPage(kind=kind, key=key, path=path, last_selected=selected_at)
-            for key, path in selected.items() if key not in existing
-        ])
-        kind_qs.filter(last_selected__lt=expired).delete()
+        selected = select() if kind_enabled(kind) else {}
+        with transaction.atomic():
+            kind_qs.exclude(key__in=selected).delete()
+            existing = set(kind_qs.values_list("key", flat=True))
+            new_pages = []
+            for key, path in selected.items():
+                if key not in existing:
+                    new_pages.append(PublicHotPage(kind=kind, key=key, path=path))
+            PublicHotPage.objects.bulk_create(new_pages)
 
 
 def hot_pages():

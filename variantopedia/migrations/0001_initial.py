@@ -19,7 +19,6 @@ class Migration(migrations.Migration):
                 ('key', models.TextField()),
                 ('path', models.TextField(unique=True)),
                 ('added', models.DateTimeField(auto_now_add=True)),
-                ('last_selected', models.DateTimeField()),
             ],
             options={
                 'unique_together': {('kind', 'key')},

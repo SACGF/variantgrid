@@ -1336,12 +1336,6 @@ PUBLIC_PAGES = {
 
 # Public pages hot set (#3040, variantopedia/public_hot_set.py): the gene and variant pages search engines are let
 # into - listed in sitemap.xml, the only gene / variant pages robots.txt allows, and the rest sent with noindex
-# About half of ClinVar's pathogenic variants and of the articles on disease genes; each further 100 genes adds < 5%
-PUBLIC_HOT_GENES = 500
-PUBLIC_HOT_VARIANTS = 100
-PUBLIC_HOT_PINNED_GENES = []  # gene symbols always in the set
-PUBLIC_HOT_PINNED_ALLELES = []  # allele pks always in the set
-PUBLIC_HOT_SET_MIN_DAYS = 30  # an entry stays this long after it was last chosen
 # User agents disallowed everything rather than let into the hot set. AI crawlers get the same rules as search engines
 # by default, so public pages can be found and cited; a deployment can opt out with e.g. ["GPTBot", "ClaudeBot", "CCBot"]
 PUBLIC_ROBOTS_DISALLOWED_AGENTS = []

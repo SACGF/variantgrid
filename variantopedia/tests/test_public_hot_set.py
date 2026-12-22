@@ -1,8 +1,7 @@
-from datetime import timedelta
+from unittest import mock
 
 from django.http import HttpResponse
 from django.test import RequestFactory, TestCase, override_settings
-from django.utils.timezone import now
 
 from annotation.fake_data import get_fake_annotation_version
 from annotation.models import ClinVarGeneCount, GenePubMedCount
@@ -24,13 +23,12 @@ def _gene_view(_request, gene_symbol):
     return HttpResponse("gene page")
 
 
-@override_settings(PUBLIC_HOT_GENES=2, PUBLIC_HOT_PINNED_GENES=["HOTPINNED"], PUBLIC_HOT_SET_MIN_DAYS=30)
+@mock.patch("variantopedia.public_hot_set.HOT_GENES", 1)
 class PublicHotSetTest(TestCase):
 
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        GeneSymbol.objects.get_or_create(symbol="HOTPINNED")
         for gene_id, symbol in (("980001", "HOTCLINVAR"), ("980002", "HOTLESS")):
             create_fake_gene_version(GenomeBuild.grch37(), gene_id, symbol, AnnotationConsortium.REFSEQ)
 
@@ -42,6 +40,10 @@ class PublicHotSetTest(TestCase):
             gene = GeneSymbol.objects.get(symbol=symbol).genes[0]
             ClinVarGeneCount.objects.create(clinvar_version=clinvar_version, gene=gene,
                                             pathogenic=pathogenic, benign=10)
+
+    @staticmethod
+    def _hot_keys() -> set[str]:
+        return set(PublicHotPage.objects.values_list("key", flat=True))
 
     @override_settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF)
     def test_public_pages_off_robots_unchanged_and_no_sitemap(self):
@@ -58,8 +60,7 @@ class PublicHotSetTest(TestCase):
         gpt_rules, all_rules = robots.split("User-agent: *")
         self.assertIn("User-agent: GPTBot\nDisallow: /", gpt_rules)
         allowed = {line.removeprefix("Allow: ") for line in all_rules.splitlines() if line.startswith("Allow: ")}
-        hot = {"/genes/view_gene_symbol/HOTPINNED$", "/genes/view_gene_symbol/HOTCLINVAR$"}
-        self.assertEqual(allowed, {"/accounts/login/", "/$"} | hot)
+        self.assertEqual(allowed, {"/accounts/login/", "/$", "/genes/view_gene_symbol/HOTCLINVAR$"})
         self.assertIn("Disallow: /", all_rules)
 
         sitemap = self.client.get("/sitemap.xml").content.decode()
@@ -67,21 +68,16 @@ class PublicHotSetTest(TestCase):
         self.assertNotIn("HOTLESS", sitemap)
 
     @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
-    def test_entries_stay_for_min_days_after_last_chosen(self):
+    def test_an_outranked_gene_is_replaced(self):
         self._count_clinvar(HOTLESS=1)
         update_public_hot_set()
-        self.assertTrue(PublicHotPage.objects.filter(key="HOTLESS").exists())
+        self.assertEqual(self._hot_keys(), {"HOTLESS"})
 
-        self._count_clinvar(HOTLESS=1, HOTCLINVAR=3)  # now outranks HOTLESS, which is no longer chosen
+        self._count_clinvar(HOTLESS=1, HOTCLINVAR=3)
         update_public_hot_set()
-        self.assertTrue(PublicHotPage.objects.filter(key="HOTLESS").exists())
+        self.assertEqual(self._hot_keys(), {"HOTCLINVAR"})
 
-        PublicHotPage.objects.filter(key="HOTLESS").update(last_selected=now() - timedelta(days=31))
-        update_public_hot_set()
-        self.assertEqual(set(PublicHotPage.objects.values_list("key", flat=True)), {"HOTPINNED", "HOTCLINVAR"})
-
-    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON, PUBLIC_HOT_GENES=1, PUBLIC_HOT_PINNED_GENES=[],
-                       PUBLIC_HOT_SET_MIN_DAYS=0)
+    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
     def test_genes_rank_by_pathogenic_variants_and_articles(self):
         gene_version = create_fake_transcript_version(GenomeBuild.grch37()).gene_version
         well_studied = str(gene_version.gene_symbol_id)
@@ -89,7 +85,7 @@ class PublicHotSetTest(TestCase):
 
         def hot_genes() -> set[str]:
             update_public_hot_set()
-            return set(PublicHotPage.objects.values_list("key", flat=True))
+            return self._hot_keys()
 
         self.assertEqual(hot_genes(), {"HOTCLINVAR"})  # no PubMed counts loaded
 
@@ -97,14 +93,15 @@ class PublicHotSetTest(TestCase):
         GenePubMedCount.objects.create(gene=gene_version.gene, count=100, cached_web_resource=pubmed_resource)
         self.assertEqual(hot_genes(), {well_studied})
 
-    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON, PUBLIC_HOT_PINNED_GENES=[])
+    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
     def test_renamed_gene_is_listed_once_by_its_current_symbol(self):
         create_fake_gene_version(GenomeBuild.grch38(), "980001", "HOTRENAMED", AnnotationConsortium.REFSEQ)
         self._count_clinvar(HOTCLINVAR=3)
         update_public_hot_set()
-        self.assertEqual(set(PublicHotPage.objects.values_list("key", flat=True)), {"HOTRENAMED"})
+        self.assertEqual(self._hot_keys(), {"HOTRENAMED"})
 
     def test_turning_a_page_off_empties_its_kind(self):
+        self._count_clinvar(HOTCLINVAR=3)
         with self.settings(PUBLIC_PAGES=GENE_PAGES_ON):
             update_public_hot_set()
         self.assertTrue(PublicHotPage.objects.filter(kind=PublicHotPageKind.GENE).exists())
@@ -119,9 +116,10 @@ class PublicHotSetTest(TestCase):
             middleware.process_view(request, _gene_view, (), {})
             return middleware(request).get("X-Robots-Tag")
 
+        self._count_clinvar(HOTCLINVAR=3)
         with self.settings(PUBLIC_PAGES=GENE_PAGES_ON):
             update_public_hot_set()
-            self.assertIsNone(robots_header("/genes/view_gene_symbol/HOTPINNED"))
+            self.assertIsNone(robots_header("/genes/view_gene_symbol/HOTCLINVAR"))
             self.assertEqual(robots_header("/genes/view_gene_symbol/HOTLESS"), "noindex, nofollow")
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF):
             self.assertIsNone(robots_header("/genes/view_gene_symbol/HOTLESS"))
