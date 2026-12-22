@@ -1,4 +1,5 @@
 from collections import defaultdict
+from unittest.mock import patch
 
 from django.apps import apps
 from django.conf import settings
@@ -133,12 +134,17 @@ class TipBoxTagTestCase(TestCase):
             get_tips.cache_clear()
             self.assertEqual("", self._render())
 
-    def test_settings_form_offers_show_tips_only_when_tips_enabled(self):
-        """ A deployment with tips off (Shariant) has nothing for the setting to switch """
-        get_settings_form_features.cache_clear()
+    def test_settings_form_offers_show_tips_only_when_tips_apply(self):
+        """ A deployment with no tips to show (Shariant: tips off) has nothing for the setting to switch """
+        def show_tips_offered() -> bool:
+            get_tips.cache_clear()
+            get_settings_form_features.cache_clear()
+            return "show_tips" in UserSettingsOverrideForm(instance=user_settings).fields
+
         self.addCleanup(get_settings_form_features.cache_clear)
         user_settings, _ = UserSettingsOverride.objects.get_or_create(user=self.user)
-        self.assertIn("show_tips", UserSettingsOverrideForm(instance=user_settings).fields)
+        self.assertTrue(show_tips_offered())
         with override_settings(TIPS_ENABLED=False):
-            get_settings_form_features.cache_clear()
-            self.assertNotIn("show_tips", UserSettingsOverrideForm(instance=user_settings).fields)
+            self.assertFalse(show_tips_offered())
+        with patch("variantgrid.tips._load_tips", return_value=[]):
+            self.assertFalse(show_tips_offered())
