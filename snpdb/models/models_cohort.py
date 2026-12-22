@@ -545,7 +545,7 @@ class CohortGenotypeTaskVersion(TimeStampedModel):
 
 class CohortGenotypeCommonFilterVersion(TimeStampedModel):
     """
-        We split a VCF up into 2 partitions based on how common the variants are (also classification)
+        We split a VCF up into 2 partitions based on how common the variants are (also classification / ClinVar)
 
         @see https://github.com/SACGF/variantgrid/wiki/Cohort-Genotype-Common-Filters
 
@@ -574,7 +574,9 @@ class CohortGenotypeCommonFilterVersion(TimeStampedModel):
 
 
 class CommonVariantClassified(TimeStampedModel):
-    """ We store this so we know we've handled a variant being classified """
+    """ A variant whose genotypes are kept in the uncommon partition however common it is, as it was classified or is
+        P/LP in ClinVar (snpdb.common_variants). Once there's a row, the common partitions have none of its genotypes
+        and VCF imports won't add any """
     variant = models.ForeignKey(Variant, on_delete=CASCADE)
     common_filter = models.ForeignKey(CohortGenotypeCommonFilterVersion, on_delete=CASCADE)
 
@@ -628,16 +630,16 @@ class CohortGenotypeCollection(DataArchiveMixin, RelatedModelsPartitionModel):
             parts.append(str(self.common_filter))
         return " ".join(parts)
 
+    @property
+    def build_sql_comment(self) -> str:
+        """ Starts cohort_genotype_task's INSERT, as Postgres only shows the first 1kB of a running query """
+        return f"-- build {self.get_partition_table()}"
+
     def cancel_build(self):
         """ Stop cohort_genotype_task building this collection: revoke it if still queued, and cancel a running
             INSERT into its partitions so delete_old_cohort_genotypes_task's DROP doesn't wait for it """
         celery.current_app.control.revoke(self.celery_task)
-
-        partition_tables = [self.get_partition_table()]
-        if self.common_collection:
-            partition_tables.append(self.common_collection.get_partition_table())
-        insert_regex = rf"^\s*insert into ({'|'.join(partition_tables)})\s"
-        signal_backends(get_active_backend_pids(insert_regex))
+        signal_backends(get_active_backend_pids(rf"^{self.build_sql_comment}\s"))
 
     def get_common_filter_info(self) -> str:
         default_or_rare = self.cohortgenotype_set.count()

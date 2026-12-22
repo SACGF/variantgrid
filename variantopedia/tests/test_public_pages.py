@@ -10,7 +10,9 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
+from annotation.clinvar_xml_parser_via_vcv import ClinVarXmlParserViaVCV
 from annotation.fake_data import (
     create_fake_clinvar_data,
     create_fake_variant_annotation,
@@ -18,7 +20,13 @@ from annotation.fake_data import (
     create_fake_variants,
     get_fake_annotation_version,
 )
-from annotation.models import ClinVar, VariantAnnotation, VariantTranscriptAnnotation
+from annotation.models import (
+    ClinVar,
+    ClinVarRecord,
+    ClinVarRecordCollection,
+    VariantAnnotation,
+    VariantTranscriptAnnotation,
+)
 from classification.enums import ShareLevel, SubmissionSource
 from classification.models import (
     AlleleOriginGrouping,
@@ -29,6 +37,8 @@ from classification.models import (
 from classification.tests.models.test_utils import ClassificationTestUtils
 from genes.fake_data import create_fake_transcript_version
 from library.django_utils.django_partition import temporary_db_table
+from ontology.enums import OntologyService
+from ontology.models import OntologyImport, OntologyTerm
 from snpdb.enums import AlleleOrigin, AlleleOriginBucket
 from snpdb.models import Allele, GenomeBuild, Variant, VariantAllele
 
@@ -126,6 +136,27 @@ class PublicPagesTest(TestCase):
 
         self.client.force_login(self.user)
         self.assertContains(self.client.get(url), "31.4159")
+
+    def test_clinvar_records_leave_out_omim_names(self):
+        ontology_import = OntologyImport.objects.create(
+            import_source="OMIM", filename="fake", context="public_pages_test", hash="fake", processor_version=1,
+            processed_date=timezone.now(), completed=True)
+        OntologyTerm.objects.create(id="OMIM:999999", ontology_service=OntologyService.OMIM, index=999999,
+                                    name="Licensed disease name", from_import=ontology_import)
+        collection = ClinVarRecordCollection.objects.create(
+            clinvar_variation_id=987654321, last_loaded=timezone.now(),
+            parser_version=ClinVarXmlParserViaVCV.PARSER_VERSION)
+        ClinVarRecord.objects.create(clinvar_record_collection=collection, record_id="SCV987654321", stars=1,
+                                     org_id="1", submitter="Fake submitter", condition="OMIM:999999",
+                                     date_last_evaluated=timezone.now().date())
+        url = reverse("view_clinvar_records_detail", kwargs={"clinvar_variation_id": collection.pk, "min_stars": 0})
+        visitor_records = self.client.get(url)
+        self.assertContains(visitor_records, "SCV987654321")
+        self.assertContains(visitor_records, "OMIM:999999")
+        self.assertNotContains(visitor_records, "Licensed disease name")
+
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get(url), "Licensed disease name")
 
     def test_only_publicly_shared_classifications(self):
         rows = self._grid_rows("public_classification_grouping_datatables", {"allele_id": self.shared_allele.pk})

@@ -79,7 +79,7 @@
             {% else %}<span class="no-value">-</span>{% endif %}
         {% endlabelled %}
 
-        {% if not visitor %}
+        {% if logged_in %}
         {% if allele_card.imported_allele_infos %}
             {% labelled row_id="allele-imported-as" label="Imported As" %}
                 {% if allele_card.imported_allele_infos|length == 1 %}
@@ -284,7 +284,7 @@
     <script>
         initViewAllele({{ allele.pk }});
     </script>
-    {% if not visitor %}
+    {% if logged_in %}
     <table class="table testing-context-table">
         <thead>
             <tr>

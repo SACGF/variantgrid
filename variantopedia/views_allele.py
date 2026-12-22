@@ -18,7 +18,7 @@ from classification.views.exports import ClassificationExportFormatterCSV
 from classification.views.exports.classification_export_filter import ClassificationFilter
 from classification.views.exports.classification_export_formatter_csv import FormatDetailsCSV
 from library.django_utils.shared_page_cache import visitor_page_cache
-from library.django_utils.view_utils import is_visitor, public_page
+from library.django_utils.view_utils import public_page
 from library.guardian_utils import admin_bot
 from snpdb.clingen_allele import link_allele_to_existing_variants
 from snpdb.enums import AlleleConversionTool, AlleleOrigin, ImportSource
@@ -55,7 +55,7 @@ def _visitor_allele_context(request, allele: Allele) -> dict:
         "allele": allele,
         "allele_short_label": allele_short_label,
         "page_metadata": allele_page_metadata(allele, allele_short_label),
-        "visitor": True,
+        "logged_in": False,
     }
 
 
@@ -63,7 +63,7 @@ def _visitor_allele_context(request, allele: Allele) -> dict:
 @visitor_page_cache()
 def view_allele(request, allele_id: int):
     allele: Allele = get_object_or_404(Allele, pk=allele_id)
-    if is_visitor(request):
+    if not request.user.is_authenticated:
         return render(request, "variantopedia/view_allele.html", _visitor_allele_context(request, allele))
 
     user_settings = UserSettings.get_for_user(request.user)
@@ -84,6 +84,7 @@ def view_allele(request, allele_id: int):
         "allele_card": AlleleCard(user=request.user, allele=allele),
         "allele": allele,
         "allele_short_label": get_allele_short_label(allele, user_settings.default_genome_build),
+        "logged_in": True,
     }
     if request.user.is_superuser:
         withdrawn_count = Classification.objects.filter(allele_info__allele=allele, withdrawn=True).count()

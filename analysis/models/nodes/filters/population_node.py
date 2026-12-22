@@ -12,6 +12,7 @@ from analysis.enums import GroupOperation
 from analysis.models.nodes.analysis_node import AnalysisNode
 from analysis.models.nodes.node_audit_log_mixin import NodeAuditLogMixin
 from analysis.models.nodes.node_display import NodeChip, NodeIcon
+from annotation.enums import Pathogenicity
 from annotation.models.models import VariantAnnotation
 from classification.models.classification import Classification
 from library.constants import MINUTE_SECS
@@ -41,6 +42,11 @@ class PopulationNode(AnalysisNode):
     max_samples = models.IntegerField(null=True, blank=True)
     internal_percent = models.FloatField(default=EVERYTHING)
     keep_internally_classified_pathogenic = models.BooleanField(default=True)
+    keep_clinvar_pathogenic = models.BooleanField(default=True)
+
+    @property
+    def keeps_pathogenic(self) -> bool:
+        return self.keep_internally_classified_pathogenic or self.keep_clinvar_pathogenic
 
     @property
     def filtering_by_population(self):
@@ -115,7 +121,9 @@ class PopulationNode(AnalysisNode):
 
     def _has_common_variants(self) -> bool:
         """ The common partition only holds variants above 5% in gnomAD, which ANY removes. ALL keeps one that is
-            missing or below the cutoff in another database, so it can only skip the partition with one database """
+            missing or below the cutoff in another database, so it can only skip the partition with one database.
+            What keep_internally_classified_pathogenic / keep_clinvar_pathogenic keep is never stored in it
+            (@see snpdb.common_variants) """
         rare_only = (self.gnomad_af or self.gnomad_popmax_af) and self.percent <= 5
         if rare_only and self.group_operation != GroupOperation.ANY:
             rare_only = len(self._population_database_columns()) == 1
@@ -195,7 +203,7 @@ class PopulationNode(AnalysisNode):
 
         if self.use_internal_counts:
             # Internal count filters use filtered relations - so we ideally want to apply against them to reduce the
-            # number of joins. However, if we have keep_internally_classified_pathogenic - we need to apply them with
+            # number of joins. However, if keeps_pathogenic we need to apply them with
             # an OR - so need to put into the standard node_arg_q_dict[None] later
 
             vzcc = VariantZygosityCountCollection.get_global_germline_counts()
@@ -219,7 +227,7 @@ class PopulationNode(AnalysisNode):
                     is_null = Q(**{column + "__isnull": True})
 
                     q = less_than | is_null
-                    if self.keep_internally_classified_pathogenic:
+                    if self.keeps_pathogenic:
                         and_q.append(q)
                     else:
                         node_arg_q_dict[column] = {str(q): q}
@@ -235,7 +243,7 @@ class PopulationNode(AnalysisNode):
                 less_than = Q(**{vzcc.non_ref_call_alias + "__lte": max_germline})
                 is_null = Q(**{vzcc.non_ref_call_alias + "__isnull": True})
                 q = less_than | is_null
-                if self.keep_internally_classified_pathogenic:
+                if self.keeps_pathogenic:
                     and_q.append(q)
                 else:
                     node_arg_q_dict[vzcc.non_ref_call_alias] = {str(q): q}
@@ -249,6 +257,8 @@ class PopulationNode(AnalysisNode):
                 parent = self.get_single_parent()
                 classified_variant_ids = self._get_parent_classified_variant_ids(parent)
                 or_q.append(Q(pk__in=classified_variant_ids))
+            if self.keep_clinvar_pathogenic:
+                or_q.append(Q(clinvar__highest_pathogenicity__gte=Pathogenicity.LIKELY_PATHOGENIC))
 
             q = reduce(operator.or_, or_q)
             node_arg_q_dict[None] = {str(q): q}
@@ -381,13 +391,14 @@ class PopulationNodePreset(models.Model):
     gnomad_hom_alt_max = models.IntegerField(null=True, blank=True)
     gnomad_hemi_count_max = models.IntegerField(null=True, blank=True)
     keep_internally_classified_pathogenic = models.BooleanField(default=True)
+    keep_clinvar_pathogenic = models.BooleanField(default=True)
 
     # The PopulationNode fields a preset sets - the gnomAD frequency lines a PM2 policy is written in. The rest of the
     # node (zygosity, internal counts, 1kg/UK10K/TOPMed) is deliberately not a preset's to decide. Each must be
     # declared the same way on both models; test_node_presets checks they haven't drifted.
     NODE_FIELDS = ("percent", "gnomad_af", "gnomad_popmax_af", "gnomad_fafmax_faf95_max", "gnomad_fafmax_faf99_max",
                    "gnomad_ac_max", "gnomad_hom_alt_max", "gnomad_hemi_count_max",
-                   "keep_internally_classified_pathogenic")
+                   "keep_internally_classified_pathogenic", "keep_clinvar_pathogenic")
 
     class Meta:
         ordering = ("sort_order", "name")

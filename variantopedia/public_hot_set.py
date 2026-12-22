@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from django.conf import settings
 from django.contrib.staticfiles import finders
 from django.db import transaction
-from django.db.models import Count, Max
+from django.db.models import Count, F, Max
 from django.urls import reverse
 
 from annotation.enums import ClinVarReviewStatus
@@ -88,8 +88,8 @@ def _disease_gene_symbols() -> list[str]:
     clinvar_version = ClinVarVersion.objects.filter(clinvargenecount__isnull=False).order_by("annotation_date").last()
     if clinvar_version is None:
         return []
-    gene_counts_qs = clinvar_version.clinvargenecount_set.filter(pathogenic__gt=0)
-    gene_pathogenic = dict(gene_counts_qs.values_list("gene_id", "pathogenic"))
+    gene_counts_qs = clinvar_version.clinvargenecount_set.annotate(p_lp=F("pathogenic") + F("likely_pathogenic"))
+    gene_pathogenic = dict(gene_counts_qs.filter(p_lp__gt=0).values_list("gene_id", "p_lp"))
     pathogenic_counts = Counter()
     for gene_id, gene_symbol in _current_symbols(gene_pathogenic).items():
         pathogenic_counts[gene_symbol] += gene_pathogenic[gene_id]

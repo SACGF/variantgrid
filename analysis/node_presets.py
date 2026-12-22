@@ -109,6 +109,8 @@ def _population_preset_summary(values: dict[str, Any]) -> str:
     summary = "; ".join(parts) or "no population filter"
     if values["keep_internally_classified_pathogenic"]:
         summary += ", keeping variants this database has classified (likely) pathogenic"
+    if values["keep_clinvar_pathogenic"]:
+        summary += ", keeping variants ClinVar has as (likely) pathogenic"
     return f"Sets {summary}."
 
 

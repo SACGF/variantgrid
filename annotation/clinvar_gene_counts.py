@@ -24,10 +24,15 @@ from snpdb.models import GenomeBuild, Variant
 clinvar_gene_counts_complete_signal = Signal()  # args: "clinvar_version"
 
 PATHOGENICITY = "variant__clinvar__highest_pathogenicity"
+# Tested before the level, as highest_pathogenicity is a conflicting variant's highest submission, or 0 in older imports
+CONFLICTING_Q = Q(variant__clinvar__clinical_significance__startswith="Conflicting_")
 COUNT_FILTERS = {
-    "pathogenic": Q(**{f"{PATHOGENICITY}__gte": Pathogenicity.LIKELY_PATHOGENIC}),
-    "uncertain": Q(**{PATHOGENICITY: Pathogenicity.UNCERTAIN}),
-    "benign": Q(**{f"{PATHOGENICITY}__in": [Pathogenicity.BENIGN, Pathogenicity.LIKELY_BENIGN]}),
+    "benign": Q(**{PATHOGENICITY: Pathogenicity.BENIGN}) & ~CONFLICTING_Q,
+    "likely_benign": Q(**{PATHOGENICITY: Pathogenicity.LIKELY_BENIGN}) & ~CONFLICTING_Q,
+    "uncertain": Q(**{PATHOGENICITY: Pathogenicity.UNCERTAIN}) & ~CONFLICTING_Q,
+    "likely_pathogenic": Q(**{PATHOGENICITY: Pathogenicity.LIKELY_PATHOGENIC}) & ~CONFLICTING_Q,
+    "pathogenic": Q(**{PATHOGENICITY: Pathogenicity.PATHOGENIC}) & ~CONFLICTING_Q,
+    "conflicting": CONFLICTING_Q,
 }
 
 
@@ -46,7 +51,8 @@ def count_clinvar_genes(annotation_version: AnnotationVersion) -> int:
     """ (Re)counts annotation_version's ClinVarVersion, returning the number of genes """
     clinvar_version = annotation_version.clinvar_version
     qs = get_queryset_for_annotation_version(VariantAnnotation, annotation_version)
-    qs = qs.filter(gene__isnull=False, variant__clinvar__highest_pathogenicity__gte=Pathogenicity.BENIGN)
+    has_classification = Q(**{f"{PATHOGENICITY}__gte": Pathogenicity.BENIGN}) | CONFLICTING_Q
+    qs = qs.filter(has_classification, gene__isnull=False)
     qs = qs.values("gene_id").annotate(**{name: Count("pk", filter=q) for name, q in COUNT_FILTERS.items()})
 
     gene_counts = []

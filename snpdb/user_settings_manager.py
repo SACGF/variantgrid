@@ -22,7 +22,7 @@ class UserSettingsManager:
             return UserSettings.get_for(user)
 
         # otherwise, see if we've asked for this before and returned cached value
-        user = current_user
+        user = current_user if current_user and current_user.is_authenticated else None  # None: the global settings
         if user_settings := get_request_variable("user_settings"):
             return user_settings
 

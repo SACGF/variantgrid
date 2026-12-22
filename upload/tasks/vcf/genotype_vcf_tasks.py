@@ -14,6 +14,7 @@ from library.utils import full_class_name
 from snpdb.enums import ImportStatus, VariantOrigin
 from snpdb.import_status import set_vcf_and_samples_import_status
 from snpdb.models import VCF
+from snpdb.tasks.cohort_genotype_tasks import move_variants_classified_during_import
 from snpdb.tasks.sample_locus_count_task import do_sample_locus_count_for_vcf_id
 from snpdb.tasks.somalier_tasks import somalier_vcf_id
 from snpdb.variant_zygosity_count import (
@@ -244,6 +245,9 @@ class ImportGenotypeVCFSuccessTask(ImportVCFStepTask):
             vcf.data_archived_by = None
             vcf.data_archive_reason = None
             vcf.data_restorable_from = None
+
+        # Before the VCF can be analysed
+        move_variants_classified_during_import(vcf.cohort.cohort_genotype_collection)
 
         set_vcf_and_samples_import_status(vcf, ImportStatus.SUCCESS)
 

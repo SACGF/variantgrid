@@ -10,7 +10,7 @@ register = Library()
 @register.inclusion_tag("annotation/tags/gene_disease.html", takes_context=True)
 def gene_disease(context, gene_symbol):
     context = {
-        "visitor": context.get("visitor", False),
+        "logged_in": context.get("logged_in", True),
         "gene_symbol": gene_symbol,
     }
 

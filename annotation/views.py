@@ -41,6 +41,7 @@ from genes.models import (
 )
 from library.django_utils import get_field_counts, require_superuser
 from library.django_utils.shared_page_cache import shared_page_cache
+from library.django_utils.view_utils import public_fragment
 from ontology.enums import OntologyService
 from ontology.models import OntologyImport, OntologyTerm, OntologyVersion
 from snpdb.models import (
@@ -422,11 +423,13 @@ def create_manual_variant_entry_from_text(request, genome_build_name, variants_t
     return redirect('watch_manual_variant_entry', pk=mvec.pk)
 
 
+@public_fragment("variant")
 def view_clinvar_records_detail(request, clinvar_variation_id: int, min_stars: int):
     clinvar_record_collection = ClinVarFetchRequest(
         clinvar_variation_id=clinvar_variation_id,
     ).fetch()
     return render(request, "annotation/clinvar_records_detail.html", {
         "clinvar_record_collection": clinvar_record_collection,
-        "records": clinvar_record_collection.records_with_min_stars(min_stars)
+        "records": clinvar_record_collection.records_with_min_stars(min_stars),
+        "logged_in": request.user.is_authenticated,
     })
