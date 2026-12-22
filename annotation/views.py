@@ -21,7 +21,12 @@ from annotation.models.models_gene_annotation import (
     HumanProteinAtlasAnnotationVersion,
 )
 from annotation.pathogenicity_predictions import COLOUR_BANDS, EFFECT_NODE_FILTERS, TOOLS
-from annotation.pipelines import get_pipeline, get_runner, versioned_pipeline_types, vep_pipeline_types
+from annotation.pipelines import (
+    get_pipeline,
+    get_runner,
+    vep_pipeline_types,
+    versioned_pipeline_types,
+)
 from annotation.vep_annotation import (
     get_cached_vep_variant_annotation_version_kwargs,
     get_vep_command,
@@ -35,6 +40,7 @@ from genes.models import (
     GeneSymbolAlias,
 )
 from library.django_utils import get_field_counts, require_superuser
+from library.django_utils.shared_page_cache import shared_page_cache
 from ontology.enums import OntologyService
 from ontology.models import OntologyImport, OntologyTerm, OntologyVersion
 from snpdb.models import (
@@ -302,6 +308,7 @@ def view_cached_web_resource(request, pk):
     return render(request, "annotation/cached_web_resource.html", {"cwr": cwr})
 
 
+@shared_page_cache()
 def annotation_versions(request):
     anno_versions = {}
     for genome_build in GenomeBuild.builds_with_annotation():

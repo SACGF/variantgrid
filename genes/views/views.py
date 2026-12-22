@@ -52,8 +52,9 @@ from genes.models import (
 from genes.panel_app import create_gene_list_from_panel_app
 from genes.sample_gene_lists import get_sample_gene_list_cards
 from genes.serializers import SampleGeneListSerializer
-from library.constants import WEEK_SECS
+from library.constants import HOUR_SECS, WEEK_SECS
 from library.django_utils import add_save_message, get_field_counts
+from library.django_utils.shared_page_cache import shared_page_cache
 from library.utils import LazyAttribute, full_class_name
 from library.utils.text_utils import clean_string
 from snpdb.genome_build_manager import GenomeBuildManager
@@ -78,6 +79,7 @@ def genes(request, genome_build_name=None):
     return render(request, 'genes/genes.html', context)
 
 
+@shared_page_cache(timeout=HOUR_SECS)  # transcripts arrive with cdot imports, which bump no version
 def view_gene(request, gene_id):
     gene = get_object_or_404(Gene, pk=gene_id)
     if gene.is_legacy:
