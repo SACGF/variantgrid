@@ -311,6 +311,8 @@ which leaves out what is personal, writes, calls another server or has a licence
 endpoints (`public_fragment`) with fixed columns and no search or filters. A visitor's page is cached for an hour in
 Redis, and up to another in nginx, so a sample made private can stay in a page's public sample count for up to two
 hours; the classification grid isn't cached. `manage.py bump_shared_page_cache` drops the Redis copy.
+A visitor's search (#3044, `variantopedia/public_search.py`) is its own read-only lookup, not the search receivers, and
+`/` is a landing page (`variantgrid/views.py:_landing_page`) rather than the redirect to sign in.
 
 Crawlers on a deployment with public pages are kept to the public pages hot set (#3040,
 `variantopedia/public_hot_set.py`): `robots.txt` (`variantopedia/views_robots.py`) disallows everything but the login,

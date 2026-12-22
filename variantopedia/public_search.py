@@ -24,8 +24,8 @@ from ontology.models import OntologyTerm
 from ontology.models.ontology_search import ONTOLOGY_TERM_PATTERN
 from snpdb.models import DbSNP, GenomeBuild
 from snpdb.models.models_dbsnp import DBSNP_PATTERN
-from snpdb.models.models_variant import VARIANT_GNOMAD_PATTERN
 from variantopedia.citable_urls import (
+    COORDINATE_PATTERN,
     MAX_NAME_LENGTH,
     builds_in_canonical_order,
     canonical_variant_path,
@@ -107,7 +107,7 @@ def _add_variants(results: PublicSearchResults):
     variants = {}
     placed = []
     # The same coordinates are another variant in each build, while an HGVS or rsID is one variant in all of them
-    is_coordinate = bool(VARIANT_GNOMAD_PATTERN.fullmatch(results.search_string))
+    is_coordinate = bool(COORDINATE_PATTERN.fullmatch(results.search_string))
     first_build = None
     for genome_build in builds_in_canonical_order():
         for name in _variant_names(genome_build, results.search_string):
