@@ -65,6 +65,7 @@ from snpdb.models import Sample
 from snpdb.models.models_genome import GenomeBuild
 from snpdb.models.models_user_settings import UserSettings
 from variantgrid.perm_path import url_name_enabled
+from variantopedia.page_metadata import gene_page_metadata
 
 
 def genes(request, genome_build_name=None):
@@ -218,6 +219,8 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
     context["show_wiki"] = settings.VIEW_GENE_WIKI and logged_in
     context["show_annotation"] = settings.VARIANT_DETAILS_SHOW_ANNOTATION
     context["gene_symbol_page_data"] = _gene_symbol_page_data(view_info)
+    gene_name = view_info.hgnc.approved_name if view_info.hgnc else view_info.gene_description
+    context["page_metadata"] = gene_page_metadata(gene_symbol_obj, genome_build, gene_name, view_info.gene_summary)
 
     return render(request, "genes/view_gene_symbol.html", context)
 

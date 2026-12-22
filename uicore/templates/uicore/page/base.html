@@ -12,18 +12,18 @@
     <link href="{% static 'js/lib/bootstrap/4.5.2/css/bootstrap.min.css' %}" rel="stylesheet">
 
     <title>{{ site_short_name }} {% block title %}{% endblock %}</title>
-    <meta name="description" content="{% block meta_description %}{{ site_description }}{% endblock %}">
-    <link rel="canonical" href="{% block canonical_url %}{{ request.scheme }}://{{ request.get_host }}{{ request.path }}{% endblock %}">
+    <meta name="description" content="{% block meta_description %}{{ page_metadata.description|default:site_description }}{% endblock %}">
+    <link rel="canonical" href="{% block canonical_url %}{{ request.scheme }}://{{ request.get_host }}{{ page_metadata.path|default:request.path }}{% endblock %}">
 
     <meta property="og:site_name" content="{{ site_name }}">
-    <meta property="og:title" content="{% block og_title %}{{ site_name }}{% endblock %}">
-    <meta property="og:description" content="{% block og_description %}{{ site_description }}{% endblock %}">
-    <meta property="og:url" content="{{ request.scheme }}://{{ request.get_host }}{{ request.path }}">
+    <meta property="og:title" content="{% block og_title %}{{ page_metadata.title|default:site_name }}{% endblock %}">
+    <meta property="og:description" content="{% block og_description %}{{ page_metadata.description|default:site_description }}{% endblock %}">
+    <meta property="og:url" content="{{ request.scheme }}://{{ request.get_host }}{{ page_metadata.path|default:request.path }}">
     <meta property="og:type" content="{% block og_type %}website{% endblock %}">
 
     {% include "uicore/page/social_image_meta.html" %}
-    <meta name="twitter:title" content="{% block twitter_title %}{{ site_name }}{% endblock %}">
-    <meta name="twitter:description" content="{% block twitter_description %}{{ site_description }}{% endblock %}">
+    <meta name="twitter:title" content="{% block twitter_title %}{{ page_metadata.title|default:site_name }}{% endblock %}">
+    <meta name="twitter:description" content="{% block twitter_description %}{{ page_metadata.description|default:site_description }}{% endblock %}">
     <link href="{% static 'css/fonts.css' %}" rel="stylesheet">
 
     {% compress css %}

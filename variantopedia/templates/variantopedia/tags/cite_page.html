@@ -1,0 +1,19 @@
+{% comment %}
+page_metadata: variantopedia/page_metadata.py:PageMetadata. The facts are drawn here, not by ajax, so a crawler reads them
+{% endcomment %}
+{% if page_metadata %}
+<div class="container mt-4" id="cite-page">
+    <div class="card">
+        <div class="card-header">Cite this page</div>
+        <div class="card-body">
+            <p>{{ page_metadata.description }}</p>
+            <p class="mb-1"><span class="text-monospace">{{ page_metadata.title }}. {{ site_name }}. {{ request.scheme }}://{{ request.get_host }}{{ page_metadata.path }}</span></p>
+            {% if page_metadata.sources %}
+            <p class="text-muted mb-0">Built from
+                {% for source in page_metadata.sources %}{{ source.name }}{% if source.date %} ({{ source.date|date:"j F Y" }}){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}.
+                Include the date you viewed it, as annotation is updated.</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}

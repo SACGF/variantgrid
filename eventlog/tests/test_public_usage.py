@@ -4,7 +4,7 @@ from django.test import TestCase, override_settings
 from django.urls import path
 
 from eventlog.models import ViewEvent
-from eventlog.public_usage import AnonymousUsage, most_viewed_public_objects
+from eventlog.public_usage import GENE_VIEW_NAMES, AnonymousUsage, most_viewed_public_objects
 from library.django_utils.view_utils import public_page
 
 BROWSER = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/133.0"
@@ -48,7 +48,7 @@ class PublicPageViewsTest(TestCase):
         ViewEvent.objects.create(user=User.objects.create_user("member"), view_name="genes:view_gene_symbol",
                                  args={"gene_symbol": "TP53"}, path="/", method="GET")
 
-        most_viewed = most_viewed_public_objects("genes:view_gene_symbol", "gene_symbol", limit=2)
+        most_viewed = most_viewed_public_objects(GENE_VIEW_NAMES, "gene_symbol", limit=2)
         self.assertEqual(most_viewed, [("BRCA1", 3), ("BRCA2", 2)])
 
 

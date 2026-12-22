@@ -11,7 +11,8 @@ update_public_hot_set), robots_txt and sitemap_paths (variantopedia/views_robots
 A kind is in the set only while its settings.PUBLIC_PAGES key is on. Genes are the top by ClinVar pathogenic variants
 (annotation/models/models_clinvar.py:ClinVarGeneCount) and PubMed articles. Variants are the pages anonymous visitors
 opened most (#3043), then the most public classifications, then ClinVar's expert panel / practice guideline records.
-Every gene symbol and allele has a public page (variantopedia/public_access.py), so any that exists qualifies.
+Every gene symbol and allele has a public page (variantopedia/public_access.py), so any that exists qualifies. A page is
+listed at its canonical URL (variantopedia/citable_urls.py), which an allele that has no name in any build lacks.
 """
 from collections import Counter
 from collections.abc import Iterable
@@ -30,12 +31,13 @@ from annotation.models import (
     GenePubMedCount,
 )
 from eventlog.public_usage import (
-    ALLELE_VIEW_NAME,
+    ALLELE_VIEW_NAMES,
     most_viewed_public_objects,
 )
 from genes.models import GeneVersion
 from library.django_utils import public_pages_enabled
 from snpdb.models import Allele, GenomeBuild
+from variantopedia.citable_urls import canonical_allele_path, gene_path
 from variantopedia.models import PublicHotPage, PublicHotPageKind
 from variantopedia.public_access import public_classifications
 
@@ -114,7 +116,7 @@ def _clinvar_allele_ids() -> Iterable[int]:
 
 
 def _variant_candidates() -> Iterable[int]:
-    for allele_id, _views in most_viewed_public_objects(ALLELE_VIEW_NAME, "allele_id", limit=HOT_VARIANTS):
+    for allele_id, _views in most_viewed_public_objects(ALLELE_VIEW_NAMES, "allele_id", limit=HOT_VARIANTS):
         yield allele_id
     qs = public_classifications().filter(classification__allele__isnull=False)
     qs = qs.values_list("classification__allele_id").annotate(count=Count("pk")).order_by("-count", "classification__allele_id")
@@ -135,15 +137,20 @@ def _first_unique(values: Iterable, limit: int) -> list:
 def _select_genes() -> dict[str, str]:
     """ {gene symbol: path} """
     symbols = _disease_gene_symbols()[:HOT_GENES]
-    return {gs: reverse("view_gene_symbol", kwargs={"gene_symbol": gs}) for gs in symbols}
+    return {gs: gene_path(gs) for gs in symbols}
 
 
 def _select_variants() -> dict[str, str]:
     """ {allele pk: path} """
     candidates = _first_unique((int(a) for a in _variant_candidates()), limit=HOT_VARIANTS * 3)
-    existing = set(Allele.objects.filter(pk__in=candidates).values_list("pk", flat=True))
-    allele_ids = [a for a in candidates if a in existing][:HOT_VARIANTS]
-    return {str(a): reverse("view_allele", kwargs={"allele_id": a}) for a in allele_ids}
+    alleles = Allele.objects.in_bulk(candidates)
+    paths = {}
+    for allele_id in candidates:
+        if len(paths) >= HOT_VARIANTS:
+            break
+        if (allele := alleles.get(allele_id)) and (path := canonical_allele_path(allele)):
+            paths.setdefault(path, str(allele_id))
+    return {key: path for path, key in paths.items()}
 
 
 SELECTORS = {
@@ -158,13 +165,13 @@ def update_public_hot_set():
         kind_qs = PublicHotPage.objects.filter(kind=kind)
         selected = select() if kind_enabled(kind) else {}
         with transaction.atomic():
-            kind_qs.exclude(key__in=selected).delete()
-            existing = set(kind_qs.values_list("key", flat=True))
-            new_pages = []
-            for key, path in selected.items():
-                if key not in existing:
-                    new_pages.append(PublicHotPage(kind=kind, key=key, path=path))
-            PublicHotPage.objects.bulk_create(new_pages)
+            for hot_page in kind_qs:
+                if selected.get(hot_page.key) == hot_page.path:
+                    del selected[hot_page.key]
+                else:  # no longer in the set, or its canonical URL has changed
+                    hot_page.delete()
+            PublicHotPage.objects.bulk_create(PublicHotPage(kind=kind, key=key, path=path)
+                                              for key, path in selected.items())
 
 
 def hot_pages():

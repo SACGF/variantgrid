@@ -28,6 +28,7 @@ from snpdb.models import Allele
 from snpdb.models.models_genome import GenomeBuild
 from snpdb.models.models_user_settings import UserSettings
 from snpdb.utils import get_genome_build_or_404
+from variantopedia.page_metadata import allele_page_metadata
 
 
 def get_allele_short_label(allele: Allele, preferred_genome_build: GenomeBuild) -> str:
@@ -48,10 +49,12 @@ def get_allele_short_label(allele: Allele, preferred_genome_build: GenomeBuild) 
 def _visitor_allele_context(request, allele: Allele) -> dict:
     """ For someone without a login (#1360): links nothing and asks ClinGen nothing. Overlaps are left out, they're
         worked out over classifications a visitor can't see """
+    allele_short_label = get_allele_short_label(allele, GenomeBuildManager.get_current_genome_build())
     return {
         "allele_card": AlleleCard(user=request.user, allele=allele),
         "allele": allele,
-        "allele_short_label": get_allele_short_label(allele, GenomeBuildManager.get_current_genome_build()),
+        "allele_short_label": allele_short_label,
+        "page_metadata": allele_page_metadata(allele, allele_short_label),
         "logged_in": False,
     }
 

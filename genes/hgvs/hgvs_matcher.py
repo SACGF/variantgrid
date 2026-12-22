@@ -132,7 +132,8 @@ class HGVSConverterFactory:
 
     @staticmethod
     def factory(genome_build: GenomeBuild, hgvs_converter_type: Optional[HGVSConverterType] = None,
-                local_resolution=True, clingen_resolution=True) -> BioCommonsHGVSConverter:
+                local_resolution=True, clingen_resolution=True,
+                retrieve_transcripts: Optional[bool] = None) -> BioCommonsHGVSConverter:
         if hgvs_converter_type is None:
             hgvs_converter_type = HGVSConverterType.BIOCOMMONS_HGVS
 
@@ -141,7 +142,9 @@ class HGVSConverterFactory:
             clingen_resolution = False
 
         if hgvs_converter_type == HGVSConverterType.BIOCOMMONS_HGVS:
-            return BioCommonsHGVSConverter(genome_build, local_resolution=local_resolution, clingen_resolution=clingen_resolution)
+            return BioCommonsHGVSConverter(genome_build, local_resolution=local_resolution,
+                                           clingen_resolution=clingen_resolution,
+                                           retrieve_transcripts=retrieve_transcripts)
         elif hgvs_converter_type == HGVSConverterType.CLINGEN_ALLELE_REGISTRY:
             return ClinGenHGVSConverter(genome_build)
 
@@ -227,12 +230,21 @@ class HGVSMatcher:
         pass
 
     def __init__(self, genome_build: GenomeBuild, hgvs_converter_type=None,
-                 local_resolution=True, clingen_resolution=True, allow_alternative_transcript_version=True):
+                 local_resolution=True, clingen_resolution=True, allow_alternative_transcript_version=True,
+                 retrieve_transcripts: Optional[bool] = None):
+        """ retrieve_transcripts: fetch missing transcript sequences (default settings.HGVS_RETRIEVE_TRANSCRIPT_SEQUENCE) """
         self.genome_build = genome_build
         self.allow_alternative_transcript_version = allow_alternative_transcript_version
         self.hgvs_converter = HGVSConverterFactory.factory(genome_build, hgvs_converter_type,
                                                            local_resolution=local_resolution,
-                                                           clingen_resolution=clingen_resolution)
+                                                           clingen_resolution=clingen_resolution,
+                                                           retrieve_transcripts=retrieve_transcripts)
+
+    @classmethod
+    def local_instance(cls, genome_build: GenomeBuild) -> 'HGVSMatcher':
+        """ Shared matcher that resolves from what is loaded, without asking ClinGen or fetching sequences. A transcript
+            we don't have is still looked up (TranscriptVersion.raise_bad_or_missing_transcript), so check first """
+        return _cached_hgvs_matcher(genome_build, None, True, False, True, retrieve_transcripts=False)
 
     @classmethod
     def instance(cls, genome_build: GenomeBuild, hgvs_converter_type=None,
@@ -834,10 +846,12 @@ class HGVSMatcher:
 
 @lru_cache(maxsize=None)
 def _cached_hgvs_matcher(genome_build: GenomeBuild, hgvs_converter_type, local_resolution: bool,
-                         clingen_resolution: bool, allow_alternative_transcript_version: bool) -> HGVSMatcher:
+                         clingen_resolution: bool, allow_alternative_transcript_version: bool,
+                         retrieve_transcripts: Optional[bool] = None) -> HGVSMatcher:
     return HGVSMatcher(genome_build, hgvs_converter_type=hgvs_converter_type,
                        local_resolution=local_resolution, clingen_resolution=clingen_resolution,
-                       allow_alternative_transcript_version=allow_alternative_transcript_version)
+                       allow_alternative_transcript_version=allow_alternative_transcript_version,
+                       retrieve_transcripts=retrieve_transcripts)
 
 
 def get_hgvs_variant_coordinate(hgvs_string: str, genome_build: GenomeBuild) -> VariantCoordinate:

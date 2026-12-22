@@ -97,6 +97,8 @@ PUBLIC_PAGE_URLS = {
     "genes/public/gene_symbol_info_tab/<gene_symbol>",
     "genes/view_gene_symbol/<gene_symbol>",
     "genes/view_gene_symbol/<gene_symbol>/<genome_build_name>",
+    "variant/<genome_build_name>/<name>",
+    "variant/<name>",
     "variantopedia/a<int:allele_id>",
     "variantopedia/view_allele/<int:allele_id>",
     "variantopedia/view_variant/<int:variant_id>",
