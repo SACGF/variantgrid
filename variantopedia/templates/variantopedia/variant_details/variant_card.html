@@ -6,6 +6,7 @@
 {% load variant_kind_tags %}
 <div class="container">
     <h3>Variant</h3>
+    {% include "uicore/page/visitor_warnings.html" %}
 
     <div id='top-links'>
         {% if not variant.can_have_annotation %}
@@ -20,7 +21,7 @@
             {% endif %}
             <a class="hover-link" data-toggle="collapse" href="#annotation-version-detail" role="button" aria-expanded="false">(expand)</a>
             <div class="collapse" id="annotation-version-detail">
-                <a class="hover-link" href="{% url 'annotation_versions' %}">{{ annotation_version }}</a>
+                {% if visitor %}{{ annotation_version }}{% else %}<a class="hover-link" href="{% url 'annotation_versions' %}">{{ annotation_version }}</a>{% endif %}
                 {% if annotation_version != latest_annotation_version %}
                     - latest is {{ latest_annotation_version.short_description }}
                 {% endif %}

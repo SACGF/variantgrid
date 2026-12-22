@@ -10,7 +10,7 @@
 {% block head %}
     <script>
         window.ANALYSIS_SETTINGS = {
-            show_igv_links : true,
+            show_igv_links : {{ igv_links_enabled|jsonify }},
             igv_data : {{ igv_data | jsonify }}
         };
     </script>

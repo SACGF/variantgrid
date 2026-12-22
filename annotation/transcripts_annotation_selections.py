@@ -1,4 +1,5 @@
 import operator
+from collections.abc import Callable
 from functools import cached_property
 from typing import Any, Optional
 
@@ -11,7 +12,11 @@ from django.utils.timesince import timesince
 from annotation.enums import NMDEscapeStatus
 from annotation.enums.annotation_enums import VEP_TOO_LONG_REASONS
 from annotation.models import AnnotationStatus, VEPSkippedReason
-from annotation.models.models import VariantAnnotation, VariantTranscriptAnnotation
+from annotation.models.models import (
+    AbstractVariantAnnotation,
+    VariantAnnotation,
+    VariantTranscriptAnnotation,
+)
 from annotation.models.models_annotation_run import AnnotationRun
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_version import InvalidAnnotationVersionError
@@ -40,13 +45,16 @@ class VariantTranscriptSelections:
 
     def __init__(self, variant: Variant,
                  genome_build: GenomeBuild, annotation_version=None,
-                 hide_other_annotation_consortium_transcripts=True):
-        """ annotation_version defaults to latest version """
+                 hide_other_annotation_consortium_transcripts=True,
+                 withhold: Optional[Callable[[AbstractVariantAnnotation], None]] = None):
+        """ annotation_version defaults to latest version
+            withhold: called on each annotation as it is loaded, to blank what the viewer may not be shown """
 
         if annotation_version is None:
             annotation_version = AnnotationVersion.latest(genome_build)
 
         self.genome_build = genome_build
+        self._withhold = withhold or (lambda _annotation: None)
         self.annotation_consortium = annotation_version.variant_annotation_version.annotation_consortium
         if self.annotation_consortium == AnnotationConsortium.REFSEQ:
             self.other_annotation_consortium = AnnotationConsortium.ENSEMBL
@@ -102,6 +110,7 @@ class VariantTranscriptSelections:
         vav = annotation_version.variant_annotation_version
         try:
             self.variant_annotation = variant.variantannotation_set.get(version=vav)
+            self._withhold(self.variant_annotation)
             if self.variant_annotation.gene_id is None:
                 self.gene_overlaps = self._get_gene_overlaps(variant, vav)
             if self.variant_annotation.vep_skipped_reason in VEP_TOO_LONG_REASONS:
@@ -123,6 +132,7 @@ class VariantTranscriptSelections:
             transcripts_list = list(variant.varianttranscriptannotation_set.filter(version=vav))
 
             for vsta in transcripts_list:
+                self._withhold(vsta)
                 t_data = self._get_transcript_data(vsta, representative_transcript)
                 self.transcript_data.append(t_data)
 

@@ -272,8 +272,8 @@ Requests without a login are limited in two places (#3041); a logged-in user and
   `session_requests` (20 r/s, burst 100), so a made-up cookie buys a higher limit, not none. A refused page answers 429
   with `variantgrid/static_files/default_static/error_pages/429.html`, which offers sign-in. The rates, bursts and zone
   sizes are per-deployment numbers in that file, not settings. `proxy_cache public_pages` stores only cookieless GETs
-  whose response sends `Cache-Control: max-age` (or `Expires`) and no `Set-Cookie`, so Django opts a page in;
-  nothing sends that yet, so until a public page does, the cache stores nothing.
+  whose response sends `Cache-Control: max-age` (or `Expires`) and no `Set-Cookie`, so Django opts a page in: the public
+  gene, variant and allele pages do, through `library/django_utils/shared_page_cache.py:visitor_page_cache`.
 
 ## Testing pipeline
 
@@ -303,13 +303,19 @@ client (variantgrid_api) doesn't follow redirects and reads either as "legacy se
 
 `library/tests/test_anonymous_urls.py` requests every URL pattern without a login and pins the set that answers, with
 `PUBLIC_PAGES` off and on (#3039): a new `login_not_required` view, a DRF view that lets an anonymous GET through
-(`AllowAny`, `IsAuthenticatedOrReadOnly`) or a `public_page` view fails it until listed there. A DRF view's anonymous
+(`AllowAny`, `IsAuthenticatedOrReadOnly`) or a `public_page` / `public_fragment` view fails it until listed there. A DRF view's anonymous
 GET reads `filter_for_user(AnonymousUser)`, which is whatever is shared with the `public` group.
+
+The public gene, variant and allele pages (#1360) are the logged-in pages' own templates with `visitor` in the context,
+which leaves out what is personal, writes, calls another server or has a licence against it. Their grids are separate
+endpoints (`public_fragment`) with fixed columns and no search or filters. A visitor's page is cached for an hour in
+Redis, and up to another in nginx, so a sample made private can stay in a page's public sample count for up to two
+hours; the classification grid isn't cached. `manage.py bump_shared_page_cache` drops the Redis copy.
 
 Crawlers on a deployment with public pages are kept to the public pages hot set (#3040,
 `variantopedia/public_hot_set.py`): `robots.txt` (`variantopedia/views_robots.py`) disallows everything but the login,
 landing and tool pages and the hot set's gene and variant pages, each by exact match, and `sitemap.xml` lists them.
-Every other gene or variant public page is sent with `X-Robots-Tag: noindex, nofollow`
+Every other gene or variant public page is sent with `X-Robots-Tag: noindex, nofollow`, one in the set with `nofollow`
 (`variantopedia/middleware.py:PublicHotSetRobotsMiddleware`). Without public pages `robots.txt` is the static file and
 `sitemap.xml` is a 404. Both come from Django, so a deployment's nginx must not alias `/robots.txt` to the static file
 (`config/nginx.conf`). The set is re-chosen when a new ClinVar version has been counted per gene, or now with `manage.py update_public_hot_set`

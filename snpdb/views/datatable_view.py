@@ -1036,6 +1036,18 @@ def datatable_definition(config: DatatableConfig, download_url: Optional[str] = 
     return data
 
 
+class VisitorDatatableMixin:
+    """ For the grid of a public page (library/django_utils/view_utils.py:public_fragment), mixed in before its config.
+        Narrows by nothing but what the config's own get_initial_queryset reads: a search, filter or CSV over fields a
+        visitor isn't shown would answer questions about them """
+    ajax_type = 'GET'  # a visitor has no CSRF token to POST with
+    max_page_length = 100
+    server_csv_download = False
+
+    def apply_filters(self, qs: QuerySet[DC]) -> QuerySet[DC]:
+        return qs
+
+
 class DatabaseTableView(Generic[DC], MajorOperationViewMixin, JSONResponseView):
     """
     Wraps a column_class to give it functionality for a view to provide data to a DataTables view

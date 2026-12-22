@@ -5,6 +5,7 @@
         <div class="card-body">
             {% labelled id="splice_region" label="Splice Region" help=annotation_description.splice_region hint="tiny" %}{% endlabelled %}
 
+            {% if not visitor or 'maxentscan_ref' in visible_fields %}
             {% labelled id="maxentscan" label="MaxEntScan" help=annotation_description.maxentscan hint="tiny" %}
                 <span id="maxentscan_values">
                     <span id="maxentscan_ref"></span>&nbsp;<span class="text-secondary">Ref</span>,
@@ -14,8 +15,11 @@
                 <span id="maxentscan_none" class="no-value">-</span>
             {% endlabelled %}
             {% labelled label="MaxEnt %Diff/Ref" help=annotation_description.maxentscan_percent_diff_ref hint="tiny" %}<span id="maxentscan_percent_diff_ref" data-suffix="%"></span>{% endlabelled %}
+            {% endif %}
+            {% if not visitor or 'dbscsnv_ada_score' in visible_fields %}
             {% labelled id="dbscsnv_ada_score" label="dbscSNV (Ada)" help=annotation_description.dbscsnv_ada_score hint="tiny" %}{{ variant_annotation.dbscsnv_ada_score|floatformat:2 }}{% endlabelled %}
             {% labelled id="dbscsnv_rf_score" label="dbscSNV (RF)" help=annotation_description.dbscsnv_rf_score hint="tiny" %}{{ variant_annotation.dbscsnv_rf_score|floatformat:2 }}{% endlabelled %}
+            {% endif %}
 
             {% if variant_annotation.has_spliceai %}
                 {% labelled label="SpliceAI Acceptor Gain" help=annotation_description.spliceai_pred_dp_ag hint="tiny" %}
@@ -39,7 +43,7 @@
                     <span id="spliceai_pred_dp_dl" class="text-monospace text-right">{{ variant_annotation.spliceai_pred_dp_dl }}</span>
                 {% endlabelled %}
                 {% labelled id="spliceai_gene_symbol" label="SpliceAI Gene Symbol" help=annotation_description.spliceai_gene_symbol hint="tiny" %}{{ variant_annotation.spliceai_gene_symbol }}{% endlabelled %}
-            {% else %}
+            {% elif not visitor or 'spliceai_pred_ds_ag' in visible_fields %}
                 {% labelled id='spliceai_none' label='SpliceAI' help=annotation_description.spliceai hint="tiny" value_css="no-value" %}No SpliceAI Data{% endlabelled %}
             {% endif %}
             {% labelled id='alphagenome_splicing' visible_fields=visible_fields label='AlphaGenome splicing' help=annotation_description.alphagenome_splicing hint="tiny" %}{% if variant_annotation.alphagenome_splicing is not None %}<span class="text-monospace">{{ variant_annotation.alphagenome_splicing }}</span> <a class="text-muted small" href="https://deepmind.google.com/science/alphagenome/downloads" target="_blank" title="AlphaGenome merged splicing scores are licensed for non-commercial use only, and not for diagnostic procedures">non-commercial use only</a>{% endif %}{% endlabelled %}

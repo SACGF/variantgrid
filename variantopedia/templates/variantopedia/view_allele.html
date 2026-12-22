@@ -79,6 +79,7 @@
             {% else %}<span class="no-value">-</span>{% endif %}
         {% endlabelled %}
 
+        {% if not visitor %}
         {% if allele_card.imported_allele_infos %}
             {% labelled row_id="allele-imported-as" label="Imported As" %}
                 {% if allele_card.imported_allele_infos|length == 1 %}
@@ -193,6 +194,7 @@
                 {% endif %}
             {% endwith %} {% comment %}clingen_error{% endcomment %}
         {% endlabelled %}
+        {% endif %}
 
         {% comment %}#### VARIANT TABLE{% endcomment %}
 
@@ -282,6 +284,7 @@
     <script>
         initViewAllele({{ allele.pk }});
     </script>
+    {% if not visitor %}
     <table class="table testing-context-table">
         <thead>
             <tr>
@@ -338,6 +341,7 @@
         <div id="classificationFilterBox" class="filter-box"></div>
         <a id="showDiffLink" class="hover-link" href="#" style="align-content: center;">Show Diffs</a>
     </div>
+    {% endif %}
 
     {% classification_groupings show_allele_origin_filter=False show_summary_counts=True %}
 

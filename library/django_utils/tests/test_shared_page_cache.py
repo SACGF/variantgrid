@@ -1,12 +1,17 @@
 from django.contrib import messages
-from django.contrib.auth.models import User
+from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.contrib.sessions.backends.cache import SessionStore
 from django.core.cache import cache
 from django.http import HttpResponse
+from django.middleware.csrf import get_token
 from django.test import RequestFactory, TestCase
 
-from library.django_utils.shared_page_cache import bump_shared_page_cache_version, shared_page_cache
+from library.django_utils.shared_page_cache import (
+    bump_shared_page_cache_version,
+    shared_page_cache,
+    visitor_page_cache,
+)
 
 
 class SharedPageCacheTest(TestCase):
@@ -67,3 +72,29 @@ class SharedPageCacheTest(TestCase):
         self.assertEqual(response.content, b"2")
         response, _ = self._get(view, self.user_a)
         self.assertEqual(response.content, b"1")
+
+    def test_visitor_page_shared_by_visitors_only(self):
+        @visitor_page_cache()
+        def view(request):
+            self.calls += 1
+            return HttpResponse(f"anonymous={request.user.is_anonymous}")
+
+        self._get(view, AnonymousUser())
+        response, _ = self._get(view, AnonymousUser())
+        self.assertEqual(self.calls, 1)
+        self.assertIn("max-age", response["Cache-Control"])
+
+        response, _ = self._get(view, self.user_a)
+        self.assertEqual(response.content, b"anonymous=False")
+        self.assertNotIn("Cache-Control", response)
+
+    def test_visitor_page_with_a_csrf_token_is_not_shared(self):
+        @visitor_page_cache()
+        def view(request):
+            self.calls += 1
+            return HttpResponse(get_token(request))
+
+        self._get(view, AnonymousUser())
+        response, _ = self._get(view, AnonymousUser())
+        self.assertEqual(self.calls, 2)
+        self.assertNotIn("Cache-Control", response)

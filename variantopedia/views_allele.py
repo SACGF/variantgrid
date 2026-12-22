@@ -17,6 +17,8 @@ from classification.variant_card import AlleleCard
 from classification.views.exports import ClassificationExportFormatterCSV
 from classification.views.exports.classification_export_filter import ClassificationFilter
 from classification.views.exports.classification_export_formatter_csv import FormatDetailsCSV
+from library.django_utils.shared_page_cache import visitor_page_cache
+from library.django_utils.view_utils import is_visitor, public_page
 from library.guardian_utils import admin_bot
 from snpdb.clingen_allele import link_allele_to_existing_variants
 from snpdb.enums import AlleleConversionTool, AlleleOrigin, ImportSource
@@ -43,8 +45,24 @@ def get_allele_short_label(allele: Allele, preferred_genome_build: GenomeBuild) 
     return str(allele)
 
 
+def _visitor_allele_context(request, allele: Allele) -> dict:
+    """ For someone without a login (#1360): links nothing and asks ClinGen nothing. Overlaps are left out, they're
+        worked out over classifications a visitor can't see """
+    return {
+        "allele_card": AlleleCard(user=request.user, allele=allele),
+        "allele": allele,
+        "allele_short_label": get_allele_short_label(allele, GenomeBuildManager.get_current_genome_build()),
+        "visitor": True,
+    }
+
+
+@public_page("variant")
+@visitor_page_cache()
 def view_allele(request, allele_id: int):
     allele: Allele = get_object_or_404(Allele, pk=allele_id)
+    if is_visitor(request):
+        return render(request, "variantopedia/view_allele.html", _visitor_allele_context(request, allele))
+
     user_settings = UserSettings.get_for_user(request.user)
     link_allele_to_existing_variants(allele, AlleleConversionTool.CLINGEN_ALLELE_REGISTRY)
     ClinVarRecordCollection.set_allele_for_variants(allele)

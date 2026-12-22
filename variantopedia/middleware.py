@@ -2,6 +2,7 @@
 PublicHotSetRobotsMiddleware: a gene or variant public page outside the public pages hot set (#3040,
 variantopedia/public_hot_set.py) is sent with X-Robots-Tag noindex, nofollow - the header form of the robots meta tag,
 added here rather than in the template so a page served from the shared page cache still carries the current answer.
+A page in the hot set is indexed but sent with nofollow: most of what it links to is outside the set, or needs a login.
 A person following a link still gets the page.
 """
 from django.utils.encoding import escape_uri_path
@@ -19,8 +20,9 @@ class PublicHotSetRobotsMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
-        if getattr(request, "public_hot_set_page", False) and not is_hot_path(escape_uri_path(request.path)):
-            response["X-Robots-Tag"] = "noindex, nofollow"
+        if getattr(request, "public_hot_set_page", False):
+            hot = is_hot_path(escape_uri_path(request.path))
+            response["X-Robots-Tag"] = "nofollow" if hot else "noindex, nofollow"
         return response
 
     @staticmethod

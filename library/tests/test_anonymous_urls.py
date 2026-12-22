@@ -84,10 +84,19 @@ ANONYMOUS_URLS = {
     "uicore/page_frame",
 }
 
-# public_page views: answer anonymously only where their PUBLIC_PAGES key is on
+# public_page and public_fragment views: answer anonymously only where their PUBLIC_PAGES key is on
 PUBLIC_PAGE_URLS = {
     "annotation/view_annotation_descriptions",
     "annotation/view_annotation_descriptions/<genome_build_name>",
+    "classification/api/classification/groups/public/datatables/",
+    "genes/public/gene/grid/<gene_symbol>/<genome_build_name>/",
+    "genes/public/gene_symbol_info_tab/<gene_symbol>",
+    "genes/view_gene_symbol/<gene_symbol>",
+    "genes/view_gene_symbol/<gene_symbol>/<genome_build_name>",
+    "variantopedia/a<int:allele_id>",
+    "variantopedia/view_allele/<int:allele_id>",
+    "variantopedia/view_variant/<int:variant_id>",
+    "variantopedia/view_variant/<int:variant_id>/<genome_build_name>",
 }
 
 _PLACEHOLDERS = ("1", "x", ".json", str(uuid.UUID(int=1)))

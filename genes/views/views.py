@@ -31,7 +31,7 @@ from genes.forms import (
 )
 from genes.gene_matching import GeneSymbolMatcher
 from genes.gene_symbol_matching import GENE_NAME_EXAMPLES, explain_gene_names
-from genes.gene_symbol_view_info import GeneSymbolViewInfo
+from genes.gene_symbol_view_info import GeneSymbolViewInfo, VisitorGeneSymbolViewInfo
 from genes.graphs.gene_list_chromosome_graph import GeneListChromosomeGraph
 from genes.hgvs import HGVSMatcher
 from genes.models import (
@@ -54,7 +54,8 @@ from genes.sample_gene_lists import get_sample_gene_list_cards
 from genes.serializers import SampleGeneListSerializer
 from library.constants import HOUR_SECS, WEEK_SECS
 from library.django_utils import add_save_message, get_field_counts
-from library.django_utils.shared_page_cache import shared_page_cache
+from library.django_utils.shared_page_cache import shared_page_cache, visitor_page_cache
+from library.django_utils.view_utils import is_visitor, public_fragment, public_page
 from library.utils import LazyAttribute, full_class_name
 from library.utils.text_utils import clean_string
 from snpdb.genome_build_manager import GenomeBuildManager
@@ -164,15 +165,19 @@ def export_classifications_gene_symbol(request, gene_symbol: str, genome_build_n
     ).serve()
 
 
+@public_page("gene")
+@visitor_page_cache()
 def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str] = None):
-
-    view_info = GeneSymbolViewInfo(
-        gene_symbol=get_object_or_404(GeneSymbol, pk=gene_symbol),
-        desired_genome_build=GenomeBuildManager.get_current_genome_build(),
-        user=request.user)
-
-    for warning in view_info.warnings():
-        messages.add_message(request, messages.WARNING, warning)
+    gene_symbol_obj = get_object_or_404(GeneSymbol, pk=gene_symbol)
+    genome_build = GenomeBuildManager.get_current_genome_build()
+    visitor = is_visitor(request)
+    if visitor:
+        view_info = VisitorGeneSymbolViewInfo(gene_symbol_obj, genome_build)
+    else:
+        view_info = GeneSymbolViewInfo(gene_symbol=gene_symbol_obj, desired_genome_build=genome_build,
+                                       user=request.user)
+        for warning in view_info.warnings():
+            messages.add_message(request, messages.WARNING, warning)
 
     context = LazyAttribute.lazy_context(
         view_info,
@@ -205,7 +210,9 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
             "unmatched_classifications_title"
         ]
     )
-    context["show_wiki"] = settings.VIEW_GENE_WIKI
+    context["visitor"] = visitor
+    context["visitor_warnings"] = view_info.warnings() if visitor else []  # messages are kept in a visitor's cookie
+    context["show_wiki"] = settings.VIEW_GENE_WIKI and not visitor
     context["show_annotation"] = settings.VARIANT_DETAILS_SHOW_ANNOTATION
     context["gene_symbol_page_data"] = _gene_symbol_page_data(view_info)
 
@@ -386,12 +393,23 @@ def gene_symbol_info_tab(request, gene_symbol, tool_tips):
 
     # We pass tool tips and don't use user/build so that it can be globally cached
     tool_tips = tool_tips == "True"
-    view_info = GeneSymbolViewInfo(
+    return _render_gene_symbol_info_tab(request, GeneSymbolViewInfo(
         gene_symbol=get_object_or_404(GeneSymbol, pk=gene_symbol),
         desired_genome_build=None,
         user=None,
-        tool_tips=tool_tips)
+        tool_tips=tool_tips))
 
+
+@public_fragment("variant")
+@visitor_page_cache()
+def public_gene_symbol_info_tab(request, gene_symbol):
+    """ gene_symbol_info_tab for the variant page a visitor sees """
+    return _render_gene_symbol_info_tab(request, VisitorGeneSymbolViewInfo(
+        gene_symbol=get_object_or_404(GeneSymbol, pk=gene_symbol),
+        desired_genome_build=None))
+
+
+def _render_gene_symbol_info_tab(request, view_info: GeneSymbolViewInfo):
     context = LazyAttribute.lazy_context(
         view_info,
         [
@@ -403,6 +421,7 @@ def gene_symbol_info_tab(request, gene_symbol, tool_tips):
             "panel_app_servers",
         ]
     )
+    context["visitor"] = isinstance(view_info, VisitorGeneSymbolViewInfo)
     return render(request, 'genes/gene_symbol_info_tab.html', context=context)
 
 

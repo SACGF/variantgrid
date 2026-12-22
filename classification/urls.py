@@ -20,6 +20,7 @@ from classification.views.classification_export_view import ClassificationApiExp
 from classification.views.classification_grouping_datatables import (
     ClassificationGroupingColumns,
     ClassificationGroupingCountsView,
+    PublicClassificationGroupingColumns,
 )
 from classification.views.classification_overlaps_vus_view import (
     view_overlaps_vus,
@@ -110,6 +111,7 @@ from classification.views.views_uploaded_classifications_unmapped import (
     view_uploaded_classification_unmapped_validation_detail,
 )
 from library.django_utils import require_superuser
+from library.django_utils.view_utils import public_fragment
 from snpdb.views.datatable_view import DatabaseTableView
 from variantgrid.perm_path import deprecated_path, path
 
@@ -317,6 +319,9 @@ urlpatterns = [
     path('api/classifications/export', ClassificationApiExportView.as_view(), name='classification_export_api'),
     path('api/classifications/datatables/', DatabaseTableView.as_view(column_class=ClassificationColumns), name='classification_datatables'),
     path('api/classification/groups/datatables/', DatabaseTableView.as_view(column_class=ClassificationGroupingColumns), name='classification_grouping_datatables'),
+    path('api/classification/groups/public/datatables/',
+         public_fragment("gene", "variant")(DatabaseTableView.as_view(column_class=PublicClassificationGroupingColumns)),
+         name='public_classification_grouping_datatables'),
     path('api/classification/groups/counts/', ClassificationGroupingCountsView.as_view(), name='classification_grouping_counts'),
 
     path('api/classifications/gene_counts/<lab_id>', LabGeneClassificationCountsView.as_view(),

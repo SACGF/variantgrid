@@ -1,6 +1,6 @@
 <span class="ontology-term">
 {% if term %}
-    {% if show_link %}<a href="{{ term.best_url }}" class="hover-link">{% endif %}
+    {% if show_link %}<a href="{{ url }}" class="hover-link">{% endif %}
     {% if is_gene %}
         <span class="gene-symbol">{{ term.name }}</span>
     {% else %}
@@ -10,7 +10,7 @@
     {% if term.is_obsolete %}<span><i class="fas fa-exclamation-triangle text-warning hover-detail mx-1" title="{{ term.warning_text }}"></i></span>{% endif %}
     {% if spaced %}<br/>{% endif %}
     {% if term.moved_to %}<span class="text-muted" title="MOVED TO {{ term.moved_to }}">Moved</span>{% endif %}
-    {% if not is_gene %}<span class="term-name">{{ term.name }}</span>{% endif %}
+    {% if show_name and not is_gene %}<span class="term-name">{{ term.name }}</span>{% endif %}
 {% else %}
     <span class="free-text">{{ text }}</span>
 {% endif %}

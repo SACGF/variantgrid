@@ -20,6 +20,7 @@ from annotation.models.models_gene_annotation import (
     DBNSFPGeneAnnotation,
     DBNSFPGeneAnnotationVersion,
 )
+from annotation.source_terms import DBNSFP, OMIM
 from classification.models import ClassificationModification
 from classification.models.classification_utils import classification_gene_symbol_filter
 from genes.enums import AnnotationConsortium
@@ -43,6 +44,7 @@ from snpdb.models.models_genome import Contig, Cytoband, GenomeBuild
 from snpdb.models.models_user_settings import UserSettings
 from snpdb.serializers import ContigSerializer, CytobandSerializer
 from snpdb.variant_queries import get_has_classifications_q, get_variant_queryset_for_gene_symbol
+from variantopedia.public_access import public_gene_variants
 
 
 def _get_omim_and_hpo_for_gene_symbol(gene_symbol: GeneSymbol) -> list[tuple[OntologyTerm, list[OntologyTerm]]]:
@@ -375,3 +377,66 @@ class GeneSymbolViewInfo:
 
     def show_hotspot_graph(self) -> bool:
         return settings.VIEW_GENE_HOTSPOT_GRAPH and self.has_variants.has_observed_variants
+
+
+class VisitorGeneSymbolViewInfo(GeneSymbolViewInfo):
+    """ What a visitor without a login sees of a gene (#1360): reference data whose source's terms allow it, and
+        only variants and classifications that are public (variantopedia/public_access.py) """
+
+    def __init__(self, gene_symbol: GeneSymbol, desired_genome_build: GenomeBuild):
+        super().__init__(gene_symbol, desired_genome_build, user=None, tool_tips=True)
+
+    @cached_property
+    def dbnsfp_gene_annotation(self) -> Optional[DBNSFPGeneAnnotation]:
+        return super().dbnsfp_gene_annotation if DBNSFP.anonymous else None
+
+    @cached_property
+    def omim_and_hpo_for_gene(self) -> list[tuple[OntologyTerm, list[OntologyTerm]]]:
+        return super().omim_and_hpo_for_gene if OMIM.anonymous else []
+
+    def panel_app_servers(self) -> Iterable[PanelAppServer]:
+        """ The evidence is requested from PanelApp's server as the page is viewed """
+        return []
+
+    @cached_property
+    def has_variants(self) -> HasVariants:
+        """ Doesn't say whether private samples, classifications or tags have variants in the gene """
+        has_classified_variants = has_clinvar_variants = False
+        if self.gene_version:
+            annotation_version = AnnotationVersion.latest(self.genome_build)
+            gene_variant_qs = get_variant_queryset_for_gene_symbol(self.gene_symbol, annotation_version)
+            has_classified_variants = public_gene_variants(gene_variant_qs, annotation_version,
+                                                           clinvar=False).exists()
+            if clinvar_version := annotation_version.clinvar_version:
+                has_clinvar_variants = gene_variant_qs.filter(clinvar__version=clinvar_version).exists()
+        return HasVariants(has_tagged_variants=False, has_observed_variants=False,
+                           has_classified_variants=has_classified_variants,
+                           has_clinvar_variants=has_clinvar_variants)
+
+    @property
+    def has_gene_coverage(self) -> bool:
+        return False
+
+    @property
+    def has_samples_in_other_builds(self) -> bool:
+        return False
+
+    @property
+    def gene_in_gene_lists(self) -> bool:
+        return False
+
+    @cached_property
+    def ideogram_data(self) -> Optional[dict]:
+        """ The contig page its bands link to needs a login """
+        ideogram_data = super().ideogram_data
+        return {**ideogram_data, "contigUrl": None} if ideogram_data else None
+
+    @property
+    def unmatched_classifications(self) -> list[ClassificationModification]:
+        return []
+
+    def show_classifications_hotspot_graph(self) -> bool:
+        return False
+
+    def show_hotspot_graph(self) -> bool:
+        return False

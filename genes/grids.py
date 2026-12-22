@@ -20,8 +20,10 @@ from django.db.models import (
 from django.db.models.functions import Round
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
+from django.urls import reverse
 
 from analysis.models import VariantTag
+from annotation.enums.annotation_enums import ClinVarReviewStatus
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_gene_annotation import GeneAnnotationVersion
 from annotation.models.models_version import InvalidAnnotationVersionError, VariantAnnotationVersion
@@ -41,16 +43,26 @@ from genes.models import (
     TranscriptVersion,
 )
 from genes.sample_gene_lists import get_sample_gene_coverage
-from library.utils import pretty_label
+from library.utils import JsonDataType, pretty_label
 from snpdb.enums import ImportStatus
 from snpdb.grids import AbstractVariantGrid, get_standard_overrides
 from snpdb.models import Q, VariantGridColumn
 from snpdb.models.models_genome import Contig, GenomeBuild
+from snpdb.models.models_variant import Variant
+from snpdb.utils import get_genome_build_or_404
 from snpdb.variant_queries import (
     get_variant_queryset_for_gene_symbol,
     variant_qs_filter_has_internal_data,
 )
-from snpdb.views.datatable_view import CellData, DatatableConfig, RichColumn, SortOrder
+from snpdb.views.datatable_view import (
+    CellData,
+    DatatableConfig,
+    RichColumn,
+    SortOrder,
+    VisitorDatatableMixin,
+)
+from uicore.templatetags.js_tags import format_unit_as_percent
+from variantopedia.public_access import public_gene_variants
 
 
 class GeneListColumns(DatatableConfig[GeneList]):
@@ -268,6 +280,56 @@ class GeneSymbolVariantsGrid(AbstractVariantGrid):
         if q_list:
             q = reduce(operator.and_, q_list)
         return q
+
+
+class PublicGeneSymbolVariantsColumns(VisitorDatatableMixin, DatatableConfig[Variant]):
+    """ The variants of a gene a visitor without a login sees (#1360): those in ClinVar or publicly classified. Its
+        columns are fixed and every source's terms allow showing them (annotation/source_terms.py). It has no filter
+        builder, tags or sample counts, which could be used to find out about variants it doesn't list """
+
+    def __init__(self, request: HttpRequest):
+        super().__init__(request)
+        self.gene_symbol = get_object_or_404(GeneSymbol, pk=self.get_query_param("gene_symbol"))
+        self.genome_build = get_genome_build_or_404(self.get_query_param("genome_build_name"))
+        self.annotation_version = AnnotationVersion.latest(self.genome_build)
+        self.rich_columns = [
+            RichColumn(key="id", label="Variant", renderer=self.render_variant, client_renderer="TableFormat.linkUrl",
+                       orderable=True, sort_keys=["locus__position"], default_sort=SortOrder.ASC,
+                       extra_columns=["locus__contig__name", "locus__position", "locus__ref__seq", "alt__seq",
+                                      "svlen"]),
+            RichColumn(key="variantannotation__hgvs_c", label="c.HGVS", orderable=True),
+            RichColumn(key="variantannotation__hgvs_p", label="p.HGVS", orderable=True),
+            RichColumn(key="variantannotation__consequence", label="Consequence", orderable=True,
+                       renderer=self.render_words),
+            RichColumn(key="variantannotation__gnomad_af", label="gnomAD AF", orderable=True,
+                       renderer=self.render_frequency),
+            RichColumn(key="clinvar__clinical_significance", label="ClinVar", orderable=True,
+                       sort_keys=["clinvar__highest_pathogenicity"], renderer=self.render_words),
+            RichColumn(key="clinvar__review_status", label="ClinVar stars", renderer=self.render_stars),
+        ]
+
+    def render_variant(self, row: CellData) -> JsonDataType:
+        text = Variant.format_tuple(row["locus__contig__name"], row["locus__position"], row["locus__ref__seq"],
+                                    row["alt__seq"], row["svlen"], abbreviate=True)
+        return {"text": text, "url": reverse("view_variant_genome_build",
+                                             kwargs={"variant_id": row["id"],
+                                                     "genome_build_name": self.genome_build.name})}
+
+    @staticmethod
+    def render_words(row: CellData) -> JsonDataType:
+        return (row.value or "").replace("_", " ").replace("&", ", ")
+
+    @staticmethod
+    def render_frequency(row: CellData) -> JsonDataType:
+        return "" if row.value is None else format_unit_as_percent(row.value)
+
+    @staticmethod
+    def render_stars(row: CellData) -> JsonDataType:
+        return ClinVarReviewStatus(row.value).stars() if row.value else None
+
+    def get_initial_queryset(self) -> QuerySet[Variant]:
+        genes_qs = get_variant_queryset_for_gene_symbol(self.gene_symbol, self.annotation_version)
+        return public_gene_variants(genes_qs, self.annotation_version)
 
 
 def _gene_field_path(variant_column: str) -> str:

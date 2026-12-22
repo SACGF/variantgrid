@@ -17,9 +17,11 @@ from typing import Optional
 from django.conf import settings
 from django.contrib.messages import get_messages
 from django.http import HttpRequest
+from django.shortcuts import resolve_url
 from django.template.loader import render_to_string
 from django.urls import reverse
 
+from library.django_utils import public_pages_enabled
 from snpdb.models.models import SiteMessage, UserAwards
 from uicore.menus import MenuItem, current_menu, get_menus
 from user_messages.models import inbox_count_for
@@ -51,7 +53,7 @@ class MenuHtml:
 class PageFrame:
     menu_main_html: str
     menu_sub_html: str
-    user_html: str  # inbox link and username / avatar title, '' for anonymous
+    user_html: str  # inbox link and username / avatar title; for anonymous, sign in where there are public pages
     username: str  # '' for anonymous
     site_messages_html: str
     messages_html: str  # Django messages, consumed by this request
@@ -136,4 +138,9 @@ def get_page_frame(request: HttpRequest, url_name: Optional[str]) -> PageFrame:
         frame.site_messages_html = render_to_string("uicore/site_messages/site_messages.html",
                                                      {'site_messages': SiteMessage.get_site_messages()})
         frame.rollbar_person = {'id': user.pk, 'username': user.username, 'email': user.email}
+    elif public_pages_enabled():
+        frame.user_html = render_to_string("uicore/page/navbar_visitor.html",
+                                           {'login_url': resolve_url(settings.LOGIN_URL),
+                                            'show_data_sources': settings.PUBLIC_PAGES["annotation"],
+                                            'registration_open': getattr(settings, "REGISTRATION_OPEN", False)})
     return frame
