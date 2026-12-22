@@ -5,7 +5,7 @@
     the karyotype Sample.ploidy borrows from another sample of the same extraction, so a small variant VCF and the
     ploidy VCF from the same DNA are compared rather than made to agree.
 
-    Entry point: PatientSexCheck.for_patient, shown by the patient_sex_check template tag (snpdb/templatetags/model_tags.py)
+    Entry point: PatientSexCheck.for_patient, shown by the patient_sex_check template tag (patients/templatetags/patient_tags.py)
     on the patient and sample pages and in the Duo / Trio / Quad wizard.
 """
 from dataclasses import dataclass, field
