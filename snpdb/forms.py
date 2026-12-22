@@ -61,6 +61,7 @@ from snpdb.sample_file_path import PATTERN_KEYS, validate_sample_file_path_patte
 from snpdb.tag_operations import get_case_collision
 from uicore.utils.form_helpers import FormHelperHelper, form_helper_horizontal
 from variantgrid.perm_path import get_visible_url_names
+from variantgrid.tips import get_tips
 
 
 class BaseForm(forms.BaseForm):
@@ -534,7 +535,8 @@ class SettingsFormFeatures:
 
     @cached_property
     def tips_enabled(self) -> bool:
-        return settings.TIPS_ENABLED
+        """ Any tip applies to this deployment (TIPS_ENABLED, and not all filtered out by URL/setting) """
+        return bool(get_tips())
 
     @cached_property
     def reanalysis_new_annotation_enabled(self) -> bool:
