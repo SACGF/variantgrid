@@ -4,6 +4,7 @@ eventlog/middleware.py:PublicPageViewsMiddleware records, summarised for the sta
 (eventlog/views.py:anonymous_usage), and most_viewed_public_objects, the counts the public pages hot set ranks by.
 """
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cached_property
@@ -22,8 +23,9 @@ CRAWLER_USER_AGENT = re.compile(
     re.IGNORECASE)
 
 SEARCH_VIEW_NAME = "variantopedia:search"
-GENE_SYMBOL_VIEW_NAME = "genes:view_gene_symbol"
-ALLELE_VIEW_NAME = "variantopedia:view_allele"
+# Each page answers at its citable URL (#3045) as well as the app's own
+GENE_VIEW_NAMES = ("gene:citable_gene", "genes:view_gene_symbol")
+ALLELE_VIEW_NAMES = ("variant:citable_variant", "variantopedia:view_allele")
 
 
 def is_crawler(user_agent: Optional[str]) -> bool:
@@ -34,12 +36,12 @@ def anonymous_views(days: int) -> QuerySet[ViewEvent]:
     return ViewEvent.objects.filter(user__isnull=True, created__gte=now() - timedelta(days=days))
 
 
-def most_viewed_public_objects(view_name: str, arg: str, days: int = 90, limit: int = 100) -> list[tuple[Any, int]]:
+def most_viewed_public_objects(view_names: Iterable[str], arg: str, days: int = 90, limit: int = 100) -> list[tuple[Any, int]]:
     """ The values of one URL argument that anonymous visitors opened most, most viewed first:
-        ("genes:view_gene_symbol", "gene_symbol") gives gene symbols, ("variantopedia:view_allele", "allele_id")
-        allele pks. view_name is "<first path segment>:<url name>", as the page-view middleware records it """
+        (GENE_VIEW_NAMES, "gene_symbol") gives gene symbols, (ALLELE_VIEW_NAMES, "allele_id") allele pks.
+        A view name is "<first path segment>:<url name>", as the page-view middleware records it """
     arg_field = f"args__{arg}"
-    qs = anonymous_views(days).filter(view_name=view_name, **{f"{arg_field}__isnull": False})
+    qs = anonymous_views(days).filter(view_name__in=view_names, **{f"{arg_field}__isnull": False})
     qs = qs.values_list(arg_field).annotate(views=Count("pk")).order_by("-views", arg_field)
     return list(qs[:limit])
 
@@ -73,7 +75,7 @@ class AnonymousUsage:
             views=Count("pk"),
             landings=Count("pk", filter=self.landing_q),
             searches=Count("pk", filter=Q(view_name=SEARCH_VIEW_NAME) & ~Q(args__search="")),
-            gene_variant_views=Count("pk", filter=Q(view_name__in=[GENE_SYMBOL_VIEW_NAME, ALLELE_VIEW_NAME])),
+            gene_variant_views=Count("pk", filter=Q(view_name__in=GENE_VIEW_NAMES + ALLELE_VIEW_NAMES)),
         )
         registrations = User.objects.filter(date_joined__gte=now() - timedelta(days=self.days)).count()
         return [
@@ -107,8 +109,8 @@ class AnonymousUsage:
 
     @cached_property
     def top_gene_symbols(self) -> list[tuple[Any, int]]:
-        return most_viewed_public_objects(GENE_SYMBOL_VIEW_NAME, "gene_symbol", days=self.days, limit=20)
+        return most_viewed_public_objects(GENE_VIEW_NAMES, "gene_symbol", days=self.days, limit=20)
 
     @cached_property
     def top_alleles(self) -> list[tuple[Any, int]]:
-        return most_viewed_public_objects(ALLELE_VIEW_NAME, "allele_id", days=self.days, limit=20)
+        return most_viewed_public_objects(ALLELE_VIEW_NAMES, "allele_id", days=self.days, limit=20)

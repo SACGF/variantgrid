@@ -60,11 +60,11 @@ class PublicHotSetTest(TestCase):
         gpt_rules, all_rules = robots.split("User-agent: *")
         self.assertIn("User-agent: GPTBot\nDisallow: /", gpt_rules)
         allowed = {line.removeprefix("Allow: ") for line in all_rules.splitlines() if line.startswith("Allow: ")}
-        self.assertEqual(allowed, {"/accounts/login/", "/$", "/genes/view_gene_symbol/HOTCLINVAR$"})
+        self.assertEqual(allowed, {"/accounts/login/", "/$", "/gene/HOTCLINVAR$"})
         self.assertIn("Disallow: /", all_rules)
 
         sitemap = self.client.get("/sitemap.xml").content.decode()
-        self.assertIn("/genes/view_gene_symbol/HOTCLINVAR</loc>", sitemap)
+        self.assertIn("/gene/HOTCLINVAR</loc>", sitemap)
         self.assertNotIn("HOTLESS", sitemap)
 
     @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
@@ -119,7 +119,7 @@ class PublicHotSetTest(TestCase):
         self._count_clinvar(HOTCLINVAR=3)
         with self.settings(PUBLIC_PAGES=GENE_PAGES_ON):
             update_public_hot_set()
-            self.assertEqual(robots_header("/genes/view_gene_symbol/HOTCLINVAR"), "nofollow")
-            self.assertEqual(robots_header("/genes/view_gene_symbol/HOTLESS"), "noindex, nofollow")
+            self.assertEqual(robots_header("/gene/HOTCLINVAR"), "nofollow")
+            self.assertEqual(robots_header("/gene/HOTLESS"), "noindex, nofollow")
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF):
-            self.assertIsNone(robots_header("/genes/view_gene_symbol/HOTLESS"))
+            self.assertIsNone(robots_header("/gene/HOTLESS"))

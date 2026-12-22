@@ -76,6 +76,7 @@ from variantopedia.interesting_nearby import (
     get_nearby_qs,
     get_nearby_summaries,
 )
+from variantopedia.page_metadata import variant_page_metadata
 from variantopedia.public_access import public_observations, withhold_annotation
 from variantopedia.variant_types import (
     get_display_examples,
@@ -552,6 +553,9 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
     }
     if extra_context:
         context.update(extra_context)
+    if context.get("view_variant"):  # the page, rather than the analysis' variant details tab
+        context["page_metadata"] = variant_page_metadata(variant, annotation_version, context["variant_short_label"],
+                                                         variant_annotation, hgvs_g)
     return render(request, template, context)
 
 

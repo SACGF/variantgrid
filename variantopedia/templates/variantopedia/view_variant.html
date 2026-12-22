@@ -16,7 +16,7 @@
     </script>
 {% endblock %}
 
-{% block title %}{{ variant_short_label }}{% endblock %}
+{% block title %}{{ page_metadata.title|default:variant_short_label }}{% endblock %}
 
 {% block content %}
     {% if in_multiple_genome_builds %}
@@ -24,4 +24,5 @@
     {% endif %}
 
 	{% include "variantopedia/variant_details.html" %}
+    {% include "variantopedia/tags/cite_page.html" %}
 {% endblock content %}

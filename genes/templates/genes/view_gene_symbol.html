@@ -14,7 +14,7 @@
 {% load gnomad_gene_constraint_tags %}
 {% load settings_tags %}
 {% load classification_tags %}
-{% block title %}{{ gene_symbol }}{% endblock title %}
+{% block title %}{{ page_metadata.title|default:gene_symbol }}{% endblock title %}
 
 {% block head %}
     {% if not visitor %}{% render_tag_styles_and_formatter %}{% endif %}
@@ -442,5 +442,6 @@
 
         <div id='qc-gene-coverage-graph-container'></div>
 	</div>
+    {% include "variantopedia/tags/cite_page.html" %}
 
 {% endblock content %}
