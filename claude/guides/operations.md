@@ -255,6 +255,26 @@ and many more variants and samples.
 - **`EXPLAIN` on real data is what this box uniquely offers**: `manage.py profile_analysis_nodes --analysis <id> --rerun --explain`
   for analysis nodes; for anything else, `queryset.explain()` in `manage.py shell` inside a read-only transaction.
 
+## Rate limits <a id="rate-limits"></a>
+
+Requests without a login are limited in two places (#3041); a logged-in user and an authenticated API client never are.
+
+- **DRF**: `REST_FRAMEWORK`'s `DEFAULT_THROTTLE_CLASSES` is `snpdb/api_throttle.py:ClientAddressAnonRateThrottle`, at
+  `DEFAULT_THROTTLE_RATES['anon']` (60/minute) per client address, counted in the default (Redis) cache. Only requests DRF
+  could not authenticate count: the public endpoints (Beacon, MME, capabilities, evidence keys). A token, session or
+  Keycloak caller is authenticated first and skipped, so Shariant's lab upload and sync tools are unaffected; MME peers
+  authenticate by their own header, not DRF, so they count as anonymous. The address is the one axes uses
+  (`AXES_IPWARE_META_PRECEDENCE_ORDER`, nginx's `X-Real-IP`): DRF's own `REMOTE_ADDR` is the proxy's behind nginx, which
+  would put every anonymous caller in one bucket. The suite runs unlimited (`None`), as it runs without axes.
+  A throttled API call gets DRF's JSON 429 with `Retry-After`.
+- **nginx**: `config/nginx.conf` is the reference. `limit_req` keys requests without Django's `sessionid` cookie by
+  address in `anon_requests` (1 r/s, burst 30, enough for a page and its ajax calls) and those with one in
+  `session_requests` (20 r/s, burst 100), so a made-up cookie buys a higher limit, not none. A refused page answers 429
+  with `variantgrid/static_files/default_static/error_pages/429.html`, which offers sign-in. The rates, bursts and zone
+  sizes are per-deployment numbers in that file, not settings. `proxy_cache public_pages` stores only cookieless GETs
+  whose response sends `Cache-Control: max-age` (or `Expires`) and no `Set-Cookie`, so Django opts a page in;
+  nothing sends that yet, so until a public page does, the cache stores nothing.
+
 ## Testing pipeline
 
 CI (`.github/workflows/django-tests.yml`) runs the suite with `--parallel 4 --keepdb` against Postgres 16 and Redis

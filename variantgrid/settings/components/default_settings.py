@@ -959,7 +959,12 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
-    'EXCEPTION_HANDLER': 'rollbar.contrib.django_rest_framework.post_exception_handler'
+    'EXCEPTION_HANDLER': 'rollbar.contrib.django_rest_framework.post_exception_handler',
+    # Counts only unauthenticated requests: the public endpoints (Beacon, MME, capabilities, evidence keys).
+    # Authenticated API clients are never throttled (#3041)
+    'DEFAULT_THROTTLE_CLASSES': ['snpdb.api_throttle.ClientAddressAnonRateThrottle'],
+    # None is unlimited: the test suite makes many anonymous requests within a minute, as axes is off for the same reason
+    'DEFAULT_THROTTLE_RATES': {'anon': None if UNIT_TEST else '60/minute'},
     #    'PAGE_SIZE': 10,
     #    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.LimitOffsetPagination',
 }
