@@ -338,7 +338,7 @@ class OverlapServices:
             partially_triaged = False
             # now while there are pending, if there are others that have already done something
             # they get changed into waiting on others
-            for not_pending in reviewed_will_discuss + reviewed_confident + reviewed_complex:
+            for not_pending in reviewed_will_discuss + reviewed_confident + reviewed_complex + reviewed_will_change:
                 not_pending.next_step = TriageNextStep.AWAITING_OTHER_LAB
                 partially_triaged = True
 
