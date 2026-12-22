@@ -120,8 +120,10 @@ Genotypes are not stored per sample. `snpdb/models/models_cohort.py:CohortGenoty
 variant) with the samples packed into parallel arrays and a one-character-per-sample `samples_zygosity` string, indexed
 by `CohortSample.cohort_genotype_packed_field_index`. Every VCF gets an automatic Cohort; custom cohorts pick samples
 across VCFs. `snpdb/tasks/cohort_genotype_tasks.py:cohort_genotype_task` builds the rows with raw SQL
-(`snpdb/tasks/cohort_genotype_tasks.py:_get_insert_cohort_genotype_sql`): for each sample it left-joins that sample's own
-VCF-cohort partition and concatenates `coalesce(partition.col[i], empty)` per packed column. A custom cohort whose
+(`snpdb/tasks/cohort_genotype_tasks.py:_get_insert_cohort_genotype_sql`): it left-joins the partitions of each sample's
+VCF cohort and concatenates `coalesce(partition.col[i], empty)` per packed column. The VCFs can hold one variant in
+different partitions, so each variant is merged into one row first, which goes in common only if no VCF holds it
+elsewhere (#3085). Both partitions are written by one statement, so they come from one snapshot. A custom cohort whose
 samples all sit inside one VCF cohort becomes a sub-cohort sharing the parent's packing instead
 (`snpdb/tasks/cohort_genotype_tasks.py:create_cohort_genotype_and_launch_task`).
 
