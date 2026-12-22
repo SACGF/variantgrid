@@ -1,5 +1,8 @@
 import logging
 
+from django.utils import timezone
+
+from annotation.clinvar_gene_counts import count_clinvar_genes_if_ready
 from annotation.models.models_clinvar import ClinVarVersion
 from annotation.vcf_files.import_clinvar_vcf import check_can_import_clinvar, import_clinvar_vcf
 from upload.models import UploadedClinVarVersion
@@ -29,6 +32,9 @@ class ImportCreateVersionForClinVarVCFTask(ImportVCFStepTask):
             logging.info("Version already exists, deleting previous annotation")
             clinvar_version.delete_related_objects()
             clinvar_version.create_partition()  # Put it back...
+            clinvar_version.clinvargenecount_set.all().delete()
+            clinvar_version.import_finished = None
+            clinvar_version.save()
 
         UploadedClinVarVersion.objects.get_or_create(file_upload=upload_step.file_upload,
                                                      clinvar_version=clinvar_version)
@@ -46,6 +52,11 @@ class ImportClinVarSuccessTask(ImportVCFStepTask):
 
     def process_items(self, upload_step):
         # Cohort stats referencing the old ClinVar version are recomputed lazily when next read
+        clinvar_version = ClinVarVersion.objects.get(sha256_hash=upload_step.file_upload.sha256_hash)
+        clinvar_version.import_finished = timezone.now()
+        clinvar_version.save()
+        # Variants new in this version are usually still being annotated - then it's counted when they're done
+        count_clinvar_genes_if_ready(clinvar_version.genome_build)
         return 0
 
 

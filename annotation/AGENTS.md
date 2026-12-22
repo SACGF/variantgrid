@@ -184,6 +184,9 @@ Gotchas:
   as gnomAD-SV mixes '4.6e-05' and '0.006085' notation and string order puts the rarest record last.
 - Reading a data-file VCF back to rewrite a column: cyvcf2 parses Float INFO through float32 ('4.6e-05' comes back as
   4.600000102072954e-05), so take the value off the raw INFO text (str(record)) to store what VEP's own pass-through would.
+- Per-gene ClinVar counts (`annotation/models/models_clinvar.py:ClinVarGeneCount`, #1565) are written once per ClinVarVersion, when its import has
+  finished and its variants are annotated (`annotation/clinvar_gene_counts.py:count_clinvar_genes_if_ready`): read them rather than aggregating
+  ClinVar per gene.
 - Cohort stats are counted in SQL (annotation/tasks/calculate_sample_stats.py:_count_cohort_stats, #2283): rows are
   grouped by (samples_zygosity, flag bits) into an ON COMMIT DROP temp table, so it only works inside
   calculate_cohort_stats' locked transaction. Python folds the grouped rows onto the counter fields.

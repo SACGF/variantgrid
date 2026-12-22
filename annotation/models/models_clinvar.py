@@ -22,6 +22,7 @@ from annotation.enums import ClinVarOncogenicity, ClinVarReviewStatus
 from annotation.models.models_citations import Citation, CitationFetchRequest, CitationFetchResponse
 from annotation.models.models_version import SubVersionPartition
 from annotation.utils.clinvar_constants import CLINVAR_REVIEW_EXPERT_PANEL_STARS_VALUE
+from genes.models import Gene
 from library.django_utils.data_archive_mixin import DataArchiveMixin
 from library.utils import first
 from snpdb.enums import AlleleOriginBucket, SomaticClinicalSignificance
@@ -38,6 +39,7 @@ class ClinVarVersion(DataArchiveMixin, SubVersionPartition):
     filename = models.TextField()
     sha256_hash = models.TextField()
     genome_build = models.ForeignKey(GenomeBuild, on_delete=CASCADE)
+    import_finished = models.DateTimeField(null=True, blank=True)  # All its ClinVar rows are in
 
     @staticmethod
     def get_annotation_date_from_filename(filename) -> datetime:
@@ -66,6 +68,22 @@ class ClinVarVersion(DataArchiveMixin, SubVersionPartition):
 @receiver(pre_delete, sender=ClinVarVersion)
 def clinvar_version_pre_delete_handler(sender, instance, **kwargs):  # pylint: disable=unused-argument
     instance.delete_related_objects()
+
+
+class ClinVarGeneCount(models.Model):
+    """ How many of a ClinVarVersion's variants are in each gene, by germline classification (#1565). Counted once per
+        version by annotation/clinvar_gene_counts.py; genes with none of these classifications have no row """
+    clinvar_version = models.ForeignKey(ClinVarVersion, on_delete=CASCADE)
+    gene = models.ForeignKey(Gene, on_delete=CASCADE)
+    pathogenic = models.IntegerField(default=0)  # Pathogenic / likely pathogenic
+    uncertain = models.IntegerField(default=0)
+    benign = models.IntegerField(default=0)  # Benign / likely benign
+
+    class Meta:
+        unique_together = ("clinvar_version", "gene")
+
+    def __str__(self):
+        return f"{self.gene_id}: P/LP={self.pathogenic}, VUS={self.uncertain}, B/LB={self.benign}"
 
 
 class ClinVar(models.Model):

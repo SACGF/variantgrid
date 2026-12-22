@@ -7,14 +7,14 @@ from functools import cached_property, reduce
 from typing import Optional, Union
 
 from django.conf import settings
-from django.db.models import QuerySet
+from django.db.models import Exists, OuterRef, QuerySet, Sum
 from django.db.models.query_utils import Q
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import urlencode
 
 from analysis.models import VariantTag
-from annotation.models import Citation
+from annotation.models import Citation, ClinVarGeneCount, ClinVarVersion
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_gene_annotation import (
     DBNSFPGeneAnnotation,
@@ -156,6 +156,19 @@ class GeneSymbolViewInfo:
     @cached_property
     def gene_constraint(self) -> Optional[GnomADGeneConstraint]:
         return GnomADGeneConstraint.objects.filter(gene_symbol=self.gene_symbol).order_by("-mane_select").first()
+
+    @cached_property
+    def clinvar_gene_count(self) -> Optional[dict]:
+        """ Summed over the symbol's genes, from the latest ClinVar version counted for the page's build """
+        has_counts = Exists(ClinVarGeneCount.objects.filter(clinvar_version=OuterRef("pk")))
+        counted_versions = ClinVarVersion.objects.filter(has_counts, genome_build=self.genome_build)
+        clinvar_version = counted_versions.order_by("annotation_date").last()
+        gene_counts = ClinVarGeneCount.objects.filter(clinvar_version=clinvar_version,
+                                                      gene__in=self.gene_symbol.genes)
+        totals = gene_counts.aggregate(pathogenic=Sum("pathogenic"), uncertain=Sum("uncertain"), benign=Sum("benign"))
+        if totals["pathogenic"] is None:  # No rows
+            return None
+        return {"clinvar_version": clinvar_version, **totals}
 
     @cached_property
     def gene_summary(self) -> Optional[str]:
