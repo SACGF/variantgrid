@@ -3,7 +3,7 @@ import logging
 from django.utils import timezone
 
 from annotation.clinvar_gene_counts import count_clinvar_genes_if_ready
-from annotation.models.models_clinvar import ClinVarVersion
+from annotation.models.models_clinvar import ClinVarVersion, clinvar_import_complete_signal
 from annotation.vcf_files.import_clinvar_vcf import check_can_import_clinvar, import_clinvar_vcf
 from upload.models import UploadedClinVarVersion
 from upload.tasks.vcf.import_vcf_step_task import ImportVCFStepTask
@@ -55,6 +55,7 @@ class ImportClinVarSuccessTask(ImportVCFStepTask):
         clinvar_version = ClinVarVersion.objects.get(sha256_hash=upload_step.file_upload.sha256_hash)
         clinvar_version.import_finished = timezone.now()
         clinvar_version.save()
+        clinvar_import_complete_signal.send(sender=ClinVarVersion, clinvar_version=clinvar_version)
         # Variants new in this version are usually still being annotated - then it's counted when they're done
         count_clinvar_genes_if_ready(clinvar_version.genome_build)
         return 0

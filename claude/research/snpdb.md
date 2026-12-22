@@ -137,8 +137,11 @@ Each collection is its own partition table: `snpdb/models/models_cohort.py:Cohor
 A VCF's genotypes are split in two: the UNCOMMON collection and a COMMON one holding variants above
 `CohortGenotypeCommonFilterVersion.gnomad_af_min` in every listed gnomAD version, so a rare-variant filter can skip the
 common partition entirely. `CohortGenotypeCollection.get_annotation_kwargs` only skips it when the analysis's gnomAD
-version is one the partition was built for (#1119, #1582); `snpdb/common_variants.py:get_classified_high_frequency_variants_qs`
-keeps classified common variants out of the common side.
+version is one the partition was built for (#1119, #1582). Common variants that are classified or P/LP in ClinVar stay
+out of the common side (`snpdb/common_variants.py:UNCOMMON_VARIANT_SOURCES`, #2814): each is moved once by
+`snpdb/tasks/cohort_genotype_tasks.py:common_variant_classified_task`, whose `CommonVariantClassified` row also keeps
+later VCF imports from putting it back. The ClinVar ones take minutes to find, so that runs when ClinVar or the active
+annotation version changes (`snpdb/signals/common_variants_clinvar_changed.py`), never per import.
 
 Querying is a `FilteredRelation` on `cohortgenotype` plus a regex on `samples_zygosity`
 (`CohortGenotypeCollection.get_zygosity_q`), inverted with a negative lookahead rather than `~Q()`. The sample-level

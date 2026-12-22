@@ -33,6 +33,8 @@ from snpdb.models import (
 )
 from snpdb.models.models_cached_web_resource import CachedWebResource
 
+clinvar_import_complete_signal = django.dispatch.Signal()  # args: "clinvar_version" - its variants may not be annotated
+
 
 class ClinVarVersion(DataArchiveMixin, SubVersionPartition):
     RECORDS_BASE_TABLE_NAMES = ["annotation_clinvar"]

@@ -1156,7 +1156,7 @@ class PopulationNodeForm(BaseNodeForm):
         fields = ('percent', 'group_operation', 'gnomad_af', 'gnomad_popmax_af',
                   'gnomad_fafmax_faf95_max', 'gnomad_fafmax_faf99_max', 'af_1kg', 'af_uk10k', 'topmed_af',
                   'gnomad_ac_max', 'gnomad_hom_alt_max', 'gnomad_hemi_count_max', 'show_gnomad_filtered', 'zygosity', 'use_internal_counts', 'max_samples',
-                  'internal_percent', 'keep_internally_classified_pathogenic')
+                  'internal_percent', 'keep_internally_classified_pathogenic', 'keep_clinvar_pathogenic')
         widgets = {'gnomad_ac_max': WIDGET_INTEGER_MIN_0,
                    'gnomad_hom_alt_max': WIDGET_INTEGER_MIN_0,
                    'gnomad_hemi_count_max': WIDGET_INTEGER_MIN_0,

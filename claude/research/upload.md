@@ -160,8 +160,8 @@ negative SVLEN on `<DEL>` because Manta writes positive ones, #1245), and holds 
 `BulkGenotypeVCFProcessor.batch_process_check` resolves the accumulated hashes to variant ids in one query, raises the
 pipeline's max variant (`AbstractBulkVCFProcessor.set_max_variant`), and calls `process_cohort_genotypes`, which drops
 duplicate variant ids (a `RMDUP` ModifiedImportedVariant each, since bcftools could not), splits rows into the common and
-rare partitions by the gnomAD AF the preprocess stamped in - except for ids in `_get_uncommon_variant_ids`, variants with
-a classification that must stay findable however common they are - writes a CSV with
+rare partitions by the gnomAD AF the preprocess stamped in - except for ids in `_get_uncommon_variant_ids`, variants
+classified here or P/LP in ClinVar that must stay findable however common they are - writes a CSV with
 `upload/vcf/sql_copy_files.py:write_sql_copy_csv` and creates a child `ImportCohortGenotypeSQLCopyTask` step
 (`upload/tasks/vcf/import_sql_copy_task.py`) to COPY it in. Modified-variant rows go the same way through
 `ImportModifiedImportedVariantSQLCopyTask`. `BulkGenotypeVCFProcessor.check_pipeline_for_failures` re-reads the pipeline
