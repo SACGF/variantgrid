@@ -115,8 +115,8 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('gene_lists', pages=('view_gene_list',)),
         MenuItem('gene_wiki'),
         MenuItem('gene_symbol_matching', title="Symbol Matching", icon=HELP_ICON),
-    ), pages=('view_gene', 'view_gene_symbol', 'view_gene_symbol_genome_build', 'citable_gene',
-              'view_transcript', 'view_transcript_version')),
+    ), pages=('view_gene', 'view_gene_symbol', 'view_gene_symbol_genome_build', 'view_transcript',
+              'view_transcript_version')),
     Menu('variants', 'Variants', 'variant_tags', items=(
         LIFTOVER,
         MenuItem('variant_tags', title="Tagged Variants", pages=('genome_build_variant_tags', 'tag_stats')),

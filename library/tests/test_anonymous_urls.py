@@ -89,7 +89,6 @@ PUBLIC_PAGE_URLS = {
     "annotation/view_annotation_descriptions",
     "annotation/view_annotation_descriptions/<genome_build_name>",
     "classification/api/classification/groups/public/datatables/",
-    "gene/<gene_symbol>",
     "genes/public/gene/grid/<gene_symbol>/<genome_build_name>/",
     "genes/public/gene_symbol_info_tab/<gene_symbol>",
     "genes/view_gene_symbol/<gene_symbol>",

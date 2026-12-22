@@ -48,10 +48,8 @@ class PublicPageViewsTest(TestCase):
         ViewEvent.objects.create(user=User.objects.create_user("member"), view_name="genes:view_gene_symbol",
                                  args={"gene_symbol": "TP53"}, path="/", method="GET")
 
-        ViewEvent.objects.create(view_name="gene:citable_gene", args={"gene_symbol": "BRCA1"}, path="/", method="GET")
-
         most_viewed = most_viewed_public_objects(GENE_VIEW_NAMES, "gene_symbol", limit=2)
-        self.assertEqual(most_viewed, [("BRCA1", 4), ("BRCA2", 2)])
+        self.assertEqual(most_viewed, [("BRCA1", 3), ("BRCA2", 2)])
 
 
 class AnonymousUsageTest(TestCase):
