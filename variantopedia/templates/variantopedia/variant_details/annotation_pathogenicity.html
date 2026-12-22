@@ -3,7 +3,11 @@
     <div class="card">
         <div class="card-header">Pathogenicity</div>
         <div class="card-body">
-            {% if not variant_annotation.has_dbnsfp %}
+            {% if not logged_in and 'revel_score' not in visible_fields %}
+                <div class="text-muted mb-2">
+                    The licences of dbNSFP and other predictors don't let us show their scores without a login.
+                </div>
+            {% elif not variant_annotation.has_dbnsfp %}
                 <div class="text-muted">
                     dbNSFP pathogenicity predictions were not applied to this variant.
                     dbNSFP covers non-synonymous SNVs in coding regions only, so indels

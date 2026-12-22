@@ -17,7 +17,7 @@
 {% block title %}{{ gene_symbol }}{% endblock title %}
 
 {% block head %}
-    {% render_tag_styles_and_formatter %}
+    {% if logged_in %}{% render_tag_styles_and_formatter %}{% endif %}
     <link rel="stylesheet" href="{% static 'css/graphs.css' %}" />
     <script type="text/javascript" src="{% static 'js/lib/plotly-custom-3.7.0.min.js' %}"></script>
     <script src="{% static 'js/cached_generated_files.js' %}"></script>
@@ -33,7 +33,7 @@
         .filter-message {
             margin-right: 10px;
         }
-        {% render_node_count_styles %}
+        {% if logged_in %}{% render_node_count_styles %}{% endif %}
     </style>
     <script>
         window.ANALYSIS_SETTINGS = {
@@ -65,6 +65,7 @@
         {% endif %}
 
         <h3>Gene Symbol : {{ gene_symbol }}</h3>
+        {% include "uicore/page/visitor_warnings.html" %}
         {% page_help_embedded page_id='genes/view_gene_symbol_help' title='Gene Symbol' %}
             <p>
             This page shows records associated with any transcript in the gene, including {% settings_value 'ANNOTATION_VEP_DISTANCE' %}bp up or downstream.
@@ -80,14 +81,17 @@
                         {% for gene_id, aliases in genes_and_aliases.items %}
                             <li class="list-group-item">
                                 {% if aliases %}
-                                      {{ annotation_consortium }} Gene : <a class="hover-link text-monospace" href="{% url 'view_gene' gene_id %}">{{ gene_id }}</a>
+                                      {{ annotation_consortium }} Gene : {% if logged_in %}<a class="hover-link text-monospace" href="{% url 'view_gene' gene_id %}">{{ gene_id }}</a>{% else %}<span class="text-monospace">{{ gene_id }}</span>{% endif %}
                                          (<a href="{{ gene_external_urls|get_item:gene_id }}" target="_blank">{{ annotation_consortium }}</a>)
                                          (aka: {% for alias in aliases %}<a class="comma-sep" href="{% url 'view_gene_symbol' alias %}">{{ alias }}</a>{% endfor %})
                                       </a>
-                                {% else %}
+                                {% elif logged_in %}
                                     <a href="{% url 'view_gene' gene_id %}">
                                         {{ annotation_consortium }} Gene : <span class="text-monospace">{{ gene_id }}</span>
                                     </a>
+                                    (<a href="{{ gene_external_urls|get_item:gene_id }}" target="_blank">{{ annotation_consortium }}</a>)
+                                {% else %}
+                                    {{ annotation_consortium }} Gene : <span class="text-monospace">{{ gene_id }}</span>
                                     (<a href="{{ gene_external_urls|get_item:gene_id }}" target="_blank">{{ annotation_consortium }}</a>)
                                 {% endif %}
                             </li>
@@ -244,6 +248,15 @@
                 </div>
             {% endif %}
 
+            {% if gene_constraint and not logged_in %}
+                <div class="card mt-4">
+                    <div class="card-header">Gene Tolerance</div>
+                    <div class="card-body">
+                        {% labelled label="gnomAD Gene Constraints" help=annotation_description.gnomad_gene_constraint %}{% gnomad_gene_constraint gene_constraint %}{% endlabelled %}
+                    </div>
+                </div>
+            {% endif %}
+
             {% if hgnc and hgnc.uniprot_list %}
                 <div class="card mt-4">
                     <div class="card-header">UniProt</div>
@@ -288,7 +301,9 @@
                 {% panel_app_gene_evidence server gene_symbol %}
             {% endfor %}
 
+            {% if logged_in or omim_and_hpo_for_gene %}
                 <h4>OMIM and Human Phenotype Ontology</h4>
+            {% endif %}
 
             {% if omim_and_hpo_for_gene %}
                 <table class="table">
@@ -308,7 +323,7 @@
                     {% endfor %}
                     </tbody>
                 </table>
-            {% else %}
+            {% elif logged_in %}
                 <p>HPO or OMIM terms associated with this gene symbol</p>
             {% endif %}
         {% else %}
@@ -383,6 +398,7 @@
                     <div id='hotspot-graph-container'></div>
                 {% endif %}
 
+                {% if logged_in %}
                 {% page_help_embedded page_id='genes/view_gene_symbol_variants_grid_help' title='Gene Symbol Variants Grid' %}
                     <p>Columns in the grid are from your <a href="{% url 'view_user_settings' %}">User Settings</a>, minus the gene level annotation.
                     <p>The 2nd column: 'Sample Count' shows the number of samples which have this variant. A hotspot graph shows variants from this gene if any appear in samples.
@@ -407,6 +423,11 @@
                 <table id="gene-variants-datatable" class="sticky-header"
                        data-datatable-url="{% url 'gene_symbol_variants_grid' gene_symbol=gene_symbol.pk genome_build_name=genome_build.name %}"
                        data-datatable-data="geneVariantsDatatableFilter"></table>
+                {% else %}
+                <p>Variants in ClinVar, or with a classification shared publicly.</p>
+                <table id="gene-variants-datatable" class="sticky-header"
+                       data-datatable-url="{% url 'public_gene_symbol_variants_grid' gene_symbol=gene_symbol.pk genome_build_name=genome_build.name %}"></table>
+                {% endif %}
             {% else %}
                 There are no variants for this gene.
             {% endif %}

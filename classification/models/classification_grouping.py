@@ -262,6 +262,8 @@ class ClassificationGrouping(TimeStampedModel):
     @staticmethod
     def filter_for_user(user: User, qs: QuerySet[ClassificationGrouping]) -> QuerySet[ClassificationGrouping]:
         # TODO, consider making the groups GuardianPermission rather than this manual security check
+        if not user.is_authenticated:
+            return qs.filter(share_level=ShareLevel.PUBLIC)
         if not user.is_superuser:
             permission_q: list[Q] = []
             labs = Lab.valid_labs_qs(user, admin_check=True).select_related("organization")

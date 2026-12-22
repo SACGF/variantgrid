@@ -12,7 +12,7 @@ const GENE_VARIANTS_TAG_COUNTS = "[data-tag-counts-summary]";
 /**
  * @param {{geneSymbol: string, genomeBuildName: string, quickLinksAllowList: Array, quickLinksBlockList: Array,
  *          showClassificationsHotspotGraph: boolean, showHotspotGraph: boolean, geneCoverageUrl: ?string,
- *          ideogram: ?{contig: Object, contigUrl: string, cytobands: Array, marker: Object}}} options
+ *          ideogram: ?{contig: Object, contigUrl: ?string, cytobands: Array, marker: Object}}} options
  */
 function initViewGeneSymbol(options) {
     geneSymbolPage = options;
@@ -57,9 +57,9 @@ function drawGeneSymbolIdeogram(ideogramData) {
         contig: ideogramData.contig,
         cytobands: ideogramData.cytobands,
         marker: ideogramData.marker,
-        onBandClick: (cytoband) => {
+        onBandClick: ideogramData.contigUrl ? (cytoband) => {
             window.location.href = ideogramData.contigUrl + "?" + new URLSearchParams({band: cytoband.name}).toString();
-        },
+        } : null,
     });
     ideogram.draw();
 }

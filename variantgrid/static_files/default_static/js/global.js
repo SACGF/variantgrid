@@ -697,6 +697,8 @@ function applyPageFrame(frame) {
         currentRecordSpot.append($('.current-record-menu-item').detach());
     }
     $('#navbar-user').html(frame.user_html);
+    const returnTo = window.location.pathname + window.location.search;
+    $('#navbar-sign-in').attr('href', (_index, loginUrl) => `${loginUrl}?next=${encodeURIComponent(returnTo)}`);
     $('#site-messages').html(frame.site_messages_html);
     if (frame.messages_html) {
         $('#django-messages').replaceWith(frame.messages_html);

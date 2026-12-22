@@ -11,6 +11,9 @@ and logged, never shared.
 Entry points:
 - shared_page_cache(key_fn=None, timeout=DAY_SECS): the view decorator. key_fn(request, *args, **kwargs) runs before
   the guard, so it may read the user; what it returns goes into the key (eg the user's genome build).
+- visitor_page_cache(timeout=HOUR_SECS): for a page whose logged-in form is personal but whose visitor form (#1360) is
+  the same for every visitor. Only requests without a login are cached. Reading request.user is then harmless - it is
+  the same AnonymousUser each time - so the guard is only about the session, the CSRF token and the messages.
 - shared_page_cache_version / bump_shared_page_cache_version: a counter in every key; bumping it drops every entry
   (annotation/signals/shared_page_cache_bump.py on a new annotation version, `manage.py bump_shared_page_cache`).
 - recording_user_reads(request): the guard on its own, which `vg page --user-reads` uses to audit a candidate page.
@@ -31,12 +34,15 @@ from django.contrib import messages
 from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 from django.template.base import Node
+from django.utils.cache import patch_cache_control
 from django.utils.encoding import iri_to_uri
 
-from library.constants import DAY_SECS
+from library.constants import DAY_SECS, HOUR_SECS
 from library.utils.hash_utils import md5sum_str
 
 SHARED_PAGE_CACHE_VERSION_KEY = "shared_page_cache_version"
+# What recording_user_reads reports besides attributes of the user
+PER_VISITOR_READS = {"session", "csrf_token", "messages"}
 _DJANGO_DIR = os.path.dirname(os.path.abspath(django.__file__))
 
 
@@ -178,6 +184,41 @@ def _queued_messages(request: HttpRequest) -> list:
     return list(getattr(storage, "_queued_messages", []))
 
 
+def _page_cache_key(request: HttpRequest, kind: str, extra: str = "") -> str:
+    url = iri_to_uri(request.build_absolute_uri())
+    # GIT_HASH: a page cached before a deploy names the old templates' static files
+    return f"{kind}:{shared_page_cache_version()}:{md5sum_str(f'{settings.GIT_HASH}|{url}|{extra}')}"
+
+
+def visitor_page_cache(timeout: int = HOUR_SECS):
+    """ Serves a visitor's GET from one entry per URL, with the Cache-Control that lets nginx's public_pages zone
+        (config/nginx.conf) store it too. A logged-in user's request goes straight to the view """
+
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapper(request: HttpRequest, *args, **kwargs):
+            if request.method != "GET" or request.user.is_authenticated:
+                return view_func(request, *args, **kwargs)
+
+            key = _page_cache_key(request, "visitor_page")
+            if cached := cache.get(key):
+                response = HttpResponse(cached["content"], content_type=cached["content_type"])
+            else:
+                with recording_user_reads(request) as user_reads:
+                    response = view_func(request, *args, **kwargs)
+                per_visitor = {read.what for read in user_reads.reads} & PER_VISITOR_READS
+                if per_visitor:
+                    logging.warning("visitor_page_cache: not storing %s, it read: %s", request.path,
+                                    ", ".join(sorted(per_visitor)))
+                if per_visitor or response.status_code != 200 or response.streaming or response.cookies:
+                    return response
+                cache.set(key, {"content": response.content, "content_type": response["Content-Type"]}, timeout)
+            patch_cache_control(response, max_age=timeout)
+            return response
+        return wrapper
+    return decorator
+
+
 def shared_page_cache(key_fn: Optional[Callable[..., str]] = None, timeout: int = DAY_SECS):
     """ Serves a GET from one entry shared by all users, keyed on the URL, key_fn(request, *args, **kwargs) and the
         version counter. The response is stored only if it is a 200 the guard (recording_user_reads) found no user
@@ -191,9 +232,7 @@ def shared_page_cache(key_fn: Optional[Callable[..., str]] = None, timeout: int 
                 return view_func(request, *args, **kwargs)
 
             extra = key_fn(request, *args, **kwargs) if key_fn else ""
-            url = iri_to_uri(request.build_absolute_uri())
-            # GIT_HASH: a page cached before a deploy names the old templates' static files
-            key = f"shared_page:{shared_page_cache_version()}:{md5sum_str(f'{settings.GIT_HASH}|{url}|{extra}')}"
+            key = _page_cache_key(request, "shared_page", extra)
             if cached := cache.get(key):
                 for level, message, extra_tags in cached["messages"]:
                     messages.add_message(request, level, message, extra_tags=extra_tags)

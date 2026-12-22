@@ -11,6 +11,7 @@ from django.contrib.auth.models import User
 from django.db.models import Model
 from django.db.models.query import QuerySet
 from django.template import Library
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
@@ -195,10 +196,15 @@ def classification_groupings(context, show_allele_origin_filter=True, show_summa
     :param show_allele_origin_filter: True by default, set to False to hardcode the filtering to all records
     :param show_summary_counts: Set to True to show clinical significance counts above the table, worth it where the
     table can run to many rows. Only shown when settings.CLASSIFICATION_GRID_SUMMARY_COUNTS is on
+    A page whose context has "logged_in" False (#1360) gets the public records' grid
     """
+    logged_in = context.get("logged_in", True)
     return {
-        "show_allele_origin_filter": show_allele_origin_filter,
-        "show_summary_counts": show_summary_counts and settings.CLASSIFICATION_GRID_SUMMARY_COUNTS,
+        "datatable_url": reverse("classification_grouping_datatables" if logged_in
+                                 else "public_classification_grouping_datatables"),
+        "show_allele_origin_filter": show_allele_origin_filter and logged_in,
+        "show_download": logged_in,
+        "show_summary_counts": show_summary_counts and settings.CLASSIFICATION_GRID_SUMMARY_COUNTS and logged_in,
         "genome_build": GenomeBuildManager.get_current_genome_build()
     }
 

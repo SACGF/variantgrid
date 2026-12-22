@@ -126,7 +126,7 @@ class PublicHotSetTest(TestCase):
         self._count_clinvar(HOTCLINVAR=3)
         with self.settings(PUBLIC_PAGES=GENE_PAGES_ON):
             update_public_hot_set()
-            self.assertIsNone(robots_header("/genes/view_gene_symbol/HOTCLINVAR"))
+            self.assertEqual(robots_header("/genes/view_gene_symbol/HOTCLINVAR"), "nofollow")
             self.assertEqual(robots_header("/genes/view_gene_symbol/HOTLESS"), "noindex, nofollow")
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF):
             self.assertIsNone(robots_header("/genes/view_gene_symbol/HOTLESS"))

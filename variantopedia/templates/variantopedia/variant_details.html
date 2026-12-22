@@ -10,7 +10,7 @@
 {% settings_value 'VARIANT_DETAILS_SHOW_SAMPLES' as show_samples %}
 {% settings_value 'VARIANT_SHOW_CANONICAL_HGVS' as variant_show_canonical_hgvs %}
 
-{% render_tag_styles_and_formatter %}
+{% if logged_in %}{% render_tag_styles_and_formatter %}{% endif %}
 <script src="{% static 'js/variantopedia/variant_transcript_plugins.js' %}"></script>
 <script src="{% static 'js/variantopedia/variant_details_transcript.js' %}"></script>
 <script type="text/javascript">
@@ -225,14 +225,14 @@ function geneFunc(geneId, geneSymbol) {
     let geneInfoDiv = $("#gene-info");
     let geneInfoDetails = $("#gene-info-details");
     if (geneSymbol) {
-        geneInfoDetails.load(Urls.gene_symbol_info_tab(geneSymbol, "{{ tool_tips }}"));
+        geneInfoDetails.load({% if logged_in %}Urls.gene_symbol_info_tab(geneSymbol, "{{ tool_tips }}"){% else %}Urls.public_gene_symbol_info_tab(geneSymbol){% endif %});
         $("#gene-info-gene-symbol-header").html("Gene: " + geneSymbol);
         geneInfoDiv.show();
     } else {
         geneInfoDiv.hide();
     }
 
-    {% if show_gene_coverage %}
+    {% if show_gene_coverage and logged_in %}
     let geneCoverage = $("#gene_coverage");
     if (geneSymbol) {
         const currentCoverageGeneId = $("#gene-coverage-data").attr("gene_symbol");
@@ -394,7 +394,9 @@ function variantDetailsShowTagAutocomplete() {
 
 
 $(document).ready(function() {
+    {% if logged_in %}
 	$("#variant_sample_information").load('{% url 'variant_sample_information' variant.id genome_build.pk %}');
+    {% endif %}
 
     let variantAllele = {{ variant_allele | jsonify }};
     if (variantAllele) {
@@ -488,7 +490,9 @@ function applyVariantValues() {
 
     {% include "variantopedia/variant_details/classifications.html" %}
 
+    {% if logged_in %}
     {% include "variantopedia/variant_details/tags.html" %}
+    {% endif %}
 
 
 {# Everything below is VEP output. A gene-level variant has none of it - the gene identity it does have is shown above #}
@@ -497,7 +501,9 @@ function applyVariantValues() {
         {% clinvar variant=variant annotation_version=annotation_version %}
     </div>
 
+    {% if logged_in %}
     {% include "variantopedia/variant_details/nearby_variants.html" %}
+    {% endif %}
 
     {% include "variantopedia/variant_details/transcript.html" %}
 
@@ -545,7 +551,7 @@ function applyVariantValues() {
     {% if variant.alt %}
         {% include "variantopedia/variant_details/canonical_transcripts.html" %}
     
-        {% if seqauto_enabled and show_gene_coverage %}
+        {% if seqauto_enabled and show_gene_coverage and logged_in %}
         <div id="gene_coverage">
             <!-- todo convert to bootstrap spinner -->
             <i class="fa fa-spinner"></i> Checking for gene coverage...
@@ -554,14 +560,16 @@ function applyVariantValues() {
     
     {% endif %}
 {% endif %}
-{% if show_samples %}
+{% if show_samples and logged_in %}
 <div id="variant_sample_information" class="container-table">
     <i class="fa fa-spinner"></i> Checking for sample information about this variant...
 </div>
+{% elif show_samples %}
+{% include "variantopedia/variant_details/public_observations.html" %}
 {% endif %}
 
 {% settings_value 'BEACON_OUTBOUND_ENABLED' as beacon_outbound_enabled %}
-{% if beacon_outbound_enabled %}
+{% if beacon_outbound_enabled and logged_in %}
 <div id="external_beacons" class="container-table"></div>
 <script>
     $(function() {
@@ -570,7 +578,7 @@ function applyVariantValues() {
 </script>
 {% endif %}
 
-{% if variant.can_have_annotation and show_annotation %}
+{% if variant.can_have_annotation and show_annotation and logged_in %}
     <div class="container mt-4">
         <div class="row">
             <div class="col">

@@ -2,6 +2,7 @@ from django.http.response import JsonResponse
 from django.shortcuts import render
 
 from annotation.models.models_citations import CitationFetchRequest
+from library.django_utils.view_utils import public_fragment
 from library.utils import first
 
 
@@ -16,6 +17,7 @@ def view_citation(request, citation_id: str):
     return render(request, "annotation/citation.html", {"citation": first(CitationFetchRequest.get_unfetched_citations([citation_id]))})
 
 
+@public_fragment("variant")
 def view_citation_detail(request, citation_id: str):
     """
     A dedicated page for a single citation, handy for testing
@@ -26,6 +28,7 @@ def view_citation_detail(request, citation_id: str):
     return render(request, "annotation/citation_detail.html", {"citation": CitationFetchRequest.fetch_all_now([citation_id]).first_citation})
 
 
+@public_fragment("variant")
 def citations_json(request, citations_ids_list):
     """
     Request JSON of citations, accepts either variant grid internal citation ids, or PubMed:123456

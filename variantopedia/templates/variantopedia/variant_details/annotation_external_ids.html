@@ -8,13 +8,15 @@
             {% endlabelled %}
         {% if variant_annotation.has_cosmic %}
             {% labelled id='cosmic_id' label='COSMIC Genomic Mutation ID' help=annotation_description.cosmic_id hint="tiny" %}{{ variant_annotation.cosmic_id }}{% endlabelled %}
+            {% if logged_in or 'cosmic_count' in visible_fields %}
             {% labelled id='cosmic_legacy_id' label='COSMIC Legacy ID' help=annotation_description.cosmic_legacy_id hint="tiny" %}{{ variant_annotation.cosmic_legacy_id }}{% endlabelled %}
             {% labelled id='cosmic_count' label='COSMIC Sample Count' help=annotation_description.cosmic_count hint="tiny" %}{% endlabelled %}
+            {% endif %}
         {% endif %}
 
             {% labelled id='dbsnp_rs_id' label='dbSNP' help=annotation_description.dbsnp_rs_id hint="tiny" %}{{ variant_annotation.dbsnp_rs_id }}{% endlabelled %}
             {% labelled id='ensembl_protein' label='Ensembl Protein' help=annotation_description.ensembl_protein hint="tiny" %}{% endlabelled %}
-        {% if variant_annotation.has_mavedb %}
+        {% if variant_annotation.has_mavedb and logged_in or 'mavedb_score' in visible_fields %}
             {% labelled id='mave_db_url' label='MaveDB' help=annotation_description.mave_db hint='tiny' %}
                 {% with mave_urls=variant_annotation.get_mave_urls %}
                     {% for label, url in mave_urls.items %}

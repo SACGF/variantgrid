@@ -11,6 +11,7 @@ are skipped, so one list serves every settings module the suite runs under.
 import logging
 import re
 import uuid
+from unittest import mock
 
 from django.conf import settings
 from django.shortcuts import resolve_url
@@ -84,10 +85,22 @@ ANONYMOUS_URLS = {
     "uicore/page_frame",
 }
 
-# public_page views: answer anonymously only where their PUBLIC_PAGES key is on
+# public_page and public_fragment views: answer anonymously only where their PUBLIC_PAGES key is on
 PUBLIC_PAGE_URLS = {
+    "annotation/citation/<str:citation_id>/detail",
+    "annotation/citations_json/<path:citations_ids_list>",
+    "annotation/clinvar/<int:clinvar_variation_id>/detail/<int:min_stars>",
     "annotation/view_annotation_descriptions",
     "annotation/view_annotation_descriptions/<genome_build_name>",
+    "classification/api/classification/groups/public/datatables/",
+    "genes/public/gene/grid/<gene_symbol>/<genome_build_name>/",
+    "genes/public/gene_symbol_info_tab/<gene_symbol>",
+    "genes/view_gene_symbol/<gene_symbol>",
+    "genes/view_gene_symbol/<gene_symbol>/<genome_build_name>",
+    "variantopedia/a<int:allele_id>",
+    "variantopedia/view_allele/<int:allele_id>",
+    "variantopedia/view_variant/<int:variant_id>",
+    "variantopedia/view_variant/<int:variant_id>/<genome_build_name>",
 }
 
 _PLACEHOLDERS = ("1", "x", ".json", str(uuid.UUID(int=1)))
@@ -120,6 +133,7 @@ def _walk(resolver, pattern_prefix: str = "", path_prefix: str = ""):
             yield pattern_prefix + str(pattern), path_prefix + path, entry
 
 
+@mock.patch("library.entrez._session.post", side_effect=ConnectionError("no NCBI requests in tests"))
 class AnonymousUrlsTest(TestCase):
 
     def _answering_anonymously(self) -> set[str]:
@@ -156,12 +170,12 @@ class AnonymousUrlsTest(TestCase):
         mounted = {pattern_str for pattern_str, _path, _url_pattern in _walk(get_resolver())}
         return patterns & mounted
 
-    def test_public_pages_off(self):
+    def test_public_pages_off(self, _ncbi):
         with override_settings(PUBLIC_PAGES=dict.fromkeys(settings.PUBLIC_PAGES, False)):
             answering = self._answering_anonymously()
         self.assertEqual(self._mounted(ANONYMOUS_URLS), answering)
 
-    def test_public_pages_on(self):
+    def test_public_pages_on(self, _ncbi):
         with override_settings(PUBLIC_PAGES=dict.fromkeys(settings.PUBLIC_PAGES, True)):
             answering = self._answering_anonymously()
         self.assertEqual(self._mounted(ANONYMOUS_URLS | PUBLIC_PAGE_URLS), answering)

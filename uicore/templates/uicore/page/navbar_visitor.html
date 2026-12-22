@@ -1,0 +1,7 @@
+{% if show_data_sources %}
+    <a id="navbar-data-sources" href="{% url 'view_annotation_descriptions' %}" class="nav-link text-nowrap" title="Where the annotation comes from, and the licences it is shown under">Data sources</a>
+{% endif %}
+<a id="navbar-sign-in" href="{{ login_url }}" class="nav-link text-nowrap">Sign in</a>
+{% if registration_open %}
+    <a id="navbar-register" href="{% url 'registration_register' %}" class="nav-link text-nowrap">Register</a>
+{% endif %}

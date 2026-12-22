@@ -6,6 +6,7 @@ from genes.grids import (
     GenesColumns,
     GeneSymbolVariantsGrid,
     GeneSymbolWikiColumns,
+    PublicGeneSymbolVariantsColumns,
     QCGeneCoverageColumns,
     SampleGeneListGenesColumns,
     UncoveredGenesColumns,
@@ -17,6 +18,7 @@ from genes.views.views_hotspot_graphs import (
     HotspotGraphView,
     PublicRUNX1HotspotGraphView,
 )
+from library.django_utils.view_utils import public_fragment
 from snpdb.views.datatable_view import DatabaseTableView
 from variantgrid.perm_path import path
 
@@ -31,6 +33,7 @@ urlpatterns = [
     path('view_transcript_version/<transcript_id>/<int:version>', views.view_transcript_version, name='view_transcript_version'),
     path('view_transcript_accession/<transcript_accession>', views.view_transcript_accession, name='view_transcript_accession'),
     path('gene_symbol_info_tab/<gene_symbol>/tool_tips/<tool_tips>', views.gene_symbol_info_tab, name='gene_symbol_info_tab'),
+    path('public/gene_symbol_info_tab/<gene_symbol>', views.public_gene_symbol_info_tab, name='public_gene_symbol_info_tab'),
     path('gene_symbol_matching', views.gene_symbol_matching, name='gene_symbol_matching'),
     path('gene_lists', views.gene_lists, name='gene_lists'),
     path('view_gene_list/<int:gene_list_id>', views.view_gene_list, name='view_gene_list'),
@@ -71,6 +74,9 @@ urlpatterns = [
     path('gene/grid/<gene_symbol>/<genome_build_name>/',
          DatabaseTableView.as_view(column_class=GeneSymbolVariantsGrid),
          name='gene_symbol_variants_grid'),
+    path('public/gene/grid/<gene_symbol>/<genome_build_name>/',
+         public_fragment("gene")(DatabaseTableView.as_view(column_class=PublicGeneSymbolVariantsColumns)),
+         name='public_gene_symbol_variants_grid'),
 
     path('gene_lists/datatable/', DatabaseTableView.as_view(column_class=GeneListColumns),
          name='gene_lists_datatable'),

@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.utils.timezone import localtime
 
 from analysis.models import VariantTag
+from annotation.column_sources import anonymous_display_columns
 from annotation.models import (
     AnnotationVersion,
     ClinVar,
@@ -41,6 +42,8 @@ from genes.models import (
 )
 from library.django_utils import get_field_counts
 from library.django_utils.database_utils import pg_settings, query_was_cancelled
+from library.django_utils.shared_page_cache import visitor_page_cache
+from library.django_utils.view_utils import public_page
 from library.genomics import format_bp
 from library.git import Git
 from library.log_utils import log_traceback
@@ -60,6 +63,7 @@ from snpdb.variant_filters import (
     get_variant_type_choices,
     resolve_gene_symbols,
 )
+from snpdb.variant_links import variant_link_info
 from upload.models.models import ModifiedImportedVariant
 from variantopedia import forms
 from variantopedia.grids import (
@@ -72,6 +76,7 @@ from variantopedia.interesting_nearby import (
     get_nearby_qs,
     get_nearby_summaries,
 )
+from variantopedia.public_access import public_observations, withhold_annotation
 from variantopedia.variant_types import (
     get_display_examples,
     get_size_limits,
@@ -226,6 +231,8 @@ def _get_gene_level_igv_locus(genome_build: GenomeBuild, gene_fusion: Optional[G
     return None
 
 
+@public_page("variant")
+@visitor_page_cache()
 def view_variant(request, variant_id, genome_build_name=None):
     """ This is to open it with the normal menu around it (ie via search etc) """
     template = 'variantopedia/view_variant.html'
@@ -237,11 +244,11 @@ def view_variant(request, variant_id, genome_build_name=None):
         if genome_build not in variant.genome_builds:
             return redirect(reverse('view_variant', kwargs={'variant_id': variant_id}))
     else:
-        genome_build = variant.preferred_genome_build(UserSettings.get_for_user(request.user).default_genome_build)
+        genome_build = variant.preferred_genome_build(UserSettings.get_genome_build_or_default(request.user))
 
     GenomeBuildManager.set_current_genome_build(genome_build)
 
-    igv_data = get_igv_data(request.user, genome_build=genome_build)
+    igv_data = get_igv_data(request.user, genome_build=genome_build) if request.user.is_authenticated else None
     extra_context = {"igv_data": igv_data,
                      "in_multiple_genome_builds": in_multiple_genome_builds,
                      "view_variant": True}
@@ -406,10 +413,19 @@ def get_genes_canonical_transcripts(variant, annotation_version):
     return dict(genes_canonical_transcripts)
 
 
+def _get_modified_normalised_variants(variant: Variant) -> list[str]:
+    old_variants_qs = variant.modifiedimportedvariant_set.filter(ModifiedImportedVariant.q_normalised())
+    old_variants_qs = old_variants_qs.order_by("old_variant_formatted").distinct("old_variant_formatted")
+    return [ModifiedImportedVariant.get_variant_coordinate_from_old_variant(ov).format_short()
+            for ov in old_variants_qs.values_list("old_variant_formatted", flat=True)]
+
+
 def variant_details_annotation_version(request, variant_id, annotation_version_id,
                                        template='variantopedia/variant_details.html',
                                        extra_context: dict = None):
-    """ Main Variant Details page """
+    """ Main Variant Details page. A visitor without a login (#1360) gets the same template with only what
+        variantopedia/public_access.py allows, and nothing that writes or calls out to another server """
+    logged_in = request.user.is_authenticated
     variant = get_object_or_404(Variant, pk=variant_id)
     annotation_version = get_object_or_404(AnnotationVersion, pk=annotation_version_id)
     genome_build = annotation_version.genome_build
@@ -417,33 +433,46 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
     variant_annotation = None
     vts = None
     genes_canonical_transcripts = None
-    num_variant_annotation_versions = variant.variantannotation_set.count()
-    user_settings = UserSettings.get_for_user(request.user)
+    num_variant_annotation_versions = variant.variantannotation_set.count() if logged_in else 0
+    user_settings = UserSettings.get_for_user(request.user) if logged_in else UserSettings.get_for()
+    visitor_warnings = []  # messages are kept in a visitor's cookie
+
+    def add_message(level: int, message: str):
+        if logged_in:
+            messages.add_message(request, level, message)
+        else:
+            visitor_warnings.append(message)
 
     if variant.can_have_annotation:
         try:
-            vts = VariantTranscriptSelections(variant, genome_build, annotation_version)
+            vts = VariantTranscriptSelections(variant, genome_build, annotation_version,
+                                              withhold=None if logged_in else withhold_annotation(genome_build))
             variant_annotation = vts.variant_annotation
             for w_msg in vts.warning_messages:
-                messages.add_message(request, messages.WARNING, w_msg)
+                add_message(messages.WARNING, w_msg)
 
             for e_msg in vts.error_messages:
-                messages.add_message(request, messages.ERROR, e_msg)
+                add_message(messages.ERROR, e_msg)
 
-            genes_canonical_transcripts = get_genes_canonical_transcripts(variant, annotation_version)
+            if logged_in:
+                genes_canonical_transcripts = get_genes_canonical_transcripts(variant, annotation_version)
 
         except Exception as e:
             log_traceback()
-            messages.add_message(request, messages.ERROR, f"Could not load this variant's annotation: {e!r}")
+            details = f": {e!r}" if logged_in else ""
+            add_message(messages.ERROR, f"Could not load this variant's annotation{details}")
 
-    old_variants_qs = variant.modifiedimportedvariant_set.filter(ModifiedImportedVariant.q_normalised())
-    old_variants_qs = old_variants_qs.order_by("old_variant_formatted").distinct("old_variant_formatted")
-    modified_normalised_variants = [ModifiedImportedVariant.get_variant_coordinate_from_old_variant(ov).format_short()
-                                    for ov in old_variants_qs.values_list("old_variant_formatted", flat=True)]
+    modified_normalised_variants = _get_modified_normalised_variants(variant) if logged_in else []
 
     variant_allele_data = None
     # We don't really handle very rare case with having multiple VariantAlleles for a variant
-    if variant_allele := variant.variantallele_set.filter(genome_build=genome_build).first():
+    variant_allele = variant.variantallele_set.filter(genome_build=genome_build).first()
+    if not logged_in:
+        if variant_allele:
+            variant_allele_data = VariantAlleleSerializer.data_with_link_data(variant_allele)
+        else:
+            variant_allele_data = {"allele": None, "link_data": variant_link_info(variant, genome_build)}
+    elif variant_allele:
         # If we require a ClinGen call (eg have Allele but no ClinGen, and settings say we can get it then don't
         # provide the data so we will do an async call)
         if not variant_allele.needs_clingen_call():
@@ -461,7 +490,7 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
         annotation_description["maxentscan"] = "<a href='http://hollywood.mit.edu/burgelab/maxent/Xmaxentscan_scoreseq.html'>MaxEntScan</a> scores for human 5 prime splice sites."
         annotation_description["spliceai"] = "Deep Learning splicing predictor - see <a href='https://www.sciencedirect.com/science/article/pii/S0092867418316295?via%3Dihub'>SpliceAI</a>"
 
-    has_tags = VariantTag.get_for_build(genome_build, variant_qs=variant.equivalent_variants).exists()
+    has_tags = logged_in and VariantTag.get_for_build(genome_build, variant_qs=variant.equivalent_variants).exists()
     has_classifications = False
     if allele := variant.allele:
         grouping_qs = ClassificationGrouping.objects.filter(allele_origin_grouping__allele=allele).exclude(classification_count=0)
@@ -477,24 +506,30 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
         hgvs_g = VariantAnnotation.get_hgvs_g(variant)  # Calculate for reference variants
     hgvs_g_missing_reason = None if hgvs_g else VariantAnnotation.get_hgvs_g_missing_reason(variant)
 
+    visible_fields = variant_annotation.visible_columns if variant_annotation else frozenset()
+    if not logged_in:
+        visible_fields &= anonymous_display_columns(genome_build)
+
     context = {
         "annotation_description": annotation_description,
         "annotation_version": annotation_version,
-        "can_create_classification": Classification.can_create_via_web_form(request.user),
+        "can_create_classification": logged_in and Classification.can_create_via_web_form(request.user),
         "variant_not_classifiable_reason": Classification.variant_not_classifiable_reason(variant),
         "genes_canonical_transcripts": genes_canonical_transcripts,
         "genome_build": genome_build,
         "has_classifications": has_classifications,
         "has_tags": has_tags,
-        "show_resolved_tags": show_resolved_variant_tags(request),
+        "show_resolved_tags": logged_in and show_resolved_variant_tags(request),
         "hgvs_g": hgvs_g,
         "hgvs_g_missing_reason": hgvs_g_missing_reason,
         "latest_annotation_version": latest_annotation_version,
+        "logged_in": logged_in,
         "modified_normalised_variants": modified_normalised_variants,
         "num_variant_annotation_versions": num_variant_annotation_versions,
         "tag_form": TagForm(),
         "tool_tips": user_settings.tool_tips,
-        "igv_links_enabled": get_settings_form_features().igv_links_enabled,
+        "igv_links_enabled": logged_in and get_settings_form_features().igv_links_enabled,
+        "public_observations": None if logged_in else public_observations(variant),
         "variant": variant,
         "variant_allele": variant_allele_data,
         "variant_annotation": variant_annotation,
@@ -511,7 +546,8 @@ def variant_details_annotation_version(request, variant_id, annotation_version_i
             (variant_annotation.get_short_label() if variant_annotation else
              variant.whole_chromosome_label or hgvs_g or str(variant)),
         "variant_tag_stale_days": user_settings.tag_config.variant_tag_stale_days if user_settings.tag_config else None,
-        "visible_fields": variant_annotation.visible_columns if variant_annotation else frozenset(),
+        "visible_fields": visible_fields,
+        "visitor_warnings": visitor_warnings,
         "vts": vts,
     }
     if extra_context:

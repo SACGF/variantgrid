@@ -7,9 +7,10 @@ from ontology.models import ONTOLOGY_RELATIONSHIP_NO_QUALITY_FILTER, OntologyVer
 register = Library()
 
 
-@register.inclusion_tag("annotation/tags/gene_disease.html")
-def gene_disease(gene_symbol):
+@register.inclusion_tag("annotation/tags/gene_disease.html", takes_context=True)
+def gene_disease(context, gene_symbol):
     context = {
+        "logged_in": context.get("logged_in", True),
         "gene_symbol": gene_symbol,
     }
 

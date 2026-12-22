@@ -4,6 +4,7 @@ from functools import cached_property, reduce
 from typing import Optional, Tuple
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.db.models import Count, F, Q, QuerySet
 from django.http import HttpRequest
 from django.utils.safestring import mark_safe
@@ -42,7 +43,14 @@ from ontology.models import OntologySnake, OntologyTerm, OntologyTermRelation
 from snpdb.enums import AlleleOriginBucket
 from snpdb.genome_build_manager import GenomeBuildManager
 from snpdb.models import GenomeBuild, Variant
-from snpdb.views.datatable_view import DC, CellData, DatatableConfig, RichColumn, SortOrder
+from snpdb.views.datatable_view import (
+    DC,
+    CellData,
+    DatatableConfig,
+    RichColumn,
+    SortOrder,
+    VisitorDatatableMixin,
+)
 
 
 class ClassificationGroupingColumns(DatatableConfig[ClassificationGrouping]):
@@ -556,6 +564,45 @@ class ClassificationGroupingColumns(DatatableConfig[ClassificationGrouping]):
                 default_sort=SortOrder.DESC
             )
         ]
+
+
+class PublicClassificationGroupingColumns(VisitorDatatableMixin, ClassificationGroupingColumns):
+    """
+    The groupings a visitor without a login sees on a public gene or variant page (#1360): those shared publicly, for
+    one gene symbol or allele. Takes no other filter - the ones above can match on sample, user, patient and lab
+    record IDs, triage or discordance, so what they leave out would tell a visitor about records that aren't shown.
+    """
+    SHOWN_COLUMNS = ("id", "c_hgvs", "Classification", "somatic_clinical_significances", "conditions",
+                     "latest_curation_date")
+
+    def __init__(self, request: HttpRequest):
+        super().__init__(request)
+        self.expand_client_renderer = None
+        self.expand_client_renderer_kwargs = None
+        self.rich_columns = [rc for rc in self.rich_columns if rc.name in self.SHOWN_COLUMNS]
+        self._page_grouping_modifications = {}
+
+    def get_initial_queryset(self) -> QuerySet[DC]:
+        qs = ClassificationGrouping.filter_for_user(AnonymousUser(), ClassificationGrouping.objects.all())
+        qs = qs.exclude(classification_count=0)
+        if allele_id := self.get_query_param("allele_id"):
+            return qs.filter(allele_origin_grouping__allele_id=allele_id) if allele_id.isdecimal() else qs.none()
+        if gene_symbol_str := self.get_query_param("gene_symbol"):
+            if gs_filter := self.gene_symbol_filter(gene_symbol_str):
+                return qs.filter(gs_filter)
+        return qs.none()
+
+    def pre_render(self, qs: QuerySet[DC], rows):
+        DatatableConfig.pre_render(self, qs, rows)
+
+    def render_row_header(self, row: CellData) -> JsonDataType:
+        return {**super().render_row_header(row), "matches": None, "search": None}
+
+    def render_pathogenic(self, row: CellData) -> JsonDataType:
+        return row["latest_classification_modification__classification__summary__pathogenicity"] or {}
+
+    def _render_date(self, row: CellData) -> JsonDataType:
+        return {**super()._render_date(row), "classification_id": None}
 
 
 class ClassificationGroupingCountsView(APIView):

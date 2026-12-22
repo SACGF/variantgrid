@@ -6,6 +6,7 @@ from typing import Optional, Union
 
 from django.template import Library
 
+from annotation.source_terms import OMIM
 from ontology.enums import GeneDiseaseClassification, OntologyService, PanelAppClassification
 from ontology.models import OntologySnake, OntologyTerm, OntologyTermRelation
 
@@ -13,7 +14,9 @@ register = Library()
 
 
 @register.inclusion_tag("ontology/tags/ontology_term.html")
-def ontology_term(data: Union[OntologyTerm, str], show_link: bool = True, spaced: bool = False):
+def ontology_term(data: Union[OntologyTerm, str], show_link: bool = True, spaced: bool = False, logged_in: bool = True):
+    """ logged_in: False links to the source rather than our term page, which needs a login, and leaves out a
+        name the source's licence doesn't let us show them """
     try:
         if isinstance(data, str):
             data = OntologyTerm.get_or_stub(data)
@@ -23,6 +26,8 @@ def ontology_term(data: Union[OntologyTerm, str], show_link: bool = True, spaced
         return {
             "term": data,
             "is_gene": is_gene,
+            "url": data.best_url if logged_in else data.external_url,
+            "show_name": logged_in or data.ontology_service != OntologyService.OMIM or OMIM.anonymous,
             "show_link": show_link,
             "spaced": spaced
         }

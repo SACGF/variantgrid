@@ -1,0 +1,11 @@
+<div id="public-observations" class="container mt-4">
+    <h4>Samples</h4>
+    {% if public_observations.alt %}
+        <p>
+            Seen in {{ public_observations.alt }} publicly shared sample{{ public_observations.alt|pluralize }}
+            ({{ public_observations.het }} heterozygous, {{ public_observations.hom_alt }} homozygous).
+        </p>
+    {% else %}
+        <p class="no-value">Not seen in any publicly shared samples</p>
+    {% endif %}
+</div>

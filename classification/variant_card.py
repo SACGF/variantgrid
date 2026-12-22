@@ -37,7 +37,7 @@ class VariantCard:
         else:
             last_failed_liftover = AlleleLiftover.get_last_failed_liftover_run(allele, genome_build)
             unfinished_liftover = AlleleLiftover.get_unfinished_liftover_run(allele, genome_build)
-            if unfinished_liftover is None:
+            if unfinished_liftover is None and user.is_authenticated:
                 try:
                     check_can_create_variants(user)
                     # An explicit ask by a user, so offer tools that have already failed on this allele
@@ -46,7 +46,8 @@ class VariantCard:
                 except CreateManualVariantForbidden:
                     pass
 
-        can_create_classification = Classification.can_create_via_web_form(user) and bool(variant) \
+        can_create_classification = user.is_authenticated and Classification.can_create_via_web_form(user) \
+            and bool(variant) \
             and not Classification.variant_not_classifiable_reason(variant)
         self.allele = allele
         self.genome_build = genome_build
