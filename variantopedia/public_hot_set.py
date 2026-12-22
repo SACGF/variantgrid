@@ -205,7 +205,7 @@ def static_robots_txt() -> str:
 
 def robots_txt(sitemap_url: str) -> str:
     """ Everything is disallowed but the login, landing and tool pages and the hot set, each allowed by exact match
-        (`$`) so no query-string variation or sub-path of a hot page is let in. AI-training crawlers in
+        (`$`) so no query-string variation or sub-path of a hot page is let in. User agents in
         settings.PUBLIC_ROBOTS_DISALLOWED_AGENTS are disallowed everything """
     if not public_pages_enabled():
         return static_robots_txt()

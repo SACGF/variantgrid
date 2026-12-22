@@ -1336,10 +1336,9 @@ PUBLIC_HOT_VARIANTS = 100
 PUBLIC_HOT_PINNED_GENES = []  # gene symbols always in the set
 PUBLIC_HOT_PINNED_ALLELES = []  # allele pks always in the set
 PUBLIC_HOT_SET_MIN_DAYS = 30  # an entry stays this long after it was last chosen, so the sitemap doesn't churn
-# AI-training crawlers, disallowed everything rather than let into the hot set
-PUBLIC_ROBOTS_DISALLOWED_AGENTS = ["GPTBot", "ChatGPT-User", "CCBot", "ClaudeBot", "anthropic-ai", "Google-Extended",
-                                   "Applebot-Extended", "Bytespider", "meta-externalagent", "PerplexityBot",
-                                   "Amazonbot", "cohere-ai", "Diffbot", "omgili"]
+# User agents disallowed everything rather than let into the hot set. AI crawlers get the same rules as search engines
+# by default, so public pages can be found and cited; a deployment can opt out with e.g. ["GPTBot", "ClaudeBot", "CCBot"]
+PUBLIC_ROBOTS_DISALLOWED_AGENTS = []
 
 # The top bar and sub-menus (uicore/menus.py); a deployment repo may point this at its own tuple built on the default
 MENUS = "variantgrid.menus.MENUS"
