@@ -116,17 +116,12 @@ def clinvar(
     :param genome_build: Defaults to genome build manager
     :param annotation_version: Defaults to the latest for a genome build
     :param expert_panel_only: Set to true if we only care about expert panels
-    A page with "visitor" in its context (someone without a login, #1360) gets the loaded summary and no more: the
-    individual records and citations are requested from ClinVar and PubMed as they're viewed
     """
-    visitor = context.get("visitor", False)
-    expert_panel_only = expert_panel_only and not visitor
-
     data = ClinVarDetails.instance_from(allele=allele, variant=variant, genome_build=genome_build, annotation_version=annotation_version)
 
     return {
         "data": data,
         "expert_panel_only": expert_panel_only,
         "min_stars": CLINVAR_REVIEW_EXPERT_PANEL_STARS_VALUE if expert_panel_only else 0,
-        "visitor": visitor,
+        "visitor": context.get("visitor", False),
     }

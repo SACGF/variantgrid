@@ -24,7 +24,7 @@
             {% else %}
                 {# Showing summary data as well as all records as they're fetched live from ClinVar. Do we need to restore more data that was in ClinVar tag before? e.g. drug_response #}
                 <span class="text-muted">|</span> Summary Data as of {% timestamp data.annotation_version.clinvar_version.annotation_date time_ago=True %}
-                {% if not visitor %}{% admin_link clinvar %}{% endif %}
+                {% admin_link clinvar %}
                 <div class="mt-4">
                     {% labelled label="Origin(s)" %}{{ clinvar.get_allele_origins_display }}{% endlabelled %}
                     {% if clinvar.germline_disease_database_terms %}
@@ -46,7 +46,6 @@
                     {% endif %}
                     {% labelled label="Clinical Sources" %}{% for source in clinvar.clinical_sources_list %}{% if not forloop.first %}<span class="text-muted">|</span>{% endif %} {{ source | code_to_english }} {% endfor %}{% endlabelled %}
                 </div>
-                {% if not visitor %}
                 <div class="mt-2">
                     <div data-toggle="ajax-collapse" href="{% url 'view_clinvar_records_detail' clinvar.clinvar_variation_id min_stars %}" title="Individual ClinVar Records"></div>
                 </div>
@@ -64,7 +63,6 @@
                         {% endif %}
                     </div>
                 {% endwith %}
-                {% endif %}
             {% endif %}
         {% else %}
             No ClinVar entry <span class="text-muted">(as of version: {{ data.annotation_version.clinvar_version.annotation_date.date  }})</span> <a class="hover-link" href="https://www.ncbi.nlm.nih.gov/clinvar/?term={{ data.g_hgvs }}">Search ClinVar</a>
