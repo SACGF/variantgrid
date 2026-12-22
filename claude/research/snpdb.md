@@ -140,7 +140,8 @@ common partition entirely. `CohortGenotypeCollection.get_annotation_kwargs` only
 version is one the partition was built for (#1119, #1582). Common variants that are classified or P/LP in ClinVar stay
 out of the common side (`snpdb/common_variants.py:UNCOMMON_VARIANT_SOURCES`, #2814): each is moved once by
 `snpdb/tasks/cohort_genotype_tasks.py:common_variant_classified_task`, whose `CommonVariantClassified` row also keeps
-later VCF imports from putting it back. The ClinVar ones take minutes to find, so that runs when ClinVar or the active
+later VCF imports from putting it back. An import already running when that row is made is caught as it finishes, by
+`snpdb/tasks/cohort_genotype_tasks.py:move_variants_classified_during_import` (#3083). The ClinVar ones take minutes to find, so that runs when ClinVar or the active
 annotation version changes (`snpdb/signals/common_variants_clinvar_changed.py`), never per import.
 
 Querying is a `FilteredRelation` on `cohortgenotype` plus a regex on `samples_zygosity`

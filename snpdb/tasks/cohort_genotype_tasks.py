@@ -10,7 +10,7 @@ from django.db import transaction
 from django.db.models.query_utils import Q
 from psycopg.sql import Literal
 
-from library.django_utils.database_utils import run_sql
+from library.django_utils.database_utils import advisory_lock, run_sql
 from library.django_utils.django_partition import bulk_create_in_partition, temporary_db_table
 from library.django_utils.django_postgres import pg_sql_array
 from library.log_utils import log_traceback
@@ -31,6 +31,9 @@ from snpdb.models import (
     Variant,
 )
 from snpdb.tasks.sub_cohort_tasks import enqueue_sub_cohort_any_sample_called_vc
+
+# Held shared (per common filter) by each common_variant_classified_task while it moves a variant
+MOVE_TO_UNCOMMON_LOCK = "move_to_uncommon"
 
 
 def create_cohort_genotype_and_launch_task(cohort, run_async=True):
@@ -278,6 +281,26 @@ def move_clinvar_pathogenic_to_uncommon_task(genome_build_name: str):
     logging.info("%s: moving %d ClinVar P/LP variants to the uncommon partition", genome_build_name, num_launched)
 
 
+def _move_common_genotypes_to_uncommon(common_cgc: CohortGenotypeCollection, **variant_filter) -> int:
+    """ Call in a transaction, so a failure part way doesn't leave a variant's genotypes in both partitions """
+    uncommon_cgc = common_cgc.uncommon
+    # Not off the partition table, as an archived collection's has been dropped
+    records = list(common_cgc.cohortgenotype_set.filter(**variant_filter))
+    # Because they are in different partitions we can't just update them, need to re-insert and then delete old ones
+    common_ids = [cg.pk for cg in records]
+    for cg in records:
+        cg.pk = None
+        cg.collection = uncommon_cgc
+    # A concurrent duplicate task may have moved them already, in which case the common rows are just removed
+    bulk_create_in_partition(uncommon_cgc, CohortGenotype, "snpdb_cohortgenotype", records, ignore_conflicts=True)
+    if common_ids:
+        # Deleting off the base table would lock every other collection's partition (it's an inheritance parent,
+        # @see library.django_utils.django_partition), which deadlocks concurrent VCF imports
+        with temporary_db_table(CohortGenotype, common_cgc.get_partition_table()):
+            CohortGenotype.objects.filter(pk__in=common_ids).delete()
+    return len(common_ids)
+
+
 @celery.shared_task(ignore_result=False)
 def common_variant_classified_task(variant_id, common_filter_id):
     """ Moves a variant's genotypes to the uncommon partition, whichever of snpdb.common_variants'
@@ -293,37 +316,31 @@ def common_variant_classified_task(variant_id, common_filter_id):
             return
         logging.info("common_variant_classified_task(%s, %s)", str(variant), str(common_filter))
 
-        # Moving a row is an insert into uncommon then a delete from common - one transaction, so a failure part
-        # way doesn't leave a variant's genotypes in both partitions
-        with transaction.atomic():
-            delete_ids_by_partition = {}
-            for cgc in common_filter.cohortgenotypecollection_set.all():
-                uncommon = cgc.uncommon
-                delete_ids = []
-                records = []
-                for cg in cgc.cohortgenotype_set.filter(variant=variant):
-                    # Because they are in different partitions we can't just update them, need to re-insert and
-                    # then delete old ones
-                    delete_ids.append(cg.pk)
-                    cg.pk = None
-                    cg.collection = uncommon
-                    records.append(cg)
-                # A concurrent duplicate task may have moved them already, in which case the common rows are just
-                # removed
-                bulk_create_in_partition(uncommon, CohortGenotype, "snpdb_cohortgenotype", records,
-                                         ignore_conflicts=True)
-                if delete_ids:
-                    delete_ids_by_partition[cgc.get_partition_table()] = delete_ids
-
-            num_delete_ids = sum(len(delete_ids) for delete_ids in delete_ids_by_partition.values())
-            logging.info("Deleting %d cohort genotype records", num_delete_ids)
-            for partition_table, delete_ids in delete_ids_by_partition.items():
-                # Deleting off the base table would lock every other collection's partition (it's an inheritance
-                # parent, @see library.django_utils.django_partition), which deadlocks concurrent VCF imports
-                with temporary_db_table(CohortGenotype, partition_table):
-                    CohortGenotype.objects.filter(pk__in=delete_ids).delete()
-
+        with advisory_lock(MOVE_TO_UNCOMMON_LOCK, common_filter.pk, shared=True), transaction.atomic():
+            num_moved = 0
+            for common_cgc in common_filter.cohortgenotypecollection_set.all():
+                num_moved += _move_common_genotypes_to_uncommon(common_cgc, variant=variant)
+            logging.info("Moved %d cohort genotype records", num_moved)
             CommonVariantClassified.objects.get_or_create(variant=variant, common_filter=common_filter)
     except:
         log_traceback()
         raise
+
+
+def move_variants_classified_during_import(cgc: CohortGenotypeCollection):
+    """ Import steps read which variants to keep out of common when they start, so can write genotypes there for one
+        that common_variant_classified_task has since handled (#3083). Call once all the genotypes are written """
+    common_cgc = cgc.common_collection
+    if common_cgc is None:
+        return
+
+    # A task already running may have looked in this collection before the genotypes were written, so wait for it to
+    # record its variant. One that starts after this will find them itself
+    with advisory_lock(MOVE_TO_UNCOMMON_LOCK, common_cgc.common_filter_id):
+        pass
+
+    with transaction.atomic():
+        num_moved = _move_common_genotypes_to_uncommon(
+            common_cgc, variant__commonvariantclassified__common_filter=common_cgc.common_filter_id)
+    if num_moved:
+        logging.info("%s: moved %d genotypes of variants classified during import to uncommon", cgc, num_moved)
