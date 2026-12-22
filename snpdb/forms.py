@@ -77,6 +77,7 @@ from snpdb.variant_filters import get_variant_type_choices
 from uicore.utils.form_helpers import FormHelperHelper, form_helper_horizontal
 from uicore.widgets.optional_range_widget import OptionalRangeWidget
 from variantgrid.perm_path import get_visible_url_names
+from variantgrid.tips import get_tips
 
 
 class BaseForm(forms.BaseForm):
@@ -639,6 +640,11 @@ class SettingsFormFeatures:
         return settings.DISCORDANCE_ENABLED
 
     @cached_property
+    def tips_enabled(self) -> bool:
+        """ Any tip applies to this deployment (TIPS_ENABLED, and not all filtered out by URL/setting) """
+        return bool(get_tips())
+
+    @cached_property
     def reanalysis_new_annotation_enabled(self) -> bool:
         implemented_reanalysis_new_annotation = False  # Not yet
         return implemented_reanalysis_new_annotation and self.analysis_enabled
@@ -765,6 +771,7 @@ class SettingsOverrideForm(BaseModelForm):
             "initially_show_zygosity_table": settings_config.analysis_enabled,
             "variant_grid_two_line_rows": settings_config.analysis_enabled,
             "node_grid_auto_load_max_variants": settings_config.analysis_enabled,
+            "show_tips": settings_config.tips_enabled,
         }
 
         for f, visible in field_visibility.items():
