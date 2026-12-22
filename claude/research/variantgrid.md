@@ -83,7 +83,7 @@ so the suite needs no network (`claude/guides/testing.md#external-services-in-te
 (`variantgrid/test_runner.py:VariantGridTestRunner._seed_fake_annotation_versions`),
 then clones it per worker, so the 240-odd test classes asking for it in `setUpTestData` find it there. Under `--keepdb` it drops
 the stale per-worker clones first, and recreates the kept DB instead of migrating it when it has migrations applied that
-are not on disk (another branch's, or the pre-squash history).
+are not on disk (another branch's, or the pre-squash history) or have been edited since they were applied.
 `variantgrid/test_runner.py:FastaRecordingRunner` records the fasta regions a full run touches, to regenerate the sparse
 CI fastas under `variantgrid/data/reference/`. Base classes and fixtures: `claude/guides/testing.md`.
 

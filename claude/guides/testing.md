@@ -15,8 +15,8 @@ python3 manage.py test --keepdb snpdb.tests.test_variant.VariantTest.test_x # on
 python3 manage.py vg tests --changed                                        # only the modules a change puts at risk
 ```
 
-- `--keepdb` skips re-running the migrations; always use it. Drop it only when a migration you wrote changes. A kept DB
-  holding migrations that aren't on disk (another branch's) is recreated automatically.
+- `--keepdb` skips re-running the migrations; always use it. A kept DB holding migrations that aren't on disk (another
+  branch's), or that have been edited since it applied them, is recreated automatically.
 - `vg tests --changed` maps changed files to test labels through the
   first-party import graph and prints `manage.py test` args: a changed module selects every test module that
   transitively imports it; templates / JS / `urls.py` and view, grid, form and template tag modules also select the

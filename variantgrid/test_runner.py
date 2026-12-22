@@ -2,6 +2,7 @@ import atexit
 import json
 import os
 import shutil
+import sys
 
 import cdot.hgvs.dataproviders.fasta_seqfetcher as fasta_seqfetcher
 from django.conf import settings
@@ -12,6 +13,7 @@ from django.test.runner import DiscoverRunner
 
 import library.genomics.fasta_wrapper as fasta_wrapper
 from annotation.fake_data import get_fake_annotation_version
+from library.utils.hash_utils import file_sha256sum
 from snpdb.models.models_genome import GenomeBuild
 
 
@@ -20,6 +22,9 @@ class VariantGridTestRunner(DiscoverRunner):
         import processing dir. External service clients are swapped for recorded-data mocks in settings
         (CLINGEN_ALLELE_REGISTRY_API_CLASS etc.), not here - a spawned worker never runs this runner's
         setup_test_environment """
+
+    # In the test database, so that it stays with a dump of it (CI's cache). Columns: app, name, sha256
+    MIGRATION_HASH_TABLE = "test_runner_migration_hash"
 
     def setup_test_environment(self, **kwargs):
         super().setup_test_environment(**kwargs)
@@ -59,6 +64,9 @@ class VariantGridTestRunner(DiscoverRunner):
         # fixture rows into the real one
         if any(connection.alias == DEFAULT_DB_ALIAS for connection in test_connections):
             self._seed_fake_annotation_versions()
+        for connection, _old_name, created in old_config:
+            if created:
+                self._record_migration_hashes(connection)
         if parallel > 1:
             for connection, _old_name, created in old_config:
                 if created:
@@ -79,12 +87,31 @@ class VariantGridTestRunner(DiscoverRunner):
             get_fake_annotation_version(genome_build)
 
     @staticmethod
-    def _kept_test_dbs_not_matching_disk(aliases) -> bool:
-        """ --keepdb only migrates forwards, so a kept test database holding migrations that aren't on disk - the
-            pre-squash history (#736), or one applied while another branch was checked out - fails in ways that
-            look nothing like the cause (InconsistentMigrationHistory, an IntegrityError on a column the model no
-            longer has). Such a database is rebuilt rather than migrated: it is only a cache of the migrations. """
-        disk_migrations = MigrationLoader(None, ignore_no_migrations=True).disk_migrations.keys()
+    def _disk_migration_hashes() -> dict[tuple[str, str], str]:
+        """ {(app, name): sha256 of the migration's file} """
+        disk_migrations = MigrationLoader(None, ignore_no_migrations=True).disk_migrations
+        hashes = {}
+        for app_and_name, migration in disk_migrations.items():
+            migration_file = sys.modules[migration.__module__].__file__
+            hashes[app_and_name] = file_sha256sum(migration_file)
+        return hashes
+
+    @classmethod
+    def _record_migration_hashes(cls, connection):
+        rows = [(app, name, sha256) for (app, name), sha256 in cls._disk_migration_hashes().items()]
+        with connection.cursor() as cursor:
+            cursor.execute(f"DROP TABLE IF EXISTS {cls.MIGRATION_HASH_TABLE}")
+            cursor.execute(f"CREATE TABLE {cls.MIGRATION_HASH_TABLE} (app text, name text, sha256 text)")
+            cursor.executemany(f"INSERT INTO {cls.MIGRATION_HASH_TABLE} VALUES (%s, %s, %s)", rows)
+
+    @classmethod
+    def _kept_test_dbs_not_matching_disk(cls, aliases) -> bool:
+        """ --keepdb only migrates forwards, and by name, so a kept test database fails in ways that look nothing like
+            the cause (InconsistentMigrationHistory, a column that doesn't exist) when a migration it has applied
+            isn't on disk - the pre-squash history (#736), or another branch's - or has been edited since, as an
+            unmerged PR's can be. Such a database is rebuilt rather than migrated: it is only a cache of the
+            migrations. One without recorded hashes can't be checked, so is rebuilt too. """
+        disk_hashes = cls._disk_migration_hashes()
         stale = False
         for alias in aliases:
             connection = connections[alias]
@@ -97,16 +124,27 @@ class VariantGridTestRunner(DiscoverRunner):
             test_connection = connection.__class__({**connection.settings_dict, "NAME": test_db_name}, alias)
             try:
                 with test_connection.cursor() as cursor:
-                    if "django_migrations" not in test_connection.introspection.table_names(cursor):
+                    table_names = test_connection.introspection.table_names(cursor)
+                    if "django_migrations" not in table_names:
                         continue
                     cursor.execute("SELECT app, name FROM django_migrations")
-                    orphans = sorted(set(cursor.fetchall()) - disk_migrations)
+                    applied = cursor.fetchall()
+                    applied_hashes = {}
+                    if cls.MIGRATION_HASH_TABLE in table_names:
+                        cursor.execute(f"SELECT app, name, sha256 FROM {cls.MIGRATION_HASH_TABLE}")
+                        applied_hashes = {(app, name): sha256 for app, name, sha256 in cursor.fetchall()}
             finally:
                 test_connection.close()
-            if orphans:
-                example = ", ".join(f"{app}.{name}" for app, name in orphans[:3])
-                print(f"Test database '{test_db_name}' has {len(orphans)} migrations applied that aren't on disk "
-                      f"({example}, ...) - recreating it")
+
+            mismatched = []
+            for app_and_name in sorted(applied):
+                disk_hash = disk_hashes.get(app_and_name)
+                if disk_hash is None or disk_hash != applied_hashes.get(app_and_name):
+                    mismatched.append(".".join(app_and_name))
+            if mismatched:
+                example = ", ".join(mismatched[:3])
+                print(f"Test database '{test_db_name}' has {len(mismatched)} migrations applied that aren't on disk, "
+                      f"or not as they are now ({example}...) - recreating it")
                 stale = True
         return stale
 
