@@ -20,7 +20,7 @@
                         <a target='_blank' class="hover-link" href='{{ mastermind_url }}'>{{ mmid3 }}</a>
                     {% endfor %}
                 {% endlabelled %}
-            {% elif not visitor or 'mastermind_mmid3' in visible_fields %}
+            {% elif logged_in or 'mastermind_mmid3' in visible_fields %}
                 {% labelled label="Mastermind" hint="tiny" help=annotation_description.mastermind %}No local Mastermind entry<br><i>may be others on site</i>{% endlabelled %}
             {% endif %}
 

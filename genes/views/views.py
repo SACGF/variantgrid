@@ -52,10 +52,11 @@ from genes.models import (
 from genes.panel_app import create_gene_list_from_panel_app
 from genes.sample_gene_lists import get_sample_gene_list_cards
 from genes.serializers import SampleGeneListSerializer
+from genes.transcript_annotation_releases import get_transcript_annotation_releases
 from library.constants import HOUR_SECS, WEEK_SECS
 from library.django_utils import add_save_message, get_field_counts
 from library.django_utils.shared_page_cache import shared_page_cache, visitor_page_cache
-from library.django_utils.view_utils import is_visitor, public_fragment, public_page
+from library.django_utils.view_utils import public_fragment, public_page
 from library.utils import LazyAttribute, full_class_name
 from library.utils.text_utils import clean_string
 from snpdb.genome_build_manager import GenomeBuildManager
@@ -171,14 +172,16 @@ def export_classifications_gene_symbol(request, gene_symbol: str, genome_build_n
 def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str] = None):
     gene_symbol_obj = get_object_or_404(GeneSymbol, pk=gene_symbol)
     genome_build = GenomeBuildManager.get_current_genome_build()
-    visitor = is_visitor(request)
-    if visitor:
-        view_info = VisitorGeneSymbolViewInfo(gene_symbol_obj, genome_build)
-    else:
+    logged_in = request.user.is_authenticated
+    visitor_warnings = []  # messages are kept in a visitor's cookie
+    if logged_in:
         view_info = GeneSymbolViewInfo(gene_symbol=gene_symbol_obj, desired_genome_build=genome_build,
                                        user=request.user)
         for warning in view_info.warnings():
             messages.add_message(request, messages.WARNING, warning)
+    else:
+        view_info = VisitorGeneSymbolViewInfo(gene_symbol_obj, genome_build)
+        visitor_warnings = view_info.warnings()
 
     context = LazyAttribute.lazy_context(
         view_info,
@@ -211,9 +214,9 @@ def view_gene_symbol(request, gene_symbol: str, genome_build_name: Optional[str]
             "unmatched_classifications_title"
         ]
     )
-    context["visitor"] = visitor
-    context["visitor_warnings"] = view_info.warnings() if visitor else []  # messages are kept in a visitor's cookie
-    context["show_wiki"] = settings.VIEW_GENE_WIKI and not visitor
+    context["logged_in"] = logged_in
+    context["visitor_warnings"] = visitor_warnings
+    context["show_wiki"] = settings.VIEW_GENE_WIKI and logged_in
     context["show_annotation"] = settings.VARIANT_DETAILS_SHOW_ANNOTATION
     context["gene_symbol_page_data"] = _gene_symbol_page_data(view_info)
     gene_name = view_info.hgnc.approved_name if view_info.hgnc else view_info.gene_description
@@ -294,10 +297,14 @@ def view_transcript(request, transcript_id):
         other_chroms_msg = f"Transcript maps to multiple chromosomes ({', '.join(transcript_chroms)})"
         messages.add_message(request, messages.WARNING, other_chroms_msg)
 
+    annotation_releases = get_transcript_annotation_releases(transcript)
+    builds_with_releases = {release.genome_build for release in annotation_releases}
     context = {
         "transcript": transcript,
         "genome_build_genes": genome_build_genes,
-        "transcript_version_details": transcript_version_details
+        "transcript_version_details": transcript_version_details,
+        "annotation_releases": annotation_releases,
+        "builds_without_releases": [gb for gb in genome_builds if gb not in builds_with_releases],
     }
     return render(request, "genes/view_transcript.html", context)
 
@@ -366,9 +373,12 @@ def view_transcript_version(request, transcript_id, version):
         cdot_qs = CdotDataVersion.objects.filter(genome_build__in=transcript_versions_by_build,
                                                  annotation_consortium=transcript.annotation_consortium)
         installed_cdot_by_build = dict(cdot_qs.values_list("genome_build_id", "cdot_version"))
+        annotation_releases = [release for release in get_transcript_annotation_releases(transcript)
+                               if release.transcript_version in transcript_versions_by_build.values()]
         context = {**context, **{"accession": accession,
                                  "transcript_versions_by_build": transcript_versions_by_build,
                                  "installed_cdot_by_build": installed_cdot_by_build,
+                                 "annotation_releases": annotation_releases,
                                  "differences": differences,
                                  "alignment_gap": alignment_gap}}
 
@@ -400,7 +410,7 @@ def gene_symbol_info_tab(request, gene_symbol, tool_tips):
         gene_symbol=get_object_or_404(GeneSymbol, pk=gene_symbol),
         desired_genome_build=None,
         user=None,
-        tool_tips=tool_tips))
+        tool_tips=tool_tips), logged_in=True)
 
 
 @public_fragment("variant")
@@ -409,10 +419,11 @@ def public_gene_symbol_info_tab(request, gene_symbol):
     """ gene_symbol_info_tab for the variant page a visitor sees """
     return _render_gene_symbol_info_tab(request, VisitorGeneSymbolViewInfo(
         gene_symbol=get_object_or_404(GeneSymbol, pk=gene_symbol),
-        desired_genome_build=None))
+        desired_genome_build=None), logged_in=False)
 
 
-def _render_gene_symbol_info_tab(request, view_info: GeneSymbolViewInfo):
+def _render_gene_symbol_info_tab(request, view_info: GeneSymbolViewInfo, logged_in: bool):
+    """ logged_in is passed in as gene_symbol_info_tab is shared between users, so must not read request.user """
     context = LazyAttribute.lazy_context(
         view_info,
         [
@@ -424,7 +435,7 @@ def _render_gene_symbol_info_tab(request, view_info: GeneSymbolViewInfo):
             "panel_app_servers",
         ]
     )
-    context["visitor"] = isinstance(view_info, VisitorGeneSymbolViewInfo)
+    context["logged_in"] = logged_in
     return render(request, 'genes/gene_symbol_info_tab.html', context=context)
 
 

@@ -33,6 +33,8 @@ from snpdb.models import (
 )
 from snpdb.models.models_cached_web_resource import CachedWebResource
 
+clinvar_import_complete_signal = django.dispatch.Signal()  # args: "clinvar_version" - its variants may not be annotated
+
 
 class ClinVarVersion(DataArchiveMixin, SubVersionPartition):
     RECORDS_BASE_TABLE_NAMES = ["annotation_clinvar"]
@@ -72,18 +74,24 @@ def clinvar_version_pre_delete_handler(sender, instance, **kwargs):  # pylint: d
 
 class ClinVarGeneCount(models.Model):
     """ How many of a ClinVarVersion's variants are in each gene, by germline classification (#1565). Counted once per
-        version by annotation/clinvar_gene_counts.py; genes with none of these classifications have no row """
+        version by annotation/clinvar_gene_counts.py; genes with none of these classifications have no row.
+        Each variant is in one column. ClinVar's combined calls count as the higher level (Pathogenic/Likely_pathogenic
+        is pathogenic, Benign/Likely_benign is likely_benign) """
     clinvar_version = models.ForeignKey(ClinVarVersion, on_delete=CASCADE)
     gene = models.ForeignKey(Gene, on_delete=CASCADE)
-    pathogenic = models.IntegerField(default=0)  # Pathogenic / likely pathogenic
+    benign = models.IntegerField(default=0)
+    likely_benign = models.IntegerField(default=0)
     uncertain = models.IntegerField(default=0)
-    benign = models.IntegerField(default=0)  # Benign / likely benign
+    likely_pathogenic = models.IntegerField(default=0)
+    pathogenic = models.IntegerField(default=0)
+    conflicting = models.IntegerField(default=0)  # Submitters disagree, whatever levels they gave
 
     class Meta:
         unique_together = ("clinvar_version", "gene")
 
     def __str__(self):
-        return f"{self.gene_id}: P/LP={self.pathogenic}, VUS={self.uncertain}, B/LB={self.benign}"
+        return f"{self.gene_id}: B={self.benign}, LB={self.likely_benign}, VUS={self.uncertain}, " \
+               f"LP={self.likely_pathogenic}, P={self.pathogenic}, conflicting={self.conflicting}"
 
 
 class ClinVar(models.Model):

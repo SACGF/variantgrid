@@ -26,11 +26,12 @@ from analysis.models.nodes.filters.merge_node import MergeNode
 from analysis.models.nodes.filters.population_node import PopulationNode
 from analysis.models.nodes.filters.zygosity_node import ZygosityNode
 from analysis.models.nodes.sources.sample_node import SampleNode
+from annotation.enums import Pathogenicity
 from annotation.fake_data import get_fake_annotation_version
-from annotation.models import AnnotationRun
+from annotation.models import AnnotationRun, ClinVar
 from annotation.models.models import VariantAnnotation
 from annotation.models.models_version import VariantAnnotationVersion
-from library.django_utils.django_partition import temporary_db_table
+from library.django_utils.django_partition import bulk_create_in_partition, temporary_db_table
 from patients.enums import Zygosity
 from snpdb.enums import CohortGenotypeCollectionType
 from snpdb.fake_data import create_fake_trio
@@ -40,6 +41,11 @@ from snpdb.models.models_cohort import (
     CohortGenotypeCollection,
     CohortGenotypeCommonFilterVersion,
 )
+from snpdb.models.models_zygosity_counts import (
+    VariantZygosityCount,
+    VariantZygosityCountCollection,
+)
+from snpdb.tasks.cohort_genotype_tasks import common_variant_classified_task
 from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
 
 
@@ -363,3 +369,28 @@ class TestRarePopulationNodePruningEquivalence(TestCase):
         for store_id_size_max in [0, 1000]:
             with override_settings(ANALYSIS_NODE_STORE_ID_SIZE_MAX=store_id_size_max):
                 self.assertEqual(self._result_pks(**kwargs), {self.v_rare.pk, self.v_common.pk})
+
+    def _set_clinvar_pathogenic(self, variant):
+        clinvar_version = self.analysis.annotation_version.clinvar_version
+        bulk_create_in_partition(clinvar_version, ClinVar, "annotation_clinvar", [
+            ClinVar(version=clinvar_version, variant=variant, clinvar_variation_id=1, clinvar_allele_id=1,
+                    highest_pathogenicity=Pathogenicity.LIKELY_PATHOGENIC)])
+
+    def test_keep_clinvar_pathogenic_needs_it_out_of_the_common_partition(self):
+        """ #2814 - the node never reads the common partition, so can only keep a variant moved out of it """
+        self._set_clinvar_pathogenic(self.v_common)
+        with override_settings(ANALYSIS_NODE_STORE_ID_SIZE_MAX=0):
+            self.assertEqual(self._result_pks(keep_clinvar_pathogenic=True), {self.v_rare.pk})
+            common_variant_classified_task(self.v_common.pk, self.common_cgc.common_filter_id)
+            self.assertEqual(self._result_pks(keep_clinvar_pathogenic=True), {self.v_rare.pk, self.v_common.pk})
+            self.assertEqual(self._result_pks(keep_clinvar_pathogenic=False), {self.v_rare.pk})
+
+    def test_keep_clinvar_pathogenic_over_internal_counts(self):
+        """ Internal counts are applied in the count's own join unless a kept variant has to get past them """
+        self._set_clinvar_pathogenic(self.v_rare)
+        vzcc = VariantZygosityCountCollection.get_global_germline_counts()
+        bulk_create_in_partition(vzcc, VariantZygosityCount, "snpdb_variantzygositycount", [
+            VariantZygosityCount(collection=vzcc, variant=self.v_rare, het_count=10)])
+        kwargs = {"use_internal_counts": True, "max_samples": 1, "keep_internally_classified_pathogenic": False}
+        self.assertEqual(self._result_pks(keep_clinvar_pathogenic=True, **kwargs), {self.v_rare.pk})
+        self.assertEqual(self._result_pks(keep_clinvar_pathogenic=False, **kwargs), set())

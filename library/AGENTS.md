@@ -41,8 +41,8 @@ Patterns here:
   a deploy (the key holds `GIT_HASH`) or `manage.py bump_shared_page_cache`; anything else they show waits for the timeout.
 - A page a visitor without a login may see (#1360) is `library/django_utils/view_utils.py:public_page` over
   `library/django_utils/shared_page_cache.py:visitor_page_cache`, and an ajax endpoint it loads is `public_fragment`.
-  The view puts `visitor` in the context for its templates and tags; a warning goes there as `visitor_warnings`, since
-  `messages` sets a cookie. Its grids mix in `snpdb/views/datatable_view.py:VisitorDatatableMixin`.
+  The view puts `logged_in` in the context for its templates and tags (a tag takes a page without it as logged in); a
+  warning goes there as `visitor_warnings`, since `messages` sets a cookie. Its grids mix in `snpdb/views/datatable_view.py:VisitorDatatableMixin`.
 - `genes/hgvs/hgvs_matcher.py:HGVSMatcher.local_instance` resolves an HGVS without calling another server, for anything
   a visitor can trigger; `variantopedia/citable_urls.py:resolve_variant` wraps it with the check it needs first.
 - Report caught exceptions with `library/log_utils.py:report_exc_info` (Rollbar + traceback) and non-fatal problems

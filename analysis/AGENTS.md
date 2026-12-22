@@ -110,6 +110,8 @@ Patterns here:
   and keep that rule while `DamageNode.splice_allow_null_any_missing` is set (migration 0021, exports without the key
   via `analysis/analysis_import_export.py:upgrade_legacy_node_fields`), so their Q and cached results don't change.
   The editor only offers that rule on such nodes, with a switch off it.
+- A Population node at ≤ 5% never reads the common genotype partition, so a `keep_...` option there only works for
+  variants `snpdb/common_variants.py:UNCOMMON_VARIANT_SOURCES` keeps out of it: a new one needs a source there too.
 - ACMG presets on the Effect, Population and ClinVar editors (`analysis/node_presets.py`, #2605) fill the form
   client side; the only thing saved is the node's name - the hidden `preset` field carries the picked key, and
   `BaseNodeForm._post_clean` names the node `NodePreset.name` with auto name off. `BaseNodeForm.get_preset_data`

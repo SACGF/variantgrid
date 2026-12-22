@@ -23,7 +23,7 @@ from library.genomics.vcf_enums import (
 from library.utils import json_default_converter
 from library.utils.json_utils import json_dumps_nan_as_null
 from patients.enums import Zygosity
-from snpdb.common_variants import get_classified_high_frequency_variants_qs
+from snpdb.common_variants import get_uncommon_variant_ids
 from snpdb.enums import ProcessingStatus
 from snpdb.models import CohortGenotype, VariantCoordinate, VCFFilter
 from snpdb.models.models import CodeVersion
@@ -151,11 +151,9 @@ class BulkGenotypeVCFProcessor(AbstractBulkVCFProcessor):
         self.cohort_gt_vaf_index -= self.COHORT_GT_NUM_ADDED_FIELDS
 
     def _get_uncommon_variant_ids(self) -> set[int]:
-        uncommon_variant_ids = set()
         if common_collection := self.cohort_genotype_collection.common_collection:
-            uncommon_qs = get_classified_high_frequency_variants_qs(common_collection.common_filter)
-            uncommon_variant_ids.update(uncommon_qs.values_list("pk", flat=True))
-        return uncommon_variant_ids
+            return get_uncommon_variant_ids(common_collection.common_filter)
+        return set()
 
     def _finish(self):
         """ This is called at the very end so we can collect any remaining items to process """

@@ -1,0 +1,46 @@
+{% comment %}
+    annotation_releases: list of genes.transcript_annotation_releases.TranscriptAnnotationRelease
+    show_version: whether to say which version of the transcript each release has
+{% endcomment %}
+<table class="table" id="transcript-annotation-releases">
+    <thead>
+        <tr>
+            <th>Genome Build</th>
+            <th>{{ transcript.get_annotation_consortium_display }} Release</th>
+            <th><span title="The date in the release's name, if it has one. For RefSeq this is the day its transcripts were current, usually a few days before it was published.">Date in Name</span></th>
+            {% if show_version %}<th>Transcript Version</th>{% endif %}
+            <th><span title="Variant annotation on this server that used the release, and when that annotation version was created">Used by Variant Annotation</span></th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for release in annotation_releases %}
+        <tr>
+            <td>{{ release.genome_build }}</td>
+            <td>
+                {% if release.external_url %}
+                    <a class="hover-link external-link" target="_blank" href="{{ release.external_url }}" title="{{ release.external_url }}">{{ release.name }}</a>
+                {% else %}
+                    {{ release.name }}
+                {% endif %}
+            </td>
+            <td>{% if release.name_date %}{{ release.name_date }}{% else %}<span class="no-value">-</span>{% endif %}</td>
+            {% if show_version %}
+            <td>
+                {% if release.transcript_version %}
+                    <a class="hover-link" href="{% url 'view_transcript_version' transcript.pk release.transcript_version.version %}">{{ transcript }}.<b>{{ release.transcript_version.version }}</b></a>
+                {% else %}
+                    <span class="no-value">Not in release</span>
+                {% endif %}
+            </td>
+            {% endif %}
+            <td>
+                {% for vav in release.variant_annotation_versions %}
+                    <div>VEP {{ vav.vep }} ({{ vav.annotation_date|date:"j F Y" }}){% if vav.is_active %} <span class="badge badge-success">Current</span>{% endif %}</div>
+                {% empty %}
+                    <span class="no-value">-</span>
+                {% endfor %}
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
