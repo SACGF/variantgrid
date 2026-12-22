@@ -124,6 +124,7 @@ class FamilyWizardView(FormView):
             "cohort": self.cohort,
             "sample_rows": sample_rows,
             "sample_sexes": self.sample_sexes,
+            "sample_patients": remove_duplicates_from_list([s.patient for s in self.samples if s.patient]),
             "name_suggestions": self.name_suggestions,
             "patient_description_results": [_patient_description_results(s) for s in self.samples],
             "family_name": self.family_name,

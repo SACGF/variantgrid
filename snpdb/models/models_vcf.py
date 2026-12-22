@@ -11,6 +11,7 @@ import logging
 import operator
 import re
 from collections import namedtuple
+from dataclasses import dataclass
 from functools import cached_property, reduce
 from typing import Optional, Union
 
@@ -419,6 +420,18 @@ class VCFFilter(models.Model):
         return filter_string_renderer
 
 
+@dataclass
+class SampleDetectedSex:
+    sample: 'Sample'
+    sex: Sex
+    source: str  # What it was detected from - "sex karyotype XY" / "chrX genotypes"
+    sex_karyotype: Optional[str] = None  # Set when it isn't XX or XY
+
+    @property
+    def somatic(self) -> bool:
+        return self.sample.is_somatic
+
+
 class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin, PreviewModelMixin,
              ExtractionMatchMixin, models.Model):
     """ A VCF sample storing genotype information
@@ -546,6 +559,21 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
         if stats := genotype_stats or self.get_genotype_stats():
             return stats.chrx_sex_guess, stats.chrx_sex_detail
         return Sex.UNKNOWN, "No sex karyotype or chrX genotype counts for this sample"
+
+    def get_own_detected_sex(self) -> SampleDetectedSex:
+        """ This sample's own ploidy result, else its own chrX hom/het guess - unlike get_detected_sex, never a
+            ploidy result from another sample of the same DNA, so the two can be compared (#3064).
+            select_related("sampleploidy") for a list of samples """
+        try:
+            ploidy = self.sampleploidy
+        except ObjectDoesNotExist:
+            ploidy = None
+        if ploidy and ploidy.sex != Sex.UNKNOWN:
+            sex_karyotype = ploidy.sex_karyotype if ploidy.is_sex_chromosome_aneuploidy else None
+            return SampleDetectedSex(self, ploidy.sex, f"sex karyotype {ploidy.sex_karyotype}", sex_karyotype)
+        if stats := self.get_genotype_stats():
+            return SampleDetectedSex(self, stats.chrx_sex_guess, "chrX genotypes")
+        return SampleDetectedSex(self, Sex.UNKNOWN, "")
 
     @cached_property
     def detected_sex(self) -> Sex:
@@ -816,6 +844,11 @@ class SamplePloidy(models.Model):
         if m := SEX_KARYOTYPE_PATTERN.fullmatch(karyotype):
             return Sex.MALE if m.group(2) else Sex.FEMALE
         return Sex.UNKNOWN
+
+    @property
+    def is_sex_chromosome_aneuploidy(self) -> bool:
+        """ A karyotype we can read (@see sex) that isn't XX or XY - XXY, X0, XYY, XXX """
+        return self.sex != Sex.UNKNOWN and self.sex_karyotype.upper() not in ("XX", "XY")
 
     def get_sex_detail(self, for_sample: Sample) -> str:
         detail = f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
