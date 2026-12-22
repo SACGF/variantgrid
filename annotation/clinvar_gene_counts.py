@@ -12,6 +12,7 @@ from collections import Counter
 import celery
 from django.db import transaction
 from django.db.models import Count, Q
+from django.dispatch import Signal
 
 from annotation.annotation_version_querysets import get_queryset_for_annotation_version
 from annotation.annotation_versions import get_lowest_unannotated_variant_id
@@ -21,6 +22,8 @@ from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_clinvar import ClinVarGeneCount, ClinVarVersion
 from genes.models import GeneSymbol
 from snpdb.models import GenomeBuild, Variant
+
+clinvar_gene_counts_complete_signal = Signal()  # args: "clinvar_version"
 
 PATHOGENICITY = "variant__clinvar__highest_pathogenicity"
 COUNT_FILTERS = {
@@ -64,6 +67,7 @@ def count_clinvar_genes(annotation_version: AnnotationVersion) -> int:
             for gene_symbol, counts in counts_by_symbol.items()
         ], batch_size=2000)
     logging.info("Counted %d genes for ClinVar %s", len(counts_by_symbol), clinvar_version)
+    clinvar_gene_counts_complete_signal.send(sender=ClinVarGeneCount, clinvar_version=clinvar_version)
     return len(counts_by_symbol)
 
 

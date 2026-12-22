@@ -312,7 +312,7 @@ landing and tool pages and the hot set's gene and variant pages, each by exact m
 Every other gene or variant public page is sent with `X-Robots-Tag: noindex, nofollow`
 (`variantopedia/middleware.py:PublicHotSetRobotsMiddleware`). Without public pages `robots.txt` is the static file and
 `sitemap.xml` is a 404. Both come from Django, so a deployment's nginx must not alias `/robots.txt` to the static file
-(`config/nginx.conf`). The set is re-chosen nightly by celery beat, or now with `manage.py update_public_hot_set`
+(`config/nginx.conf`). The set is re-chosen when a new ClinVar version has been counted per gene, or now with `manage.py update_public_hot_set`
 after turning a gene or variant page on or changing `PUBLIC_HOT_PINNED_GENES` / `PUBLIC_HOT_PINNED_ALLELES`.
 
 API clients authenticate with an `Authorization: Token <key>` header (`REST_FRAMEWORK`'s `DEFAULT_AUTHENTICATION_CLASSES`).

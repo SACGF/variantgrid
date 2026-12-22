@@ -4,15 +4,15 @@ gene and variant page is where the cost of public pages goes, while most of thei
 one stored list (variantopedia/models.py:PublicHotPage) drives robots.txt, sitemap.xml and the noindex header on every
 other gene and variant page.
 
-Entry points: update_public_hot_set (a nightly celery task, and manage.py update_public_hot_set), robots_txt and
-sitemap_paths (variantopedia/views_robots.py), is_hot_path (variantopedia/middleware.py).
+Entry points: update_public_hot_set (run when a new ClinVar version has been counted per gene, and by manage.py
+update_public_hot_set), robots_txt and sitemap_paths (variantopedia/views_robots.py), is_hot_path
+(variantopedia/middleware.py).
 
-A kind is in the set only while its settings.PUBLIC_PAGES key is on. Each is filled from pinned entries, then the pages
-anonymous visitors opened most (#3043), then, before there is traffic, the genes and variants with the most public
-classifications, then the most ClinVar expert panel / practice guideline records. Every gene symbol and allele has
-a public page (variantopedia/public_access.py), so any that exists qualifies. An entry stays for
-PUBLIC_HOT_SET_MIN_DAYS after it was last selected, so a page a search engine has indexed doesn't turn disallowed the
-following week.
+A kind is in the set only while its settings.PUBLIC_PAGES key is on. Pinned entries come first. Genes are then the
+top by ClinVar pathogenic variants (annotation/models/models_clinvar.py:ClinVarGeneCount) and PubMed articles. Variants
+are the pages anonymous visitors opened most (#3043), then the most public classifications, then ClinVar's expert
+panel / practice guideline records. Every gene symbol and allele has a public page (variantopedia/public_access.py),
+so any that exists qualifies. An entry stays for PUBLIC_HOT_SET_MIN_DAYS after it was last selected.
 """
 from collections.abc import Iterable
 from datetime import timedelta
@@ -20,15 +20,18 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.staticfiles import finders
 from django.db.models import Count, Max
-from django.db.models.functions import Coalesce
 from django.urls import reverse
 from django.utils.timezone import now
 
 from annotation.enums import ClinVarReviewStatus
-from annotation.models import AnnotationVersion, ClinVar, VariantAnnotation
+from annotation.models import (
+    AnnotationVersion,
+    ClinVar,
+    ClinVarVersion,
+    GenePubMedCount,
+)
 from eventlog.public_usage import (
     ALLELE_VIEW_NAME,
-    GENE_SYMBOL_VIEW_NAME,
     most_viewed_public_objects,
 )
 from genes.models import GeneSymbol
@@ -59,20 +62,6 @@ def kind_enabled(kind: PublicHotPageKind) -> bool:
     return settings.PUBLIC_PAGES.get(PUBLIC_PAGE_KEYS[kind], False)
 
 
-def _gene_candidates() -> Iterable[str]:
-    yield from settings.PUBLIC_HOT_PINNED_GENES
-    for gene_symbol, _views in most_viewed_public_objects(GENE_SYMBOL_VIEW_NAME, "gene_symbol",
-                                                          limit=settings.PUBLIC_HOT_GENES):
-        yield gene_symbol
-    allele_info = "classification__allele_info"
-    gene_symbol = Coalesce(f"{allele_info}__grch38__gene_symbol", f"{allele_info}__grch37__gene_symbol")
-    qs = public_classifications().annotate(hot_gene_symbol=gene_symbol).filter(hot_gene_symbol__isnull=False)
-    qs = qs.values_list("hot_gene_symbol").annotate(count=Count("pk")).order_by("-count", "hot_gene_symbol")
-    for gene_symbol, _count in qs[:settings.PUBLIC_HOT_GENES]:
-        yield gene_symbol
-    yield from _clinvar_gene_symbols()
-
-
 def _latest_clinvar_annotation_versions() -> Iterable[AnnotationVersion]:
     for genome_build in GenomeBuild.builds_with_annotation():
         annotation_version = AnnotationVersion.latest_or_none(genome_build, context="public hot set")
@@ -80,18 +69,24 @@ def _latest_clinvar_annotation_versions() -> Iterable[AnnotationVersion]:
             yield annotation_version
 
 
-def _clinvar_gene_symbols() -> Iterable[str]:
-    """ Genes with the most ClinVar expert panel / practice guideline records. Builds give much the same genes and
-        each is a join to its variant annotation, so this stops at the first build that has any """
-    for annotation_version in _latest_clinvar_annotation_versions():
-        clinvar_variants = ClinVar.objects.filter(version=annotation_version.clinvar_version,
-                                                  review_status__in=CLINVAR_TOP_REVIEW_STATUSES).values("variant_id")
-        qs = VariantAnnotation.objects.filter(version=annotation_version.variant_annotation_version,
-                                              variant_id__in=clinvar_variants, symbol__isnull=False)
-        qs = qs.values_list("symbol").annotate(count=Count("pk")).order_by("-count", "symbol")
-        if gene_symbols := [symbol for symbol, _count in qs[:settings.PUBLIC_HOT_GENES]]:
-            yield from gene_symbols
-            return
+def _disease_gene_symbols() -> list[str]:
+    """ Genes with ClinVar pathogenic variants, ordered by their share of those plus their share of PubMed articles:
+        either alone misses genes people look up (long genes collect variants, signalling genes collect articles) """
+    clinvar_version = ClinVarVersion.objects.filter(clinvargenecount__isnull=False).order_by("annotation_date").last()
+    if clinvar_version is None:
+        return []
+    gene_counts_qs = clinvar_version.clinvargenecount_set.filter(pathogenic__gt=0)
+    pathogenic_counts = dict(gene_counts_qs.values_list("gene_symbol", "pathogenic"))
+    pubmed_qs = GenePubMedCount.objects.filter(gene__geneversion__gene_symbol__in=pathogenic_counts)
+    pubmed_counts = dict(pubmed_qs.values_list("gene__geneversion__gene_symbol").annotate(articles=Max("count")))
+    total_pathogenic = sum(pathogenic_counts.values())
+    total_pubmed = sum(pubmed_counts.values()) or 1  # A deployment may not have loaded the PubMed counts
+
+    def score(gene_symbol: str) -> float:
+        return (pathogenic_counts[gene_symbol] / total_pathogenic
+                + pubmed_counts.get(gene_symbol, 0) / total_pubmed)
+
+    return sorted(pathogenic_counts, key=lambda gene_symbol: (-score(gene_symbol), gene_symbol))
 
 
 def _clinvar_allele_ids() -> Iterable[int]:
@@ -126,10 +121,8 @@ def _first_unique(values: Iterable, limit: int) -> list:
 
 def _select_genes() -> dict[str, str]:
     """ {gene symbol: path} """
-    candidates = _first_unique((str(gs) for gs in _gene_candidates()),
-                               limit=len(settings.PUBLIC_HOT_PINNED_GENES) + settings.PUBLIC_HOT_GENES * 3)
-    existing = set(GeneSymbol.objects.filter(symbol__in=candidates).values_list("symbol", flat=True))
-    symbols = [gs for gs in candidates if gs in existing][:max(settings.PUBLIC_HOT_GENES, len(settings.PUBLIC_HOT_PINNED_GENES))]
+    pinned = GeneSymbol.objects.filter(symbol__in=settings.PUBLIC_HOT_PINNED_GENES).values_list("symbol", flat=True)
+    symbols = _first_unique([*pinned, *_disease_gene_symbols()], limit=max(settings.PUBLIC_HOT_GENES, len(pinned)))
     return {gs: reverse("view_gene_symbol", kwargs={"gene_symbol": gs}) for gs in symbols}
 
 
