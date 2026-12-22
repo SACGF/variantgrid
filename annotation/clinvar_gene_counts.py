@@ -2,12 +2,11 @@
 ClinVarGeneCount: a ClinVarVersion's variants per gene by germline classification (#1565), counted once per version.
 
 A variant's gene is its VEP representative transcript's, so a version can only be counted once its variants are
-annotated. count_clinvar_genes_if_ready is called when a ClinVar import finishes and again (through
+annotated. Counts are by Gene, as VEP's symbol for one can be out of date (GRCh37 RefSeq has IKBKAP for ELP1). count_clinvar_genes_if_ready is called when a ClinVar import finishes and again (through
 clinvar_gene_counts_annotation_run_complete_handler) as annotation runs complete, and counts the build's latest version the
 first time both are done. `manage.py calculate_clinvar_gene_counts` counts it now.
 """
 import logging
-from collections import Counter
 
 import celery
 from django.db import transaction
@@ -20,7 +19,6 @@ from annotation.enums import Pathogenicity, VariantAnnotationPipelineType
 from annotation.models.models import VariantAnnotation
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_clinvar import ClinVarGeneCount, ClinVarVersion
-from genes.models import GeneSymbol
 from snpdb.models import GenomeBuild, Variant
 
 clinvar_gene_counts_complete_signal = Signal()  # args: "clinvar_version"
@@ -48,27 +46,22 @@ def count_clinvar_genes(annotation_version: AnnotationVersion) -> int:
     """ (Re)counts annotation_version's ClinVarVersion, returning the number of genes """
     clinvar_version = annotation_version.clinvar_version
     qs = get_queryset_for_annotation_version(VariantAnnotation, annotation_version)
-    qs = qs.filter(symbol__isnull=False, variant__clinvar__highest_pathogenicity__gte=Pathogenicity.BENIGN)
-    qs = qs.values_list("symbol").annotate(**{name: Count("pk", filter=q) for name, q in COUNT_FILTERS.items()})
+    qs = qs.filter(gene__isnull=False, variant__clinvar__highest_pathogenicity__gte=Pathogenicity.BENIGN)
+    qs = qs.values("gene_id").annotate(**{name: Count("pk", filter=q) for name, q in COUNT_FILTERS.items()})
 
-    gene_symbols = GeneSymbol.get_upper_case_lookup()
-    counts_by_symbol: dict[str, Counter] = {}
-    for symbol, *counts in qs:
-        if gene_symbol := gene_symbols.get(symbol.upper()):
-            symbol_counts = counts_by_symbol.setdefault(gene_symbol, Counter())
-            symbol_counts.update(dict(zip(COUNT_FILTERS, counts, strict=True)))
+    gene_counts = []
+    for counts in qs:
+        gene_count = ClinVarGeneCount(clinvar_version=clinvar_version, **counts)
+        gene_counts.append(gene_count)
 
     with transaction.atomic():
         # Two annotation runs finishing together may both get here
         ClinVarVersion.objects.select_for_update().get(pk=clinvar_version.pk)
         clinvar_version.clinvargenecount_set.all().delete()
-        ClinVarGeneCount.objects.bulk_create([
-            ClinVarGeneCount(clinvar_version=clinvar_version, gene_symbol_id=gene_symbol, **counts)
-            for gene_symbol, counts in counts_by_symbol.items()
-        ], batch_size=2000)
-    logging.info("Counted %d genes for ClinVar %s", len(counts_by_symbol), clinvar_version)
+        ClinVarGeneCount.objects.bulk_create(gene_counts, batch_size=2000)
+    logging.info("Counted %d genes for ClinVar %s", len(gene_counts), clinvar_version)
     clinvar_gene_counts_complete_signal.send(sender=ClinVarGeneCount, clinvar_version=clinvar_version)
-    return len(counts_by_symbol)
+    return len(gene_counts)
 
 
 def _get_uncounted_annotation_version(genome_build: GenomeBuild) -> AnnotationVersion | None:

@@ -38,10 +38,10 @@ class Migration(migrations.Migration):
                 ('uncertain', models.IntegerField(default=0)),
                 ('benign', models.IntegerField(default=0)),
                 ('clinvar_version', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='annotation.clinvarversion')),
-                ('gene_symbol', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='genes.genesymbol')),
+                ('gene', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='genes.gene')),
             ],
             options={
-                'unique_together': {('clinvar_version', 'gene_symbol')},
+                'unique_together': {('clinvar_version', 'gene')},
             },
         ),
         ManualOperation.operation_manage(["calculate_clinvar_gene_counts"], test=_test_has_clinvar_versions),

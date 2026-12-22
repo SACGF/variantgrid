@@ -22,7 +22,7 @@ from annotation.enums import ClinVarOncogenicity, ClinVarReviewStatus
 from annotation.models.models_citations import Citation, CitationFetchRequest, CitationFetchResponse
 from annotation.models.models_version import SubVersionPartition
 from annotation.utils.clinvar_constants import CLINVAR_REVIEW_EXPERT_PANEL_STARS_VALUE
-from genes.models import GeneSymbol
+from genes.models import Gene
 from library.django_utils.data_archive_mixin import DataArchiveMixin
 from library.utils import first
 from snpdb.enums import AlleleOriginBucket, SomaticClinicalSignificance
@@ -74,16 +74,16 @@ class ClinVarGeneCount(models.Model):
     """ How many of a ClinVarVersion's variants are in each gene, by germline classification (#1565). Counted once per
         version by annotation/clinvar_gene_counts.py; genes with none of these classifications have no row """
     clinvar_version = models.ForeignKey(ClinVarVersion, on_delete=CASCADE)
-    gene_symbol = models.ForeignKey(GeneSymbol, on_delete=CASCADE)
+    gene = models.ForeignKey(Gene, on_delete=CASCADE)
     pathogenic = models.IntegerField(default=0)  # Pathogenic / likely pathogenic
     uncertain = models.IntegerField(default=0)
     benign = models.IntegerField(default=0)  # Benign / likely benign
 
     class Meta:
-        unique_together = ("clinvar_version", "gene_symbol")
+        unique_together = ("clinvar_version", "gene")
 
     def __str__(self):
-        return f"{self.gene_symbol}: P/LP={self.pathogenic}, VUS={self.uncertain}, B/LB={self.benign}"
+        return f"{self.gene_id}: P/LP={self.pathogenic}, VUS={self.uncertain}, B/LB={self.benign}"
 
 
 class ClinVar(models.Model):

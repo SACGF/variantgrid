@@ -14,6 +14,7 @@ are the pages anonymous visitors opened most (#3043), then the most public class
 panel / practice guideline records. Every gene symbol and allele has a public page (variantopedia/public_access.py),
 so any that exists qualifies. An entry stays for PUBLIC_HOT_SET_MIN_DAYS after it was last selected.
 """
+from collections import Counter
 from collections.abc import Iterable
 from datetime import timedelta
 
@@ -34,7 +35,7 @@ from eventlog.public_usage import (
     ALLELE_VIEW_NAME,
     most_viewed_public_objects,
 )
-from genes.models import GeneSymbol
+from genes.models import GeneSymbol, GeneVersion
 from library.django_utils import public_pages_enabled
 from snpdb.models import Allele, GenomeBuild
 from variantopedia.models import PublicHotPage, PublicHotPageKind
@@ -69,6 +70,14 @@ def _latest_clinvar_annotation_versions() -> Iterable[AnnotationVersion]:
             yield annotation_version
 
 
+def _current_symbols(gene_ids: Iterable[str]) -> dict[str, str]:
+    """ {gene id: symbol}, from the newest build's gene version, as a renamed gene can have its old symbol in GRCh37.
+        Not HGNC's symbol, whose page doesn't have the gene unless a gene version uses it """
+    gene_versions_qs = GeneVersion.objects.filter(gene__in=gene_ids, gene_symbol__isnull=False)
+    # The last of a gene's rows wins
+    return dict(gene_versions_qs.order_by("genome_build", "version").values_list("gene_id", "gene_symbol_id"))
+
+
 def _disease_gene_symbols() -> list[str]:
     """ Genes with ClinVar pathogenic variants, ordered by their share of those plus their share of PubMed articles:
         either alone misses genes people look up (long genes collect variants, signalling genes collect articles) """
@@ -76,7 +85,11 @@ def _disease_gene_symbols() -> list[str]:
     if clinvar_version is None:
         return []
     gene_counts_qs = clinvar_version.clinvargenecount_set.filter(pathogenic__gt=0)
-    pathogenic_counts = dict(gene_counts_qs.values_list("gene_symbol", "pathogenic"))
+    gene_pathogenic = dict(gene_counts_qs.values_list("gene_id", "pathogenic"))
+    pathogenic_counts = Counter()
+    for gene_id, gene_symbol in _current_symbols(gene_pathogenic).items():
+        pathogenic_counts[gene_symbol] += gene_pathogenic[gene_id]
+
     pubmed_qs = GenePubMedCount.objects.filter(gene__geneversion__gene_symbol__in=pathogenic_counts)
     pubmed_counts = dict(pubmed_qs.values_list("gene__geneversion__gene_symbol").annotate(articles=Max("count")))
     total_pathogenic = sum(pathogenic_counts.values())

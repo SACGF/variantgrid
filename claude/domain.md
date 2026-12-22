@@ -93,7 +93,7 @@ are separate facts - a depth-only caller has sample columns without a genotype. 
 
 **Detected sex / sex karyotype** - `snpdb/models/models_vcf.py:Sample.get_detected_sex`. A sample's sex from its DNA, to set
 against the patient record: a ploidy caller's sex karyotype (`snpdb/models/models_vcf.py:SamplePloidy`, read from a DRAGEN
-ploidy VCF's `##estimatedSexKaryotype`) for the sample or another of the same extraction, else the chrX hom/het guess
+ploidy VCF's `##estimatedSexKaryotype`) of the sample itself, never another sample of the same DNA, else the chrX hom/het guess
 (`snpdb/models/models_cohort_stats.py:CohortGenotypeStats.chrx_sex_guess`). Any Y is male, X alone female, so XXY is male.
 
 **Cohort / CohortSample** - `snpdb/models/models_cohort.py:Cohort`, `CohortSample`. An ordered set of Samples. Every VCF has

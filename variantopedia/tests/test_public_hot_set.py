@@ -6,7 +6,8 @@ from django.utils.timezone import now
 
 from annotation.fake_data import get_fake_annotation_version
 from annotation.models import ClinVarGeneCount, GenePubMedCount
-from genes.fake_data import create_fake_transcript_version
+from genes.enums import AnnotationConsortium
+from genes.fake_data import create_fake_gene_version, create_fake_transcript_version
 from genes.models import GeneSymbol
 from library.django_utils.view_utils import public_page
 from snpdb.models import CachedWebResource, GenomeBuild
@@ -29,15 +30,17 @@ class PublicHotSetTest(TestCase):
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        for symbol in ("HOTPINNED", "HOTCLINVAR", "HOTLESS"):
-            GeneSymbol.objects.get_or_create(symbol=symbol)
+        GeneSymbol.objects.get_or_create(symbol="HOTPINNED")
+        for gene_id, symbol in (("980001", "HOTCLINVAR"), ("980002", "HOTLESS")):
+            create_fake_gene_version(GenomeBuild.grch37(), gene_id, symbol, AnnotationConsortium.REFSEQ)
 
     def _count_clinvar(self, **pathogenic_by_symbol: int):
         """ As if a new ClinVar version had been counted """
         clinvar_version = get_fake_annotation_version(GenomeBuild.grch37()).clinvar_version
         clinvar_version.clinvargenecount_set.all().delete()
         for symbol, pathogenic in pathogenic_by_symbol.items():
-            ClinVarGeneCount.objects.create(clinvar_version=clinvar_version, gene_symbol_id=symbol,
+            gene = GeneSymbol.objects.get(symbol=symbol).genes[0]
+            ClinVarGeneCount.objects.create(clinvar_version=clinvar_version, gene=gene,
                                             pathogenic=pathogenic, benign=10)
 
     @override_settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF)
@@ -93,6 +96,13 @@ class PublicHotSetTest(TestCase):
         pubmed_resource = CachedWebResource.objects.create(name="hot set test PubMed counts")
         GenePubMedCount.objects.create(gene=gene_version.gene, count=100, cached_web_resource=pubmed_resource)
         self.assertEqual(hot_genes(), {well_studied})
+
+    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON, PUBLIC_HOT_PINNED_GENES=[])
+    def test_renamed_gene_is_listed_once_by_its_current_symbol(self):
+        create_fake_gene_version(GenomeBuild.grch38(), "980001", "HOTRENAMED", AnnotationConsortium.REFSEQ)
+        self._count_clinvar(HOTCLINVAR=3)
+        update_public_hot_set()
+        self.assertEqual(set(PublicHotPage.objects.values_list("key", flat=True)), {"HOTRENAMED"})
 
     def test_turning_a_page_off_empties_its_kind(self):
         with self.settings(PUBLIC_PAGES=GENE_PAGES_ON):
