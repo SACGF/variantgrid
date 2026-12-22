@@ -23,8 +23,8 @@ CRAWLER_USER_AGENT = re.compile(
     re.IGNORECASE)
 
 SEARCH_VIEW_NAME = "variantopedia:search"
-# Each page answers at its citable URL (#3045) as well as the app's own
-GENE_VIEW_NAMES = ("gene:citable_gene", "genes:view_gene_symbol")
+GENE_VIEW_NAMES = ("genes:view_gene_symbol",)
+# A variant's page answers at its citable URL (#3045), its allele's at the app's own
 ALLELE_VIEW_NAMES = ("variant:citable_variant", "variantopedia:view_allele")
 
 

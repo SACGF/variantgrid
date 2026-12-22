@@ -1,7 +1,7 @@
 """
-The URLs of public gene and variant pages that are fit to be written in a paper (#3045): /gene/<symbol> and
-/variant/<build>/<name>, where the name is an HGVS, "chrom-pos-ref-alt" or a ClinGen allele ID. Database pks mean
-nothing outside a deployment.
+The URLs of public gene and variant pages that are fit to be written in a paper (#3045). A gene symbol's is
+its page's own URL. A variant's is /variant/<build>/<name>, where the name is an HGVS, "chrom-pos-ref-alt" or a ClinGen
+allele ID, as database pks mean nothing outside a deployment.
 
 Entry points: gene_path and canonical_variant_path (the one URL a page declares as canonical, and the public pages hot
 set lists), and resolve_variant (the variant any accepted name is for). Views: variantopedia/views_citable.py.
@@ -34,7 +34,7 @@ COORDINATE_PATTERN = re.compile(r"(\w{1,20})-(\d{1,12})-([GATC]+)-([GATC]+)", re
 
 
 def gene_path(gene_symbol: str) -> str:
-    return reverse("citable_gene", kwargs={"gene_symbol": gene_symbol})
+    return reverse("view_gene_symbol", kwargs={"gene_symbol": gene_symbol})
 
 
 def variant_path(genome_build: GenomeBuild, name: str) -> str:

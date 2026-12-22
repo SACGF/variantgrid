@@ -317,9 +317,9 @@ A visitor's search (#3044, `variantopedia/public_search.py`) is its own read-onl
 Crawlers on a deployment with public pages are kept to the public pages hot set (#3040,
 `variantopedia/public_hot_set.py`): `robots.txt` (`variantopedia/views_robots.py`) disallows everything but the login,
 landing and tool pages and the hot set's gene and variant pages, each by exact match, and `sitemap.xml` lists them.
-The pages are listed at their citable URLs, `/gene/<symbol>` and `/variant/<build>/<HGVS>` (#3045,
-`variantopedia/citable_urls.py`), which every other URL of the same page names as canonical and which answer 404 where
-the page isn't public.
+The pages are listed at their citable URLs, `/genes/view_gene_symbol/<symbol>` and `/variant/<build>/<HGVS>` (#3045,
+`variantopedia/citable_urls.py`), which every other URL of the same page names as canonical. `/variant/...` answers 404
+where the variant page isn't public.
 Every other gene or variant public page is sent with `X-Robots-Tag: noindex, nofollow`, one in the set with `nofollow`
 (`variantopedia/middleware.py:PublicHotSetRobotsMiddleware`). Without public pages `robots.txt` is the static file and
 `sitemap.xml` is a 404. Both come from Django, so a deployment's nginx must not alias `/robots.txt` to the static file

@@ -52,8 +52,8 @@ class PublicSearchTest(TestCase):
 
     def test_one_exact_result_goes_to_its_page(self):
         for search, url in {
-            "gata2": "/gene/GATA2",
-            "NM_001145661": "/gene/GATA2",
+            "gata2": "/genes/view_gene_symbol/GATA2",
+            "NM_001145661": "/genes/view_gene_symbol/GATA2",
             "NM_001145661.2:c.1A>G": self.variant_url,
             "3-128205874-T-C": self.variant_url,
         }.items():
@@ -115,11 +115,11 @@ class LandingPageTest(TestCase):
         cache.clear()
 
     def test_visitor_gets_a_search_box_and_the_hot_genes(self):
-        PublicHotPage.objects.create(kind=PublicHotPageKind.GENE, key="GATA2", path="/gene/GATA2")
+        PublicHotPage.objects.create(kind=PublicHotPageKind.GENE, key="GATA2", path="/genes/view_gene_symbol/GATA2")
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_ON):
             response = self.client.get("/")
         self.assertContains(response, 'id="public-search-form"')
-        self.assertContains(response, 'href="/gene/GATA2"')
+        self.assertContains(response, 'href="/genes/view_gene_symbol/GATA2"')
 
     def test_sign_in_page_without_public_pages(self):
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF):

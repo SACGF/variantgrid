@@ -94,7 +94,7 @@ class CitableURLsTest(TestCase):
                     reverse("view_allele", kwargs={"allele_id": self.allele.pk})]:
             with self.subTest(url):
                 self.assertEqual(self._page_canonical(url), canonical)
-        self.assertEqual(self._page_canonical("/genes/view_gene_symbol/GATA2/GRCh37"), "/gene/GATA2")
+        self.assertEqual(self._page_canonical("/genes/view_gene_symbol/GATA2/GRCh37"), "/genes/view_gene_symbol/GATA2")
 
     def test_name_without_a_build_goes_to_its_build(self):
         response = self.client.get("/variant/NC_000003.11:g.128205874T>C")
@@ -114,7 +114,7 @@ class CitableURLsTest(TestCase):
     def test_not_served_without_public_pages(self):
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF):
             self.client.force_login(User.objects.create_user("citable_urls_user"))
-            for url in ["/gene/GATA2", "/variant/GRCh37/3-128205874-T-C", "/variant/3-128205874-T-C"]:
+            for url in ["/variant/GRCh37/3-128205874-T-C", "/variant/3-128205874-T-C"]:
                 self.assertEqual(self.client.get(url).status_code, 404, url)
             response = self.client.get(reverse("view_variant", kwargs={"variant_id": self.variant.pk}))
             self.assertNotContains(response, "Cite this page")

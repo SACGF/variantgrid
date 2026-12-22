@@ -13,11 +13,7 @@ from library.django_utils.view_utils import login_not_required_include
 from variantgrid import views
 from variantgrid.views import ContactFormView, OneStepRegistrationView
 from variantgrid.views_rest import CapabilitiesView
-from variantopedia.views_citable import (
-    citable_gene,
-    citable_variant,
-    citable_variant_any_build,
-)
+from variantopedia.views_citable import citable_variant, citable_variant_any_build
 from variantopedia.views_robots import view_robots_txt, view_sitemap_xml
 
 admin.autodiscover()
@@ -51,8 +47,7 @@ urlpatterns = [
     path('loading_animations', views.loading_animations, name='loading_animations'),
     path('robots.txt', view_robots_txt, name='robots_txt'),
     path('sitemap.xml', view_sitemap_xml, name='sitemap_xml'),
-    # The URLs of public gene and variant pages, short and free of our pks as they are written in papers (#3045)
-    path('gene/<gene_symbol>', citable_gene, name='citable_gene'),
+    # The URLs of public variant pages, free of our pks as they are written in papers (#3045)
     path('variant/<name>', citable_variant_any_build, name='citable_variant_any_build'),
     path('variant/<genome_build_name>/<name>', citable_variant, name='citable_variant'),
     path('admin/', admin.site.urls),

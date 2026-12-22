@@ -1,6 +1,6 @@
 """
-The gene and variant pages at the URLs papers cite (#3045, variantopedia/citable_urls.py). They exist only where the
-page is public: a deployment without public pages, such as Shariant, answers 404.
+The variant page at the URLs papers cite (#3045, variantopedia/citable_urls.py). It exists only where the page is
+public: a deployment without public pages, such as Shariant, answers 404.
 """
 from django.conf import settings
 from django.core.cache import cache
@@ -9,7 +9,6 @@ from django.shortcuts import redirect
 from django.views.decorators.http import require_safe
 
 from eventlog.middleware import add_view_event_args
-from genes.views.views import view_gene_symbol
 from library.constants import HOUR_SECS
 from library.django_utils.view_utils import public_page
 from library.utils.hash_utils import md5sum_str
@@ -25,16 +24,9 @@ from variantopedia.views import view_variant
 NOT_FOUND = 0
 
 
-def _check_page_is_public(page: str):
-    if not settings.PUBLIC_PAGES.get(page):
-        raise Http404(f"The public {page} page is off")
-
-
-@public_page("gene")
-@require_safe
-def citable_gene(request, gene_symbol: str):
-    _check_page_is_public("gene")
-    return view_gene_symbol(request, gene_symbol)
+def _check_variant_page_is_public():
+    if not settings.PUBLIC_PAGES.get("variant"):
+        raise Http404("The public variant page is off")
 
 
 def _get_variant_or_404(genome_build: GenomeBuild, name: str) -> Variant:
@@ -53,7 +45,7 @@ def _get_variant_or_404(genome_build: GenomeBuild, name: str) -> Variant:
 @public_page("variant")
 @require_safe
 def citable_variant(request, genome_build_name: str, name: str):
-    _check_page_is_public("variant")
+    _check_variant_page_is_public()
     genome_build = get_genome_build_or_404(genome_build_name)
     variant = _get_variant_or_404(genome_build, name)
     if allele := variant.allele:
@@ -65,7 +57,7 @@ def citable_variant(request, genome_build_name: str, name: str):
 @require_safe
 def citable_variant_any_build(request, name: str):
     """ Sends a name given without a build to the first build it is a variant of """
-    _check_page_is_public("variant")
+    _check_variant_page_is_public()
     for genome_build in builds_in_canonical_order():
         if resolve_variant(genome_build, name):
             return redirect(variant_path(genome_build, name))
