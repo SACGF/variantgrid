@@ -1,0 +1,11 @@
+{% comment %} examples: searches to offer as links {% endcomment %}
+<form method="get" action="{% url 'search' %}" class="mb-3" id="public-search-form">
+    <div class="input-group">
+        <input type="text" name="search" class="form-control form-control-lg" value="{{ search|default:"" }}" aria-label="Search"
+               placeholder="Gene, transcript, HGVS, coordinates, rsID or condition">
+        <div class="input-group-append"><button type="submit" class="btn btn-primary">Search</button></div>
+    </div>
+    <div class="text-muted mt-2">Try
+        {% for example in examples %}<a class="hover-link mr-3" href="{% url 'search' %}?search={{ example|urlencode }}">{{ example }}</a>{% endfor %}
+    </div>
+</form>

@@ -8,6 +8,7 @@ rather than a locus, so the page and its IGV link resolve it through the `_get_g
 from collections import defaultdict
 from datetime import timedelta
 from typing import Optional
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
@@ -15,7 +16,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
 from django.db.utils import OperationalError
 from django.forms import model_to_dict
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, redirect, render, resolve_url
 from django.urls import reverse
 from django.utils.timezone import localtime
 
@@ -78,6 +79,7 @@ from variantopedia.interesting_nearby import (
 )
 from variantopedia.page_metadata import variant_page_metadata
 from variantopedia.public_access import public_observations, withhold_annotation
+from variantopedia.public_search import EXAMPLES, public_search
 from variantopedia.variant_types import (
     get_display_examples,
     get_size_limits,
@@ -310,7 +312,27 @@ def variant_tags(request, genome_build_name=None):
     return render(request, 'variantopedia/variant_tags.html', context)
 
 
+def _visitor_search(request):
+    form = forms.SearchForm(request.GET)
+    search_string = form.cleaned_data["search"] if form.is_valid() else ""
+    results = public_search(search_string)
+    add_view_event_args(request, results=len(results.results))
+    if results.single_exact_url:
+        return redirect(results.single_exact_url)
+    context = {
+        "search": search_string,
+        "results": results,
+        "examples": EXAMPLES,
+        "sign_in_url": f"{resolve_url(settings.LOGIN_URL)}?{urlencode({'next': request.get_full_path()})}",
+    }
+    return render(request, "variantopedia/public_search.html", context)
+
+
+@public_page("search")
 def search(request):
+    if is_visitor(request):
+        return _visitor_search(request)
+
     search_string = None
 
     if request.GET.get('classify') is not None:

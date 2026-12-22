@@ -180,6 +180,11 @@ def hot_pages():
     return PublicHotPage.objects.filter(kind__in=kinds).order_by("kind", "path")
 
 
+def hot_genes():
+    """ The stored genes in the order they joined the set: by rank when it was first chosen, later arrivals last """
+    return hot_pages().filter(kind=PublicHotPageKind.GENE).order_by("pk")
+
+
 def is_hot_path(path: str) -> bool:
     return hot_pages().filter(path=path).exists()
 

@@ -14,7 +14,11 @@ from snpdb.enums import AlleleOrigin
 from snpdb.models import Allele, ClinGenAllele, GenomeBuild, VariantAllele
 from snpdb.models.models_variant import VariantCoordinate
 from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
-from variantopedia.citable_urls import MAX_CANONICAL_NAME_LENGTH, canonical_variant_path, resolve_variant
+from variantopedia.citable_urls import (
+    MAX_CANONICAL_NAME_LENGTH,
+    canonical_variant_path,
+    resolve_variant,
+)
 
 PUBLIC_PAGES_ON = {"annotation": True, "gene": True, "variant": True, "search": True}
 PUBLIC_PAGES_OFF = dict.fromkeys(PUBLIC_PAGES_ON, False)

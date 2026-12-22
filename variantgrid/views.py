@@ -28,8 +28,9 @@ from registration.signals import user_registered
 from annotation.source_terms import credited_sources
 from email_manager.models import EmailLog
 from eventlog.notifications import AdminNotificationBuilder
-from library.django_utils import require_superuser
+from library.django_utils import public_pages_enabled, require_superuser
 from library.django_utils.database_utils import get_postgresql_version
+from library.django_utils.shared_page_cache import visitor_page_cache
 from library.email import Email
 from library.git import Git
 from library.log_utils import report_exc_info
@@ -39,6 +40,10 @@ from snpdb.forms import KeycloakUserForm
 from snpdb.keycloak import Keycloak, KeycloakError, KeycloakNewUser
 from snpdb.models import UserSettings
 from snpdb.models.models_lab_request import is_per_user_lab_pattern
+from variantopedia.public_hot_set import hot_genes
+from variantopedia.public_search import EXAMPLES
+
+LANDING_PAGE_GENES = 24
 
 
 class OneStepRegistrationView(SimpleRegistrationView):
@@ -69,7 +74,22 @@ def oidc_login(request):
 def index(request):
     if request.user.is_authenticated:
         return redirect(settings.LOGIN_REDIRECT_URL)
+    if public_pages_enabled():
+        return _landing_page(request)
     return redirect('auth_login')
+
+
+@visitor_page_cache()
+def _landing_page(request):
+    """ The front page for a visitor without a login, where there are public pages for them to see (#3044) """
+    context = {
+        "examples": EXAMPLES,
+        "hot_genes": hot_genes()[:LANDING_PAGE_GENES],
+        "registration_open": getattr(settings, "REGISTRATION_OPEN", False),
+        "show_data_sources": settings.PUBLIC_PAGES["annotation"],
+        "show_search": settings.PUBLIC_PAGES["search"],
+    }
+    return render(request, "landing.html", context)
 
 
 @login_not_required

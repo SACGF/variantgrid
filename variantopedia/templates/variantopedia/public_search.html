@@ -1,0 +1,23 @@
+{% extends "uicore/page/base.html" %}
+{% block title %}Search{% endblock %}
+{% block content %}
+<div class="container">
+    <h3>Search</h3>
+    {% include "variantopedia/public_search_form.html" %}
+    {% if results.results %}
+        <ul class="list-group" id="public-search-results">
+            {% for result in results.results %}
+                <li class="list-group-item">
+                    <span class="text-muted mr-2">{{ result.kind }}</span>
+                    <a class="hover-link{% if result.external %} external-link{% endif %}" href="{{ result.url }}"{% if result.external %} target="_blank" rel="noopener"{% endif %}>{{ result.label }}</a>
+                    <span class="ml-2">{{ result.detail }}</span>
+                </li>
+            {% endfor %}
+        </ul>
+    {% elif search %}
+        <p id="public-search-no-results">Nothing found for <b>{{ search }}</b>.</p>
+        {% for note in results.notes %}<p>{{ note }}</p>{% endfor %}
+        <p><a class="hover-link" href="{{ sign_in_url }}">Sign in</a> to search samples and classifications shared with you, or to add a variant.</p>
+    {% endif %}
+</div>
+{% endblock %}

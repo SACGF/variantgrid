@@ -1,0 +1,29 @@
+{% extends "uicore/page/base.html" %}
+{% comment %} The front page for a visitor without a login, on a deployment with public pages (#3044) {% endcomment %}
+{% block content %}
+<div class="container">
+    <h1>{{ site_name }}</h1>
+    <p class="lead">{{ site_description }}</p>
+    {% if show_search %}
+        {% include "variantopedia/public_search_form.html" %}
+    {% endif %}
+
+    {% if hot_genes %}
+        <h4 class="mt-4">Popular genes</h4>
+        <p id="hot-genes">{% for hot_gene in hot_genes %}<a class="hover-link mr-3 d-inline-block" href="{{ hot_gene.path }}">{{ hot_gene.key }}</a>{% endfor %}</p>
+    {% endif %}
+
+    <h4 class="mt-4">Your own data</h4>
+    <p><a class="hover-link" href="{% url 'auth_login' %}">Sign in</a>{% if registration_open %} or <a class="hover-link" href="{% url 'registration_register' %}">register for a free account</a>{% endif %}
+        to annotate, filter and classify variants from your own samples.</p>
+
+    <h4 class="mt-4">About</h4>
+    <ul>
+        {% if show_search or hot_genes %}<li>To cite a gene or variant, use the text in "Cite this page" at the bottom of its page.</li>{% endif %}
+        {% if show_data_sources %}<li><a class="hover-link" href="{% url 'view_annotation_descriptions' %}">Where the annotation comes from</a></li>{% endif %}
+        <li><a class="hover-link" href="{% url 'credits' %}">Credits and licences</a></li>
+        {% if data_privacy_enabled %}<li><a class="hover-link" href="{% url 'data_privacy' %}">Data and privacy</a></li>{% endif %}
+        {% if contact_us_enabled %}<li><a class="hover-link" href="{% url 'contact_us' %}">Contact us</a></li>{% endif %}
+    </ul>
+</div>
+{% endblock %}

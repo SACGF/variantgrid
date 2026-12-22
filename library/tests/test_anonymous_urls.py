@@ -23,7 +23,7 @@ from library.vg.maps.urls import login_middleware_lets_through
 # Answer anonymously on every deployment that mounts them
 ANONYMOUS_URLS = {
     # Signing in, registration and password reset
-    "",  # sends a visitor to the sign-in page
+    "",  # sends a visitor to the sign-in page, or shows the landing page where there are public pages
     "accounts/activate/<activation_key>/",
     "accounts/activate/complete/",
     "accounts/activate/resend/",
@@ -97,6 +97,7 @@ PUBLIC_PAGE_URLS = {
     "variant/<genome_build_name>/<name>",
     "variant/<name>",
     "variantopedia/a<int:allele_id>",
+    "variantopedia/search",
     "variantopedia/view_allele/<int:allele_id>",
     "variantopedia/view_variant/<int:variant_id>",
     "variantopedia/view_variant/<int:variant_id>/<genome_build_name>",
