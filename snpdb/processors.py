@@ -51,6 +51,7 @@ def settings_context_processor(request):
         context['hostname'] = socket.gethostname()
 
     if settings.SOMALIER.get("enabled"):
-        context['somalier_enabled'] = request.user.is_superuser or not settings.SOMALIER.get("admin_only")
+        # Called only by templates that use it, so other pages don't read the user (library/django_utils/shared_page_cache.py)
+        context['somalier_enabled'] = lambda: request.user.is_superuser or not settings.SOMALIER.get("admin_only")
 
     return context

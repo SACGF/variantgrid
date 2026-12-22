@@ -80,6 +80,7 @@ Deep reference: __uicore_readme.md · claude/research/uicore.md
 
 ## Verifying pages
 Run `vg page <url> --queries` before and after a template or view change; a rising query count is an N+1.
+`--user-reads` lists where a page reads the user - none, and it can be shared between users (`library/AGENTS.md`).
 `--js-writes-to-database` checks a change to a page's JavaScript (inline or static): it loads the page in headless chromium and
 reports uncaught errors and console warnings at the template or static file line they came from, plus failed
 requests; `--click '#tab'` runs a tab's JS too. Pick a URL whose data reaches the changed code. **It writes to the

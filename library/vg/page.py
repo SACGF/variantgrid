@@ -1,7 +1,8 @@
 """
 `vg page`: render one URL through the Django test client against the live database and describe the
 result compactly — status, templates, an accessible-text outline, and (with queries=True) the number
-of queries production would run plus the repeated ones (N+1 candidates).
+of queries production would run plus the repeated ones (N+1 candidates), and (with user_reads=True) where the view
+and its templates read the user, the audit for library/django_utils/shared_page_cache.py.
 
 The request runs as the `claude_agent` user (a plain member of all_users) inside a transaction that
 is always rolled back, so a view with a write side-effect cannot dirty the database. Templates are
@@ -24,6 +25,7 @@ from celery.app.base import Celery
 from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.auth.models import User
+from django.core.handlers.base import BaseHandler
 from django.db import connection, transaction
 from django.template import Template
 from django.test import Client, override_settings
@@ -31,6 +33,7 @@ from django.test.signals import template_rendered
 from django.test.utils import CaptureQueriesContext, instrumented_test_render
 from django.urls import NoReverseMatch, reverse
 
+from library.django_utils.shared_page_cache import UserReads, recording_user_reads
 from library.django_utils.unittest_utils import _normalize_sql, production_query_count
 from library.guardian_utils import all_users_group
 from snpdb.models.models import Lab
@@ -53,6 +56,7 @@ class PageResult:
     production_queries: int | None = None
     total_queries: int | None = None
     repeated: list[tuple[str, int]] = field(default_factory=list)
+    user_reads: list[str] | None = None
 
 
 class AgentUserMissing(Exception):
@@ -165,6 +169,27 @@ def _track_templates(templates: list[str]):
         Template._render = original_render  # pylint: disable=protected-access
 
 
+@contextmanager
+def _record_user_reads(reads: UserReads):
+    """ Runs every view inside recording_user_reads, rendering a TemplateResponse there so its template is covered """
+    original_make_view_atomic = BaseHandler.make_view_atomic
+
+    def make_view_atomic(handler, view):
+        atomic_view = original_make_view_atomic(handler, view)
+
+        def recorded_view(request, *args, **kwargs):
+            with recording_user_reads(request) as view_reads:
+                response = atomic_view(request, *args, **kwargs)
+                if hasattr(response, "render") and not getattr(response, "is_rendered", True):
+                    response.render()
+            reads.reads.extend(view_reads.reads)
+            return response
+        return recorded_view
+
+    with mock.patch.object(BaseHandler, "make_view_atomic", make_view_atomic):
+        yield
+
+
 def _outline(soup: BeautifulSoup) -> tuple[list[str], list[tuple[str, str]], list[str]]:
     outline, links, forms = [], [], []
     title = soup.title.get_text(strip=True) if soup.title else ""
@@ -205,16 +230,18 @@ def _outline(soup: BeautifulSoup) -> tuple[list[str], list[tuple[str, str]], lis
 
 
 def render_page(url_or_name: str, username: str | None = None, kwargs: dict | None = None,
-                queries: bool = False) -> PageResult:
+                queries: bool = False, user_reads: bool = False) -> PageResult:
     url = resolve_url(url_or_name, kwargs)
     user = get_agent_user(username or AGENT_USERNAME)
     client = Client(SERVER_NAME="localhost")
     templates: list[str] = []
+    reads = UserReads()
 
     with transaction.atomic(), _track_templates(templates), CaptureQueriesContext(connection) as ctx:
         client.force_login(user)  # inside the transaction: login() writes last_login
         login_queries = len(ctx.captured_queries)
-        response = client.get(url, follow=False)
+        with _record_user_reads(reads) if user_reads else ExitStack():
+            response = client.get(url, follow=False)
         transaction.set_rollback(True)
 
     content = response.content.decode(response.charset or "utf-8", errors="replace") if hasattr(response, "content") else ""
@@ -226,6 +253,8 @@ def render_page(url_or_name: str, username: str | None = None, kwargs: dict | No
     result = PageResult(url=url, status=response.status_code, templates=templates, outline=outline,
                         text=text, html=content, links=links, forms=forms,
                         redirect_to=response.get("Location") if 300 <= response.status_code < 400 else None)
+    if user_reads:
+        result.user_reads = reads.by_location()
     if queries:
         captured = ctx.captured_queries[login_queries:]
         sql = [q["sql"] for q in captured if not q["sql"].startswith(("SAVEPOINT", "RELEASE SAVEPOINT", "ROLLBACK TO"))]

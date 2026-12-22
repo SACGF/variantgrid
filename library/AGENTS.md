@@ -32,6 +32,13 @@ Patterns here:
   standard groups are `library/guardian_utils.py:all_users_group` / `public_group` / `bot_group`, the system user `admin_bot`.
   Share with `public_group` only what a visitor without a login may see (reference data); anything built from a
   user's samples goes to `all_users_group` (#3038). What public pages show is decided in `variantopedia/public_access.py`.
+- A page whose body is the same for every user is cached once for all of them with
+  `library/django_utils/shared_page_cache.py:shared_page_cache` (#2655), not `cache_page` (which caches per session
+  on any login-required page). It stores nothing when the view or its templates read `request.user`, the session, the
+  CSRF token or the messages; `vg page <url> --user-reads` lists where a candidate page does. It can't see
+  `request.COOKIES` or headers, so a view that reads them is not a candidate. `key_fn` may read the user - its value
+  goes in the key. Entries are dropped by a new annotation version (`annotation/signals/shared_page_cache_bump.py`),
+  a deploy (the key holds `GIT_HASH`) or `manage.py bump_shared_page_cache`; anything else they show waits for the timeout.
 - Report caught exceptions with `library/log_utils.py:report_exc_info` (Rollbar + traceback) and non-fatal problems
   with `library/log_utils.py:report_message`; both find the current request via `library/request_context.py`.
   `report_message` and `eventlog/notifications.py:report_event` (level info) drop Rollbar messages below `ROLLBAR['min_level']` (default warning);
