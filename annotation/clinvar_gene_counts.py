@@ -55,14 +55,16 @@ def count_clinvar_genes(annotation_version: AnnotationVersion) -> int:
             symbol_counts = counts_by_symbol.setdefault(gene_symbol, Counter())
             symbol_counts.update(dict(zip(COUNT_FILTERS, counts, strict=True)))
 
+    gene_counts = []
+    for gene_symbol, symbol_counts in counts_by_symbol.items():
+        gene_count = ClinVarGeneCount(clinvar_version=clinvar_version, gene_symbol_id=gene_symbol, **symbol_counts)
+        gene_counts.append(gene_count)
+
     with transaction.atomic():
         # Two annotation runs finishing together may both get here
         ClinVarVersion.objects.select_for_update().get(pk=clinvar_version.pk)
         clinvar_version.clinvargenecount_set.all().delete()
-        ClinVarGeneCount.objects.bulk_create([
-            ClinVarGeneCount(clinvar_version=clinvar_version, gene_symbol_id=gene_symbol, **counts)
-            for gene_symbol, counts in counts_by_symbol.items()
-        ], batch_size=2000)
+        ClinVarGeneCount.objects.bulk_create(gene_counts, batch_size=2000)
     logging.info("Counted %d genes for ClinVar %s", len(counts_by_symbol), clinvar_version)
     return len(counts_by_symbol)
 
