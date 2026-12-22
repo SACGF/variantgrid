@@ -13,6 +13,9 @@ class AnnotationConfig(AppConfig):
         from Bio import Entrez
         from django.conf import settings
 
+        from annotation.clinvar_gene_counts import (
+            clinvar_gene_counts_annotation_run_complete_handler,
+        )
         from annotation.models import AnnotationRun
 
         # Registers receivers on import - noqa: F401 keeps the unused-import autofix from
@@ -62,6 +65,7 @@ class AnnotationConfig(AppConfig):
 
         # #1670: every route by which an AnnotationRun's on-disk output is reclaimed
         annotation_run_complete_signal.connect(annotation_run_complete_cleanup_handler)
+        annotation_run_complete_signal.connect(clinvar_gene_counts_annotation_run_complete_handler)
         annotation_run_discarded_signal.connect(annotation_run_discarded_cleanup_handler)
         annotation_run_reset_signal.connect(annotation_run_reset_cleanup_handler)
         pre_delete.connect(annotation_run_pre_delete_handler, sender=AnnotationRun)

@@ -1,0 +1,31 @@
+{% if check.has_message %}
+    <div class="alert {% if check.has_disagreement %}alert-warning{% else %}alert-info{% endif %} patient-sex-check">
+        {% if check.has_disagreement %}
+            <div>
+                {% if check.record_disagrees %}
+                    The record for patient <a href="{{ check.patient.get_absolute_url }}">{{ check.patient }}</a> says <b>{{ check.patient_sex.label }}</b>
+                    but {% if check.samples_disagree %}its samples detect different sexes{% else %}its samples detect <b>{{ check.germline.0.sex.label }}</b>{% endif %}
+                {% else %}
+                    The samples of patient <a href="{{ check.patient.get_absolute_url }}">{{ check.patient }}</a> detect different sexes
+                {% endif %}
+                - a possible sample swap, or a sample linked to the wrong patient:
+            </div>
+            <ul class="mb-0">
+                {% for s in check.germline %}
+                    <li><a href="{{ s.sample.get_absolute_url }}">{{ s.sample.name }}</a>: <b>{{ s.sex.label }}</b>, from its {{ s.source }}</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        {% for s in check.sex_karyotype_findings %}
+            <div>Sample <a href="{{ s.sample.get_absolute_url }}">{{ s.sample.name }}</a> has sex karyotype <b>{{ s.sex_karyotype }}</b> (not XX or XY)</div>
+        {% endfor %}
+        {% for s in check.somatic_differing %}
+            <div class="text-muted">Somatic sample <a href="{{ s.sample.get_absolute_url }}">{{ s.sample.name }}</a> detects {{ s.sex.label }} from its {{ s.source }}
+                - not compared, as a tumour can lose chrY</div>
+        {% endfor %}
+    </div>
+{% elif show_agreement and check.germline %}
+    <div class="text-muted small mb-2 patient-sex-check">
+        Detected sex of {{ check.germline|length }} sample{{ check.germline|length|pluralize }}: {{ check.germline.0.sex.label }}{% if check.patient_sex != 'U' %}, agreeing with the patient record{% endif %}
+    </div>
+{% endif %}

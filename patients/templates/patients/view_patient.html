@@ -9,6 +9,7 @@
 {% load phenotype_tags %}
 {% load related_data_tags %}
 {% load related_analyses_tags %}
+{% load patient_tags %}
 {% block title %}View Patient {{ patient }}{% endblock title %}
 {% block head %}
     <link href="{% static 'js/lib/filepond/4.32.12/filepond.min.css' %}" rel="stylesheet">
@@ -44,6 +45,7 @@
                 or mislabel. See <a href="#sample-relatedness">Sample Relatedness</a> below.
             </div>
         {% endif %}
+        {% patient_sex_check patient show_agreement=True %}
         {% ui_register_tab_embedded label="Patient" tab_set="patients" %}
             <form id="patient-form" method="post">
                 {% csrf_token %}
