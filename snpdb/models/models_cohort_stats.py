@@ -40,8 +40,8 @@ CHRX_SEX_HELP = (
     "pseudoautosomal regions aren't counted."
 )
 DETECTED_SEX_HELP = (
-    "A ploidy caller's sex karyotype estimated from depth (a DRAGEN ploidy VCF's header), for this sample or "
-    f"another sample of the same extraction. Without one: {CHRX_SEX_HELP}"
+    "A ploidy caller's sex karyotype estimated from depth (a DRAGEN ploidy VCF's header) for this sample. "
+    f"Without one: {CHRX_SEX_HELP}"
 )
 
 

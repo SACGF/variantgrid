@@ -20,7 +20,7 @@ from django.contrib.auth.models import Group, User
 from django.contrib.postgres.fields.array import ArrayField
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import models
-from django.db.models import Case, Field, Lookup, When
+from django.db.models import Field, Lookup
 from django.db.models.deletion import CASCADE, SET_NULL
 from django.db.models.functions import Substr
 from django.db.models.query_utils import Q
@@ -536,38 +536,29 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
         return self.cohortgenotypestats_set.filter(cohort_genotype_collection=cgc,
                                                    filter_key__isnull=True, passing_filter=False).first()
 
-    @cached_property
+    @property
     def ploidy(self) -> Optional['SamplePloidy']:
-        """ A ploidy caller's result for this sample's DNA: its own, else the latest from another sample of the
-            same extraction or SeqAuto sequencing sample - a DRAGEN ploidy VCF is a separate upload from the small
-            variant VCF, and a pipeline that links no extractions (WGS) still registers both off the one sequencing
-            sample. Not from the patient's other samples, whose specimens can differ (mosaicism, a tumour that has
-            lost chrY) """
-        same_dna = Q(sample=self)
-        if self.extraction_id:
-            same_dna |= Q(sample__extraction_id=self.extraction_id)
-        same_dna |= Q(sample__samplefromsequencingsample__sequencing_sample__samplefromsequencingsample__sample=self)
-        ploidy_qs = SamplePloidy.objects.select_related("sample").filter(same_dna).distinct()
-        own_first = Case(When(sample=self, then=0), default=1)
-        return ploidy_qs.order_by(own_first, "-sample_id").first()
+        """ This sample's own ploidy caller result - never another sample's, even of the same DNA, so each sample's
+            detected sex is an independent check against the patient record (#2992).
+            select_related("sampleploidy") for a list of samples """
+        try:
+            return self.sampleploidy
+        except ObjectDoesNotExist:
+            return None
 
     def get_detected_sex(self, genotype_stats: Optional['CohortGenotypeStats'] = None) -> tuple[Sex, str]:
         """ (sex, what it was detected from): the ploidy caller's sex karyotype (@see ploidy), else the chrX
             hom/het guess. Pass genotype_stats already fetched for a table of samples to save the lookup """
         if (ploidy := self.ploidy) and (sex := ploidy.sex) != Sex.UNKNOWN:
-            return sex, ploidy.get_sex_detail(self)
+            return sex, ploidy.sex_detail
         if stats := genotype_stats or self.get_genotype_stats():
             return stats.chrx_sex_guess, stats.chrx_sex_detail
         return Sex.UNKNOWN, "No sex karyotype or chrX genotype counts for this sample"
 
     def get_own_detected_sex(self) -> SampleDetectedSex:
-        """ This sample's own ploidy result, else its own chrX hom/het guess - unlike get_detected_sex, never a
-            ploidy result from another sample of the same DNA, so the two can be compared (#3064).
+        """ get_detected_sex with the karyotype kept apart, for comparing samples (#3064).
             select_related("sampleploidy") for a list of samples """
-        try:
-            ploidy = self.sampleploidy
-        except ObjectDoesNotExist:
-            ploidy = None
+        ploidy = self.ploidy
         if ploidy and ploidy.sex != Sex.UNKNOWN:
             sex_karyotype = ploidy.sex_karyotype if ploidy.is_sex_chromosome_aneuploidy else None
             return SampleDetectedSex(self, ploidy.sex, f"sex karyotype {ploidy.sex_karyotype}", sex_karyotype)
@@ -850,15 +841,9 @@ class SamplePloidy(models.Model):
         """ A karyotype we can read (@see sex) that isn't XX or XY - XXY, X0, XYY, XXX """
         return self.sex != Sex.UNKNOWN and self.sex_karyotype.upper() not in ("XX", "XY")
 
-    def get_sex_detail(self, for_sample: Sample) -> str:
-        detail = f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
-        if self.sample_id != for_sample.pk:
-            if for_sample.extraction_id and self.sample.extraction_id == for_sample.extraction_id:
-                shared = "extraction"
-            else:
-                shared = "sequencing sample"
-            detail += f" of sample {self.sample.name}, which shares this sample's {shared}"
-        return detail
+    @property
+    def sex_detail(self) -> str:
+        return f"Sex karyotype {self.sex_karyotype}, estimated from depth by the ploidy caller (VCF header)"
 
 
 class VCFAlleleSource(AlleleSource):

@@ -2,8 +2,7 @@
     and with the patient record. A disagreement is a sign of a sample swap or a sample linked to the wrong patient.
 
     Each sample is judged on its own DNA (Sample.get_own_detected_sex) - its own ploidy caller's sex karyotype, else
-    its own chrX genotypes - not the karyotype Sample.ploidy borrows from another sample of the same extraction, so
-    a small variant VCF and the ploidy VCF from the same DNA are compared rather than made to agree.
+    its own chrX genotypes - so a small variant VCF and the ploidy VCF from the same DNA are compared.
 
     Entry point: PatientSexCheck.for_patient, shown by the patient_sex_check template tag (patients/templatetags/patient_tags.py)
     on the patient and sample pages and in the Duo / Trio / Quad wizard.
