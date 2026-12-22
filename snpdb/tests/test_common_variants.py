@@ -25,6 +25,7 @@ from snpdb.models import (
     CohortGenotypeCommonFilterVersion,
     GenomeBuild,
 )
+from upload.tasks.vcf.genotype_vcf_tasks import ImportGenotypeVCFSuccessTask
 
 COMMON_AF = 0.2
 RARE_AF = 0.001
@@ -46,19 +47,27 @@ class ClinVarCommonVariantsTest(TestCase):
             "rare_pathogenic": {"gnomad_af": RARE_AF},
         })
 
-        cohort = create_fake_cohort(User.objects.get_or_create(username="testuser")[0], cls.genome_build)
-        cls.uncommon_cgc = cohort.cohort_genotype_collection
         cls.common_filter = CohortGenotypeCommonFilterVersion.objects.create(genome_build=cls.genome_build,
                                                                             **COMMON_FILTER_SETTINGS)
-        cls.common_cgc = CohortGenotypeCollection.objects.create(
-            cohort=cohort, cohort_version=cohort.version, num_samples=cls.uncommon_cgc.num_samples,
-            collection_type=CohortGenotypeCollectionType.COMMON, common_filter=cls.common_filter)
-        cls.uncommon_cgc.common_collection = cls.common_cgc
-        cls.uncommon_cgc.save()
+        cls.common_cgc = cls._create_common_cgc("imported")
+        cls.uncommon_cgc = cls.common_cgc.uncommon
+        cls.importing_common_cgc = cls._create_common_cgc("importing")
         for name, variant in cls.variants.items():
             cgc = cls.uncommon_cgc if name == "rare_pathogenic" else cls.common_cgc
             bulk_create_in_partition(cgc, CohortGenotype, "snpdb_cohortgenotype",
                                      [CohortGenotype(collection=cgc, variant=variant, samples_zygosity="OOO")])
+
+    @classmethod
+    def _create_common_cgc(cls, name: str) -> CohortGenotypeCollection:
+        user = User.objects.get_or_create(username="testuser")[0]
+        cohort = create_fake_cohort(user, cls.genome_build, name=name)
+        uncommon_cgc = cohort.cohort_genotype_collection
+        common_cgc = CohortGenotypeCollection.objects.create(
+            cohort=cohort, cohort_version=cohort.version, num_samples=uncommon_cgc.num_samples,
+            collection_type=CohortGenotypeCollectionType.COMMON, common_filter=cls.common_filter)
+        uncommon_cgc.common_collection = common_cgc
+        uncommon_cgc.save()
+        return common_cgc
 
     def _create_clinvar_version(self, sha256_hash: str, pathogenicity: dict[str, Pathogenicity]) -> ClinVarVersion:
         clinvar_version = ClinVarVersion.objects.create(filename=f"{sha256_hash}.vcf", sha256_hash=sha256_hash,
@@ -73,6 +82,11 @@ class ClinVarCommonVariantsTest(TestCase):
         upload_step = SimpleNamespace(file_upload=SimpleNamespace(sha256_hash=clinvar_version.sha256_hash))
         with self.captureOnCommitCallbacks(execute=True):
             ImportClinVarSuccessTask.process_items(upload_step)
+
+    def _write_to_importing_common(self, names: list[str]):
+        bulk_create_in_partition(self.importing_common_cgc, CohortGenotype, "snpdb_cohortgenotype", [
+            CohortGenotype(collection=self.importing_common_cgc, variant=self.variants[name], samples_zygosity="EEE")
+            for name in names])
 
     def _names_in(self, cgc) -> set[str]:
         with temporary_db_table(CohortGenotype, cgc.get_partition_table()):
@@ -101,6 +115,28 @@ class ClinVarCommonVariantsTest(TestCase):
         self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))
         self._finish_clinvar_import(self._create_clinvar_version("v2", {"pathogenic": Pathogenicity.UNCERTAIN}))
         self.assertEqual(self._names_kept_out_of_common_by_import(), {"pathogenic"})
+
+    def test_import_running_during_the_move_ends_up_uncommon(self):
+        """ Its steps wrote to common after the move, as they'd read what to keep out of it beforehand (#3083) """
+        self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))
+        self._write_to_importing_common(["pathogenic", "vus"])
+
+        vcf = self.importing_common_cgc.cohort.vcf
+        upload_step = SimpleNamespace(get_uploaded_vcf=lambda: SimpleNamespace(vcf=vcf))
+        ImportGenotypeVCFSuccessTask.process_items(upload_step)
+        self.assertEqual(self._names_in(self.importing_common_cgc), {"vus"})
+        self.assertEqual(self._names_in(self.importing_common_cgc.uncommon), {"pathogenic"})
+
+    def test_one_off_moves_what_past_imports_left_in_common(self):
+        self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))
+        self._write_to_importing_common(["pathogenic", "vus"])
+
+        command = "one_off_move_variants_classified_during_import"
+        call_command(command, "--dry-run", stdout=StringIO())
+        self.assertEqual(self._names_in(self.importing_common_cgc), {"pathogenic", "vus"})
+        call_command(command, stdout=StringIO())
+        self.assertEqual(self._names_in(self.importing_common_cgc), {"vus"})
+        self.assertEqual(self._names_in(self.importing_common_cgc.uncommon), {"pathogenic"})
 
     def test_new_filter_starts_with_clinvar_pathogenic(self):
         self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))

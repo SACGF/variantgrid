@@ -148,17 +148,19 @@ def pg_settings(local: bool = False, **values):
 
 
 @contextlib.contextmanager
-def advisory_lock(name: str, key: int):
+def advisory_lock(name: str, key: int, shared: bool = False):
     """ Session-level Postgres advisory lock on (name, key), waiting for it if another connection holds it.
+        Any number of connections can hold it shared at once, but not while another holds it exclusively.
         Not tied to a transaction, so it can be held across work that commits as it goes; a connection that
         dies releases it, so a lost worker never leaves it held """
+    suffix = "_shared" if shared else ""
     with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_lock(hashtext(%s), %s)", [name, key])
+        cursor.execute(f"SELECT pg_advisory_lock{suffix}(hashtext(%s), %s)", [name, key])
     try:
         yield
     finally:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_unlock(hashtext(%s), %s)", [name, key])
+            cursor.execute(f"SELECT pg_advisory_unlock{suffix}(hashtext(%s), %s)", [name, key])
 
 
 def query_was_cancelled(e: OperationalError) -> bool:
