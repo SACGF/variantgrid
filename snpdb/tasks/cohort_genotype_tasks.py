@@ -327,12 +327,13 @@ def common_variant_classified_task(variant_id, common_filter_id):
         raise
 
 
-def move_variants_classified_during_import(cgc: CohortGenotypeCollection):
+def move_variants_classified_during_import(cgc: CohortGenotypeCollection) -> int:
     """ Import steps read which variants to keep out of common when they start, so can write genotypes there for one
-        that common_variant_classified_task has since handled (#3083). Call once all the genotypes are written """
+        that common_variant_classified_task has since handled (#3083). Call once all the genotypes are written.
+        Returns the number of genotypes moved """
     common_cgc = cgc.common_collection
     if common_cgc is None:
-        return
+        return 0
 
     # A task already running may have looked in this collection before the genotypes were written, so wait for it to
     # record its variant. One that starts after this will find them itself
@@ -344,3 +345,4 @@ def move_variants_classified_during_import(cgc: CohortGenotypeCollection):
             common_cgc, variant__commonvariantclassified__common_filter=common_cgc.common_filter_id)
     if num_moved:
         logging.info("%s: moved %d genotypes of variants classified during import to uncommon", cgc, num_moved)
+    return num_moved

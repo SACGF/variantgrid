@@ -83,6 +83,11 @@ class ClinVarCommonVariantsTest(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             ImportClinVarSuccessTask.process_items(upload_step)
 
+    def _write_to_importing_common(self, names: list[str]):
+        bulk_create_in_partition(self.importing_common_cgc, CohortGenotype, "snpdb_cohortgenotype", [
+            CohortGenotype(collection=self.importing_common_cgc, variant=self.variants[name], samples_zygosity="EEE")
+            for name in names])
+
     def _names_in(self, cgc) -> set[str]:
         with temporary_db_table(CohortGenotype, cgc.get_partition_table()):
             variant_ids = set(CohortGenotype.objects.values_list("variant_id", flat=True))
@@ -114,13 +119,22 @@ class ClinVarCommonVariantsTest(TestCase):
     def test_import_running_during_the_move_ends_up_uncommon(self):
         """ Its steps wrote to common after the move, as they'd read what to keep out of it beforehand (#3083) """
         self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))
-        bulk_create_in_partition(self.importing_common_cgc, CohortGenotype, "snpdb_cohortgenotype", [
-            CohortGenotype(collection=self.importing_common_cgc, variant=self.variants[name], samples_zygosity="EEE")
-            for name in ("pathogenic", "vus")])
+        self._write_to_importing_common(["pathogenic", "vus"])
 
         vcf = self.importing_common_cgc.cohort.vcf
         upload_step = SimpleNamespace(get_uploaded_vcf=lambda: SimpleNamespace(vcf=vcf))
         ImportGenotypeVCFSuccessTask.process_items(upload_step)
+        self.assertEqual(self._names_in(self.importing_common_cgc), {"vus"})
+        self.assertEqual(self._names_in(self.importing_common_cgc.uncommon), {"pathogenic"})
+
+    def test_one_off_moves_what_past_imports_left_in_common(self):
+        self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))
+        self._write_to_importing_common(["pathogenic", "vus"])
+
+        command = "one_off_move_variants_classified_during_import"
+        call_command(command, "--dry-run", stdout=StringIO())
+        self.assertEqual(self._names_in(self.importing_common_cgc), {"pathogenic", "vus"})
+        call_command(command, stdout=StringIO())
         self.assertEqual(self._names_in(self.importing_common_cgc), {"vus"})
         self.assertEqual(self._names_in(self.importing_common_cgc.uncommon), {"pathogenic"})
 
