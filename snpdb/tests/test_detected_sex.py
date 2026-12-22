@@ -117,7 +117,8 @@ class TestPloidyHeader(TestCase):
 
 
 class TestSampleDetectedSexFromKaryotype(TestCase):
-    """ A DRAGEN ploidy VCF is a separate upload, linked to the small variant VCF's sample by extraction """
+    """ A DRAGEN ploidy VCF is a separate upload from the small variant VCF, and its karyotype stays with its own
+        sample, so each sample's detected sex is an independent check (#2992) """
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
@@ -126,8 +127,6 @@ class TestSampleDetectedSexFromKaryotype(TestCase):
         patient = Patient.objects.create(first_name="KARYOTYPE", last_name="PATIENT")
         specimen = Specimen.objects.create(patient=patient, reference_id="SPEC1")
         cls.extraction = Extraction.objects.create(specimen=specimen, reference_id="EXT1")
-        other_specimen = Specimen.objects.create(patient=patient, reference_id="SPEC2")
-        cls.other_extraction = Extraction.objects.create(specimen=other_specimen, reference_id="EXT2")
 
         def _sample(name):
             vcf = VCF.objects.create(name=name, genotype_samples=1, genome_build=genome_build,
@@ -149,20 +148,8 @@ class TestSampleDetectedSexFromKaryotype(TestCase):
         sex, detail = self._reloaded(self.ploidy_sample).get_detected_sex()
         self.assertEqual(Sex.MALE, sex)
         self.assertIn("XXY", detail)
-        self.assertNotIn("shares this sample's extraction", detail)
 
-    def test_karyotype_from_same_extraction(self):
+    def test_karyotype_not_shared_through_extraction(self):
         self._link(self.ploidy_sample, self.extraction)
         self._link(self.small_variant_sample, self.extraction)
-        sample = self._reloaded(self.small_variant_sample)
-        self.assertEqual(Sex.MALE, sample.detected_sex)
-        self.assertIn("SMP5008_ploidy", sample.get_detected_sex()[1])
-
-    def test_no_karyotype_from_the_patients_other_extraction(self):
-        self._link(self.ploidy_sample, self.extraction)
-        self._link(self.small_variant_sample, self.other_extraction)
-        self.assertEqual(Sex.UNKNOWN, self._reloaded(self.small_variant_sample).detected_sex)
-
-    def test_no_extraction_shares_nothing(self):
-        """ A null extraction isn't a shared one """
         self.assertEqual(Sex.UNKNOWN, self._reloaded(self.small_variant_sample).detected_sex)

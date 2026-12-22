@@ -1,7 +1,6 @@
 """
     A DRAGEN ploidy VCF sent by a pipeline as a second SingleSampleVCF off the sample's BAM (its own variant caller):
-    the small variant VCF's sample takes its sex karyotype through the shared sequencing sample, with no extraction
-    linked (#2992)
+    its sex karyotype stays with its own sample, not the small variant VCF's sample of the same sequencing sample (#2992)
 """
 import os
 
@@ -24,7 +23,7 @@ class PloidyVCFFromSequencingSampleTest(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="ploidy_link_user")
         self.sequencing_run = make_sequencing_run("WGS_PLOIDY_RUN")
-        _, self.sequencing_samples = make_sample_sheet(self.sequencing_run, ["SMP5008", "SMP5009"])
+        _, self.sequencing_samples = make_sample_sheet(self.sequencing_run, ["SMP5008"])
         self.aligner, _ = Aligner.objects.get_or_create(name="dragen", version="4.2.7")
         self.small_variant_caller = VariantCaller.objects.create(name="WGS_dragen_caller", version="4.2.7")
         self.ploidy_caller = VariantCaller.objects.create(name="WGS_dragen_ploidy_caller", version="4.2.7")
@@ -57,17 +56,9 @@ class PloidyVCFFromSequencingSampleTest(TestCase):
         SamplePloidy.objects.create(sample=sample, sex_karyotype=sex_karyotype, reference_sex_karyotype="XY")
         return sample
 
-    def test_small_variant_sample_takes_ploidy_sex_from_its_sequencing_sample(self):
+    def test_ploidy_sex_stays_with_its_own_sample(self):
         sequencing_sample = self.sequencing_samples[0]
         small_variant_sample = self._send_vcf(sequencing_sample, "hard-filtered", self.small_variant_caller)
         ploidy_sample = self._send_ploidy_vcf(sequencing_sample, "XXY")
-        self.assertIsNone(small_variant_sample.extraction)
-
-        sex, detail = Sample.objects.get(pk=small_variant_sample.pk).get_detected_sex()
-        self.assertEqual(Sex.MALE, sex)
-        self.assertIn(f"of sample {ploidy_sample.name}, which shares this sample's sequencing sample", detail)
-
-    def test_another_sequencing_samples_ploidy_is_not_shared(self):
-        small_variant_sample = self._send_vcf(self.sequencing_samples[0], "hard-filtered", self.small_variant_caller)
-        self._send_ploidy_vcf(self.sequencing_samples[1], "XXY")
+        self.assertEqual(Sex.MALE, Sample.objects.get(pk=ploidy_sample.pk).detected_sex)
         self.assertEqual(Sex.UNKNOWN, Sample.objects.get(pk=small_variant_sample.pk).detected_sex)
