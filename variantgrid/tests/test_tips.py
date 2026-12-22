@@ -7,6 +7,7 @@ from django.template import Context, Template
 from django.test import TestCase, override_settings
 from django.urls.resolvers import get_resolver
 
+from snpdb.forms import UserSettingsOverrideForm, get_settings_form_features
 from snpdb.models.models_user_settings import UserSettingsOverride
 from variantgrid.perm_path import get_visible_url_names
 from variantgrid.tips import _load_tips, _setting_enabled, get_tips
@@ -131,3 +132,13 @@ class TipBoxTagTestCase(TestCase):
         with override_settings(TIPS_ENABLED=False):
             get_tips.cache_clear()
             self.assertEqual("", self._render())
+
+    def test_settings_form_offers_show_tips_only_when_tips_enabled(self):
+        """ A deployment with tips off (Shariant) has nothing for the setting to switch """
+        get_settings_form_features.cache_clear()
+        self.addCleanup(get_settings_form_features.cache_clear)
+        user_settings, _ = UserSettingsOverride.objects.get_or_create(user=self.user)
+        self.assertIn("show_tips", UserSettingsOverrideForm(instance=user_settings).fields)
+        with override_settings(TIPS_ENABLED=False):
+            get_settings_form_features.cache_clear()
+            self.assertNotIn("show_tips", UserSettingsOverrideForm(instance=user_settings).fields)

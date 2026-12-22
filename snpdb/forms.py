@@ -533,6 +533,10 @@ class SettingsFormFeatures:
         return settings.DISCORDANCE_ENABLED
 
     @cached_property
+    def tips_enabled(self) -> bool:
+        return settings.TIPS_ENABLED
+
+    @cached_property
     def reanalysis_new_annotation_enabled(self) -> bool:
         implemented_reanalysis_new_annotation = False  # Not yet
         return implemented_reanalysis_new_annotation and self.analysis_enabled
@@ -653,6 +657,7 @@ class SettingsOverrideForm(BaseModelForm):
             "initially_show_zygosity_table": settings_config.analysis_enabled,
             "variant_grid_two_line_rows": settings_config.analysis_enabled,
             "node_grid_auto_load_max_variants": settings_config.analysis_enabled,
+            "show_tips": settings_config.tips_enabled,
         }
 
         for f, visible in field_visibility.items():
