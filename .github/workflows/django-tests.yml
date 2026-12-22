@@ -104,7 +104,8 @@ jobs:
           path: test_snpdb.dump
           key: test-db-v1-${{ hashFiles('*/migrations/*.py', '*/fake_data.py', 'variantgrid/test_runner.py', 'requirements.txt', 'requirements-dev.txt') }}
           # On a miss, the newest dump from an older key: --keepdb then applies only the migrations added since, and the
-          # runner rebuilds it from scratch if it holds migrations that aren't on disk (another branch's)
+          # runner rebuilds it from scratch if it holds migrations that aren't on disk (another branch's) or were
+          # edited since
           restore-keys: test-db-v1-
 
       - name: Load cached test database
