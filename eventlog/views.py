@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from eventlog.models import ApiRequestLog, Event
+from eventlog.public_usage import AnonymousUsage
 from library.django_utils import require_superuser
 from library.enums.log_level import LogLevel
 from snpdb.models.models_api_token import ApiToken
@@ -41,6 +42,19 @@ def eventlog_detail(request: HttpRequest, pk: int):
     if not (request.user.is_superuser or event.user == request.user):
         raise PermissionDenied()
     return render(request, 'eventlog_detail.html', context={'event': event})
+
+
+@require_superuser
+def anonymous_usage(request):
+    days = int(request.GET.get("days") or 7)
+    usage = AnonymousUsage(days=days, site_host=request.get_host().split(":")[0])
+    context = {
+        "usage": usage,
+        "days": days,
+        "day_choices": [7, 30, 90, 365],
+        "public_pages": settings.PUBLIC_PAGES,
+    }
+    return render(request, 'anonymous_usage.html', context=context)
 
 
 @require_superuser

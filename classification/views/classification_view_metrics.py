@@ -76,7 +76,7 @@ class ViewEventCounts:
         if self.exclude_admin:
             return Q(user__is_superuser=False) & ~Q(user__groups__name__in=['variantgrid/tester', 'variantgrid/bot'])
         else:
-            return Q(pk__isnull=False)
+            return Q(user__isnull=False)
 
     @property
     def base_filter(self) -> Q:

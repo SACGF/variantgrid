@@ -92,5 +92,6 @@ def public_page(page: str):
             if not request.user.is_authenticated and not settings.PUBLIC_PAGES.get(page, False):
                 return LoginRequiredMiddleware(lambda _request: None).handle_no_permission(request, view_func)
             return view_func(request, *args, **kwargs)
+        wrapper.public_page = page  # eventlog/middleware.py:PublicPageViewsMiddleware records anonymous views of it
         return wrapper
     return decorator

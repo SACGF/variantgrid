@@ -1,6 +1,6 @@
 # eventlog — agent notes
 Owns: Event, ViewEvent, IntegrationActivity and ApiRequestLog (one row per call to an `INTEGRATION_API_TRACKING`
-endpoint), the middleware that writes them, the API Log page, and notifying humans (Slack, admin email).
+endpoint), the middleware that writes them, the API Log and Anonymous Use pages, and notifying humans (Slack, admin email).
 Start with: `eventlog/models.py` · `eventlog/middleware.py:IntegrationApiMiddleware` · `eventlog/grids.py:ApiRequestLogColumns` ·
 `eventlog/notifications.py:NotificationBuilder`
 
@@ -19,3 +19,7 @@ Start with: `eventlog/models.py` · `eventlog/middleware.py:IntegrationApiMiddle
   one without a sender.
 - `ApiRequestLog.notes` are free-text lines from `eventlog/models.py:api_request_note`, kept on the call's
   `ChangeCollector` so code with no request in hand (a signal handler) can add one; outside a tracked call it only logs.
+- `ViewEvent` rows with no user are anonymous views of public pages, written by
+  `eventlog/middleware.py:PublicPageViewsMiddleware` only for a view whose `public_page` key is on (crawlers skipped);
+  `PageViewsMiddleware` (Shariant) records logged-in views. Per-user metrics filter `user__isnull=False`; the
+  anonymous figures and the hot set's ranking are `eventlog/public_usage.py`.

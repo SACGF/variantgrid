@@ -7,6 +7,7 @@ in URLS_NAME_REGISTER; `condition` is only for the few items that depend on a se
 """
 from django.conf import settings
 
+from library.django_utils import public_pages_enabled
 from uicore.menus import Menu, MenuItem, is_url_visible
 
 HELP_ICON = "fas fa-question-circle"  # reference pages that explain rules or data rather than holding records
@@ -143,6 +144,7 @@ MENUS: tuple[Menu, ...] = (
         MenuItem('api_tokens_admin', title="All API Tokens", admin_only=True),
         MenuItem('keycloak_admin', title="Keycloak", admin_only=True),
         MenuItem('server_status', admin_only=True),
+        MenuItem('anonymous_usage', title="Anonymous Use", admin_only=True, condition=public_pages_enabled),
         MenuItem(LIFTOVER.url_name, title=LIFTOVER.title, admin_only=True, pages=LIFTOVER.pages,
                  condition=_variants_menu_hidden),
         MenuItem('change_password', pages=('password_change_done',)),
