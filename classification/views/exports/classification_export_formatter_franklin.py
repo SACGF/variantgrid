@@ -23,7 +23,7 @@ from classification.views.exports.classification_export_formatter import (
     ClassificationExportFormatter,
 )
 from classification.views.exports.classification_export_utils import CHGVSData
-from genes.hgvs import HGVSComponents
+from genes.hgvs import HGVSComponents, HGVSDisplay
 from library.django_utils import get_url_from_view_path
 from library.utils import ExportRow, export_column
 from ontology.models import OntologyTerm
@@ -44,7 +44,7 @@ class FranklinExportRow(ExportRow):
         self.mode = mode
 
     @cached_property
-    def c_hgvs_obj(self) -> HGVSComponents:
+    def c_hgvs_obj(self) -> HGVSDisplay:
         return self.data.chgvs
 
     @export_column("Gene")
@@ -57,7 +57,7 @@ class FranklinExportRow(ExportRow):
 
     @export_column("DNA")
     def dna(self):
-        return str(self.c_hgvs_obj)
+        return str(self.c_hgvs_obj.dna_nomen)
 
     # don't need to provide Chromosome, Position, Ref or Alt when gene, transcript and DNA are provided
 
@@ -104,8 +104,8 @@ class FranklinExportRow(ExportRow):
         # return most pathogenic/oncogenic/important tier value (based on mode)
         if self.mode in {TestingContextMode.GERMLINE, TestingContextMode.ONCOGENIC}:
             all_values = [cm.get(SpecialEKeys.CLINICAL_SIGNIFICANCE) for cm in self.data.cms]
-            all_values = [v for v in all_values if v is not None]  # clear out unclassified
-            for max_value in reversed(all_values):
+            all_values = set([v for v in all_values if v is not None])  # clear out unclassified
+            for max_value in reversed(EvidenceKeyMap.cached_key(SpecialEKeys.CLINICAL_SIGNIFICANCE).sort_values(all_values)):
                 if self.mode == TestingContextMode.GERMLINE:
                     if translated := FranklinExportRow.GERMLINE_CLASSIFICATION_MAPPER.get(max_value):
                         return translated

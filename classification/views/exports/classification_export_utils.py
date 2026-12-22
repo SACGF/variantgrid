@@ -11,7 +11,7 @@ from classification.views.exports.classification_export_filter import (
     AlleleData,
     ClassificationFilter,
 )
-from genes.hgvs import HGVSComponents
+from genes.hgvs import HGVSComponents, HGVSDisplay
 from snpdb.enums import AlleleOriginBucket
 
 
@@ -57,7 +57,7 @@ class CHGVSData:
     def source(self) -> ClassificationFilter:
         return self.allele.source
 
-    chgvs: HGVSComponents
+    chgvs: HGVSDisplay
     different_chgvs: bool = False
     cms: list[ClassificationModification] = field(default_factory=list)
     allele_origin: Optional[AlleleOriginBucket] = None

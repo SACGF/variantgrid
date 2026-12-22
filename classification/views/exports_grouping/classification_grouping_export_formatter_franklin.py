@@ -108,8 +108,8 @@ class FranklinExportRow(ExportRow):
         # return most pathogenic/oncogenic/important tier value (based on mode)
         if self.mode in {TestingContextMode.GERMLINE, TestingContextMode.ONCOGENIC}:
             all_values = [grouping.latest_cached_summary_obj.pathogenicity.classification for grouping in self.data.classification_groupings]
-            all_values = [v for v in all_values if v is not None]  # clear out unclassified
-            for max_value in reversed(all_values):
+            all_values = set([v for v in all_values if v is not None])  # clear out unclassified
+            for max_value in reversed(EvidenceKeyMap.cached_key(SpecialEKeys.CLINICAL_SIGNIFICANCE).sort_values(all_values)):
                 if self.mode == TestingContextMode.GERMLINE:
                     if translated := FranklinExportRow.GERMLINE_CLASSIFICATION_MAPPER.get(max_value):
                         return translated
