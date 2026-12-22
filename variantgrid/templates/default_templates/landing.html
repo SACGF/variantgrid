@@ -20,6 +20,7 @@
     <h4 class="mt-4">About</h4>
     <ul>
         {% if show_search or hot_genes %}<li>To cite a gene or variant, use the text in "Cite this page" at the bottom of its page.</li>{% endif %}
+        <li>To cite {{ site_name }} itself, use {{ request.scheme }}://{{ request.get_host }}/ or, for the software, <a class="hover-link" href="https://github.com/SACGF/variantgrid">github.com/SACGF/variantgrid</a>.</li>
         {% if show_data_sources %}<li><a class="hover-link" href="{% url 'view_annotation_descriptions' %}">Where the annotation comes from</a></li>{% endif %}
         <li><a class="hover-link" href="{% url 'credits' %}">Credits and licences</a></li>
         {% if data_privacy_enabled %}<li><a class="hover-link" href="{% url 'data_privacy' %}">Data and privacy</a></li>{% endif %}
