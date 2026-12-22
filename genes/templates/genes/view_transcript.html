@@ -85,6 +85,17 @@
             </tbody>
         </table>
 
+        {% if transcript_version_details %}
+        <h4>Gene Annotation Releases</h4>
+        <p>The version of this transcript in each {{ transcript.get_annotation_consortium_display }} release loaded on this server.</p>
+        {% if annotation_releases %}
+            {% include "genes/transcript_annotation_releases.html" with show_version=True %}
+        {% endif %}
+        {% if builds_without_releases %}
+            <p class="no-value">No {{ transcript.get_annotation_consortium_display }} releases are loaded for {{ builds_without_releases|join:", " }}.</p>
+        {% endif %}
+        {% endif %}
+
     {% settings_value 'VIEW_TRANSCRIPT_SHOW_CLASSIFICATIONS' as show_classifications %}
     {% if show_classifications %}
         <div class="container-table mt-4">

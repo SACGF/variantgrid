@@ -163,6 +163,16 @@
             </tr>
         {% endfor %}
         </table>
+
+        <h4>Gene Annotation Releases</h4>
+        {% if annotation_releases %}
+            {% include "genes/transcript_annotation_releases.html" %}
+        {% else %}
+            <p class="no-value">
+                {{ accession }} is not in any {{ transcript.get_annotation_consortium_display }} release loaded on this server.
+                <a class="hover-link" href="{% url 'view_transcript' transcript.pk %}#transcript-annotation-releases">See which versions are</a>
+            </p>
+        {% endif %}
     {% else %}
     <div class="alert alert-danger">We don't have any data for this transcript version on file.</div>
     {% endif %}

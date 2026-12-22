@@ -52,6 +52,7 @@ from genes.models import (
 from genes.panel_app import create_gene_list_from_panel_app
 from genes.sample_gene_lists import get_sample_gene_list_cards
 from genes.serializers import SampleGeneListSerializer
+from genes.transcript_annotation_releases import get_transcript_annotation_releases
 from library.constants import HOUR_SECS, WEEK_SECS
 from library.django_utils import add_save_message, get_field_counts
 from library.django_utils.shared_page_cache import shared_page_cache
@@ -284,10 +285,14 @@ def view_transcript(request, transcript_id):
         other_chroms_msg = f"Transcript maps to multiple chromosomes ({', '.join(transcript_chroms)})"
         messages.add_message(request, messages.WARNING, other_chroms_msg)
 
+    annotation_releases = get_transcript_annotation_releases(transcript)
+    builds_with_releases = {release.genome_build for release in annotation_releases}
     context = {
         "transcript": transcript,
         "genome_build_genes": genome_build_genes,
-        "transcript_version_details": transcript_version_details
+        "transcript_version_details": transcript_version_details,
+        "annotation_releases": annotation_releases,
+        "builds_without_releases": [gb for gb in genome_builds if gb not in builds_with_releases],
     }
     return render(request, "genes/view_transcript.html", context)
 
@@ -356,9 +361,12 @@ def view_transcript_version(request, transcript_id, version):
         cdot_qs = CdotDataVersion.objects.filter(genome_build__in=transcript_versions_by_build,
                                                  annotation_consortium=transcript.annotation_consortium)
         installed_cdot_by_build = dict(cdot_qs.values_list("genome_build_id", "cdot_version"))
+        annotation_releases = [release for release in get_transcript_annotation_releases(transcript)
+                               if release.transcript_version in transcript_versions_by_build.values()]
         context = {**context, **{"accession": accession,
                                  "transcript_versions_by_build": transcript_versions_by_build,
                                  "installed_cdot_by_build": installed_cdot_by_build,
+                                 "annotation_releases": annotation_releases,
                                  "differences": differences,
                                  "alignment_gap": alignment_gap}}
 
