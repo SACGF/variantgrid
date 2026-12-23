@@ -1,0 +1,4 @@
+<ul class="messages">
+    {% if error_message %}<li class="error">{{ error_message|linebreaksbr }}</li>{% endif %}
+    {% if warning_message %}<li class="warning">{{ warning_message|linebreaksbr }}</li>{% endif %}
+</ul>

@@ -27,6 +27,7 @@ class VariantAnnotationSerializer(serializers.ModelSerializer):
 
 class ManualVariantEntryCollectionSerializer(serializers.ModelSerializer):
     first_entry_text = serializers.SerializerMethodField()
+    first_entry_error = serializers.SerializerMethodField()
     first_variant_id = serializers.SerializerMethodField()
     first_variant_annotation_status = serializers.SerializerMethodField()
     created = TimestampField()
@@ -42,6 +43,11 @@ class ManualVariantEntryCollectionSerializer(serializers.ModelSerializer):
         if mve := obj.first_entry:
             entry_text = mve.entry_text
         return entry_text
+
+    def get_first_entry_error(self, obj: ManualVariantEntryCollection) -> Optional[str]:
+        if mve := obj.first_entry:
+            return mve.error_message
+        return None
 
     def get_first_variant_id(self, obj: ManualVariantEntryCollection) -> Optional[int]:
         variant_id = None

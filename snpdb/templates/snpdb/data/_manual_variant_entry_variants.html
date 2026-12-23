@@ -1,0 +1,7 @@
+{% load variant_kind_tags %}
+{% for variant in variants %}
+    <div>
+        <a class="hover-link variant-coordinate{% if variant.pk not in annotated_variant_ids %} un-annotated{% endif %}"{% if variant.pk not in annotated_variant_ids %} title="Not annotated"{% endif %} href="{% url 'view_variant' variant.pk %}">{{ variant }}</a>
+        {% variant_kind_badge variant %}
+    </div>
+{% endfor %}

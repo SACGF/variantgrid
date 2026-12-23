@@ -753,7 +753,7 @@ def bed_files(request):
 
 def manual_variant_entry(request):
     if can_create_variants(request.user):
-        form = forms.ManualVariantEntryForm(request.POST or None, user=request.user)
+        form = forms.ManualVariantEntryForm(request.POST or None, request.FILES or None, user=request.user)
         if request.method == 'POST':
             valid = form.is_valid()
             if valid:

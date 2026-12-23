@@ -6,15 +6,11 @@ from django.core.exceptions import PermissionDenied
 
 from annotation.models import ManualVariantEntryType
 from annotation.models.models_manual_variant import ManualVariantEntry, ManualVariantEntryCollection
-from annotation.tasks.process_manual_variants_task import (
-    ManualVariantsPostInsertTask,
-    get_manual_variant_coordinates,
-)
+from annotation.tasks.process_manual_variants_task import ManualVariantsPostInsertTask
 from library.django_utils.django_file_utils import get_import_processing_dir
 from library.utils import full_class_name
 from snpdb.enums import ImportSource
 from snpdb.models.models_genome import GenomeBuild
-from snpdb.vcf_utils import write_vcf_from_variant_coordinates
 from upload.enums import (
     UploadedFileTypes,
     UploadStepOrigin,
@@ -46,44 +42,33 @@ def check_can_create_variants(user):
         raise CreateManualVariantForbidden()
 
 
+def _create_entries(mvec: ManualVariantEntryCollection, entry_lines: list[tuple[int, str, ManualVariantEntryType]]):
+    entries = []
+    for line_number, line, entry_type in entry_lines:
+        error_message = None
+        if entry_type == ManualVariantEntryType.UNKNOWN:
+            error_message = f"Couldn't determine type of '{line}'"
+        entries.append(ManualVariantEntry(manual_variant_entry_collection=mvec, line_number=line_number,
+                                          entry_text=line, entry_type=entry_type, error_message=error_message))
+    ManualVariantEntry.objects.bulk_create(entries, batch_size=settings.SQL_BATCH_INSERT_SIZE)
+
+
 def create_manual_variants(user, genome_build: GenomeBuild, variants_text: str,
                            sample_name: Optional[str] = None) -> ManualVariantEntryCollection:
-    """ sample_name imports the entries as a VCF with one sample of that name, so they can be analysed """
+    """ Records an entry per line, then launches the upload pipeline that resolves them to coordinates
+        (ManualVariantsCreateVCFTask) and imports those as a VCF, so they are normalised and inserted as any other.
+
+        sample_name imports the entries as a VCF with one sample of that name, so they can be analysed """
     check_can_create_variants(user)
-    mvec = ManualVariantEntryCollection.objects.create(user=user,
-                                                       genome_build=genome_build)
-    variant_coordinates = []
-    vcf_ids = []
-    for i, line in enumerate(variants_text.split('\n')):
-        line = line.strip()
-        entry_type = ManualVariantEntry.get_entry_type(line)
-        kwargs = {"manual_variant_entry_collection": mvec,
-                  "line_number": i + 1,
-                  "entry_text": line,
-                  "entry_type": entry_type}
-
-        if entry_type == ManualVariantEntryType.UNKNOWN:
-            kwargs["error_message"] = f"Couldn't determine type of '{line}'"
-        mve = ManualVariantEntry.objects.create(**kwargs)
-
-        if entry_type != ManualVariantEntryType.UNKNOWN:
-            try:
-                for vc in get_manual_variant_coordinates(mve):
-                    variant_coordinates.append(vc)
-                    vcf_ids.append(mve.id)
-            except Exception as ve:
-                mve.error_message = f"Error parsing {entry_type}: '{ve}'"
-                mve.save()
-
-    if not variant_coordinates:
-        # Pipeline would have just hung forever
+    entry_lines = ManualVariantEntry.get_entry_lines(variants_text)
+    if all(entry_type == ManualVariantEntryType.UNKNOWN for _, _, entry_type in entry_lines):
         raise ValueError("No valid variants to create!")
 
-    # Because we need to normalise / insert etc, it's easier just to write a VCF
-    # and run through upload pipeline
+    mvec = ManualVariantEntryCollection.objects.create(user=user, genome_build=genome_build)
+    _create_entries(mvec, entry_lines)
+
     working_dir = get_import_processing_dir(mvec.pk, "manual_variants")
     vcf_filename = os.path.join(working_dir, "manual_variant_entry.vcf")
-    write_vcf_from_variant_coordinates(vcf_filename, variant_coordinates, vcf_ids=vcf_ids)
     if sample_name:
         # The VCF header has no contigs to detect the build from
         file_upload_kwargs = {"name": sample_name,

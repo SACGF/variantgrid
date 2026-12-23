@@ -34,8 +34,8 @@ function handleMVECData(mvecId, asSample, data) {
         // if we can redirect - do so
         window.location.href = Urls.view_variant(data["first_variant_id"]);
     } else {
-        if (data["import_status"] == 'E') {
-            displayError("Variant import failed.");
+        if (data["import_status"] == 'E' || data["first_entry_error"]) {
+            displayError(data["first_entry_error"] || "Variant import failed.");
         } else {
             populatePage(data);
             setTimeout(() => pollServer(mvecId, false), 2000);

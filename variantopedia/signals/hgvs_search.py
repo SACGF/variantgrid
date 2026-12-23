@@ -20,11 +20,12 @@ from genes.hgvs import (
     HGVSImplementationException,
     HGVSMatcher,
     HGVSNomenclatureException,
-    HgvsOriginallyNormalized,
     VariantResolvingError,
 )
-from genes.hgvs.hgvs_converter import HgvsMatchRefAllele
-from genes.hgvs.hgvs_matcher import VariantCoordinateAndDetails
+from genes.hgvs.hgvs_matcher import (
+    VariantCoordinateAndDetails,
+    transcript_version_change_message,
+)
 from genes.models import MANE, BadTranscript, MissingTranscript, TranscriptVersion
 from library.enums.log_level import LogLevel
 from library.genomics import format_chrom
@@ -280,19 +281,10 @@ def _resolve_hgvs(hgvs_matcher: HGVSMatcher, hgvs_string: str) -> tuple[VariantC
     """ Resolves hgvs_string to a coordinate, with messages for what the matcher had to change to get there.
         Raises what the matcher raises: MissingTranscript, Contig.ContigNotInBuildError, HGVSNomenclatureException,
         and ValueError / NotImplementedError for anything else (including a gene symbol in place of a transcript) """
-    search_messages: list[SearchMessage] = []
     vc_details = hgvs_matcher.get_variant_coordinate_and_details(hgvs_string)
     logging.info("get_variant_coordinate_and_details - variant_coordinate=%s", vc_details.variant_coordinate)
-
-    # reporting on the "provided" reference is slightly problematic as it's not always provided directly
-    matches_reference = vc_details.matches_reference
-    if not matches_reference and isinstance(matches_reference, HgvsMatchRefAllele) and matches_reference.provided_ref:
-        search_messages.append(SearchMessage(matches_reference.get_message(), LogLevel.WARNING, substituted=True))
-
-    originally_normalized = vc_details.originally_normalized
-    if not originally_normalized and isinstance(originally_normalized, HgvsOriginallyNormalized):
-        if msg := originally_normalized.get_message():
-            search_messages.append(SearchMessage(msg, LogLevel.WARNING, substituted=True))
+    search_messages = [SearchMessage(message, LogLevel.WARNING, substituted=True)
+                       for message in vc_details.get_substitution_messages()]
     return vc_details, search_messages
 
 
@@ -384,13 +376,8 @@ def _transcript_substitution_messages(hgvs_string: str, used_transcript_accessio
     if used_transcript_accession in hgvs_string:
         return []
     # are we just inserting a version because none was provided, or are we changing it
-    if '.' in used_transcript_accession:
-        used_transcript_versionless, used_transcript_version = used_transcript_accession.split('.')[:2]
-        if match := re.search(rf"{re.escape(used_transcript_versionless)}\.(\d*)", hgvs_string):
-            old_transcript_version = match.group(1)
-            return [SearchMessage(
-                f"Using transcript \"{used_transcript_versionless}\" version \"{used_transcript_version}\" instead of provided version \"{old_transcript_version}\"",
-                severity=LogLevel.ERROR, substituted=True)]
+    if message := transcript_version_change_message(hgvs_string, used_transcript_accession):
+        return [SearchMessage(message, severity=LogLevel.ERROR, substituted=True)]
     return [SearchMessage(f"Used transcript version \"{used_transcript_accession}\"", severity=LogLevel.INFO)]
 
 
