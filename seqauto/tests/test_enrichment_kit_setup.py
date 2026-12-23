@@ -2,12 +2,13 @@ from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.test import TestCase
 from django.urls import reverse
+from django.utils.html import escape
 from rest_framework.test import APITestCase
 
 from genes.canonical_transcripts.create_canonical_transcripts import import_gene_table
 from genes.fake_data import create_fake_transcript_version
 from genes.models import GeneList
-from library.guardian_utils import public_group
+from library.guardian_utils import assign_permission_to_user_and_groups, public_group
 from seqauto.enums import EnrichmentKitType
 from seqauto.models import EnrichmentKit
 from snpdb.enums import VariantOrigin
@@ -121,3 +122,20 @@ class EnrichmentKitSetupPageTest(EnrichmentKitSetupTestMixin, TestCase):
         self.assertEqual(response.status_code, 403)
         self.enrichment_kit.refresh_from_db()
         self.assertFalse(self.enrichment_kit.obsolete)
+
+    def test_links_only_what_the_user_can_open(self):
+        """ Anyone can view a kit, but its gene list and canonical transcripts have their own permissions """
+        gene_list = GeneList.objects.create(name="agent_test_kit_list", user=self.pipeline_user)
+        assign_permission_to_user_and_groups(self.pipeline_user, gene_list)
+        self.enrichment_kit.gene_list = gene_list
+        self.enrichment_kit.canonical_transcript_collection = self.collection
+        self.enrichment_kit.save()
+
+        for user, can_open in [(self.pipeline_user, True), (self.reader, False)]:
+            self.client.force_login(user)
+            response = self.client.get(self.url)
+            for obj in [gene_list, self.collection]:
+                with self.subTest(user=user.username, obj=str(obj)):
+                    self.assertContains(response, escape(str(obj)))
+                    self.assertEqual(f'href="{obj.get_absolute_url()}"' in response.content.decode(), can_open)
+                    self.assertEqual(self.client.get(obj.get_absolute_url()).status_code, 200 if can_open else 403)
