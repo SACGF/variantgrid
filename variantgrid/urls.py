@@ -5,13 +5,17 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.contrib.auth.decorators import login_not_required, login_required
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
-from django.urls import path
+from django.urls import path, reverse_lazy
 from django.views.generic.base import TemplateView
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
 from library.django_utils.view_utils import login_not_required_include
 from variantgrid import views
-from variantgrid.views import ContactFormView, OneStepRegistrationView
+from variantgrid.views import (
+    ContactFormView,
+    OneStepRegistrationView,
+    UnlockingPasswordResetConfirmView,
+)
 from variantgrid.views_rest import CapabilitiesView
 from variantopedia.views_citable import citable_variant, citable_variant_any_build
 from variantopedia.views_robots import view_robots_txt, view_sitemap_xml
@@ -81,6 +85,14 @@ if settings.CONTACT_US_ENABLED:
     urlpatterns += [
         path('contact_us', ContactFormView.as_view(), name='contact_us')
     ]
+
+# Ahead of the one registration.auth_urls mounts at the same path
+urlpatterns += [
+    path('accounts/password/reset/confirm/<uidb64>/<token>/',
+         login_not_required(UnlockingPasswordResetConfirmView.as_view(
+             success_url=reverse_lazy('auth_password_reset_complete'))),
+         name='auth_password_reset_confirm'),
+]
 
 if getattr(settings, "REGISTRATION_OPEN", False):
     # registration.backends.simple.urls, but with our own view (see OneStepRegistrationView)

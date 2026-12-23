@@ -34,6 +34,11 @@
             {% labelled %}
                 <button class="btn-login btn btn-primary w-100" type="submit">{% if maintenance_mode %}Administrator{% else %}User{% endif %} Login</button>
             {% endlabelled %}
+            {% if password_reset_link %}
+                {% labelled %}
+                    <a href="{% url 'auth_password_reset' %}">Forgot your password?</a>
+                {% endlabelled %}
+            {% endif %}
         </form>
     </div>
 {% endif %}

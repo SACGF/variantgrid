@@ -70,6 +70,7 @@ class FeatureDependencyCheckTest(SimpleTestCase):
         "BEACON_ENABLED": False, "BEACON_CONFIG": {**settings.BEACON_CONFIG, "beacon_id": checks.BEACON_PLACEHOLDER_ID},
         "DISCORDANCE_ENABLED": False, "DISCORDANCE_EMAIL": None,
         "CONTACT_US_ENABLED": False, "KEYCLOAK_SYNC_DETAILS": None, "REGISTRATION_OPEN": False,
+        "LOGIN_PASSWORD_RESET_LINK": False,
     }
 
     def test_defaults_pass(self):
@@ -86,6 +87,7 @@ class FeatureDependencyCheckTest(SimpleTestCase):
             "variantgrid.E010": {"CONTACT_US_ENABLED": True, "ADMIN_EMAIL_NOTIFICATION": None,
                                  "SLACK": {"enabled": False}},
             "variantgrid.E011": {"REGISTRATION_OPEN": True, "RECAPTCHA_PUBLIC_KEY": "", "RECAPTCHA_PRIVATE_KEY": "x"},
+            "variantgrid.E030": {"LOGIN_PASSWORD_RESET_LINK": True, "SEND_EMAILS": False},
         }
         for expected, overrides in cases.items():
             with self.subTest(expected), override_settings(**{**self.BASELINE, **overrides}):
