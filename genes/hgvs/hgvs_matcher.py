@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Optional, Union
 
 from cdot.hgvs import (
+    HGVSFixCode,
     HGVSInputError,
     VersionStrategy,
     fix_hgvs,
@@ -862,6 +863,33 @@ class HGVSMatcher:
             gene_symbol, self._gene_symbol_data_provider, self.genome_build.name,
             prefer_consortium=None)
         return ranked, warning_messages(fixes)
+
+    def is_gene_without_transcript(self, hgvs_string: str) -> bool:
+        """ eg 'CFTR:c.1438G>T'. Quick, as cdot isn't given a build so doesn't look up the gene's transcripts.
+            Pass the text as entered: cdot rebuilds 'chr1 169519049 T C' into an r. HGVS on a gene 'ch', and only
+            its fixes say so """
+        _, fixes = fix_hgvs(hgvs_string, data_provider=self._gene_symbol_data_provider)
+        codes = {fix.code for fix in fixes}
+        return HGVSFixCode.SKIPPED_GENE_RESOLUTION in codes and HGVSFixCode.RECONSTRUCTED_STRUCTURE not in codes
+
+    def raise_if_gene_without_transcript(self, hgvs_string: str):
+        """ For callers that need the one variant meant: cdot can choose a transcript for the gene, but that is a
+            guess, so it is only suggested. Slow for a gene, as cdot loads all of its transcripts """
+        resolved_hgvs, fixes = fix_hgvs(hgvs_string, data_provider=self._gene_symbol_data_provider,
+                                        genome_build=self.genome_build.name, annotation_consortium=None,
+                                        fallback_to_longest=True)
+        for fix in fixes:
+            if fix.code == HGVSFixCode.NO_TRANSCRIPT_FOR_GENE:
+                raise HGVSNomenclatureException(fix.message)
+            if fix.code == HGVSFixCode.RESOLVED_GENE_TO_PROTEIN:
+                raise HGVSNomenclatureException(
+                    f"'{hgvs_string}' is ambiguous: different DNA changes can cause the same protein change. "
+                    f"Enter the c. or g. HGVS instead")
+            if fix.code == HGVSFixCode.RESOLVED_GENE_TO_TRANSCRIPT:
+                transcript_accession = resolved_hgvs.split(":")[0]
+                raise HGVSNomenclatureException(
+                    f"'{hgvs_string}' is ambiguous: it has a gene but no transcript. "
+                    f"If you meant {transcript_accession}, enter '{resolved_hgvs}'")
 
     def get_gene_symbol_if_no_transcript(self, hgvs_string: str) -> Optional[str]:
         """ If HGVS uses gene symbol instead of transcript, return symbol """

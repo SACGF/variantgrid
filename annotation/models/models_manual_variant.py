@@ -107,7 +107,7 @@ class ManualVariantEntry(models.Model):
         return self.manual_variant_entry_collection.genome_build
 
     @staticmethod
-    def get_entry_type(line: str) -> ManualVariantEntryType:
+    def get_entry_type(line: str, genome_build: GenomeBuild) -> ManualVariantEntryType:
         MATCHERS = {
             DBSNP_PATTERN: ManualVariantEntryType.DBSNP,
             HGVS_UNCLEANED_PATTERN: ManualVariantEntryType.HGVS,
@@ -122,13 +122,17 @@ class ManualVariantEntry(models.Model):
         cleaned_line, _ = HGVSMatcher.clean_hgvs(line)
         if HGVS_UNCLEANED_PATTERN.match(cleaned_line):
             return ManualVariantEntryType.HGVS
+        # Can't be imported, but resolving it as an HGVS gives an error that says why
+        if HGVSMatcher.instance(genome_build).is_gene_without_transcript(line):
+            return ManualVariantEntryType.HGVS
         return ManualVariantEntryType.UNKNOWN
 
     @staticmethod
-    def get_entry_lines(variants_text: str) -> list[tuple[int, str, ManualVariantEntryType]]:
+    def get_entry_lines(variants_text: str, genome_build: GenomeBuild) -> list[tuple[int, str, ManualVariantEntryType]]:
         """ (line number, text, type) for each line of variants_text that has something on it """
         lines = ((line_number, line.strip()) for line_number, line in enumerate(variants_text.splitlines(), start=1))
-        return [(line_number, line, ManualVariantEntry.get_entry_type(line)) for line_number, line in lines if line]
+        return [(line_number, line, ManualVariantEntry.get_entry_type(line, genome_build))
+                for line_number, line in lines if line]
 
 
 class CreatedManualVariant(models.Model):

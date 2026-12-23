@@ -226,6 +226,9 @@ misc utilities (`library/utils/`), fixture builders (`claude/guides/testing.md`)
 prefer the plain option: a flow the user didn't ask to change (a GET that creates something, a form without a
 confirmation page) stays as it is. A new dependency is weighed by how recognisable it is to a newcomer
 against the code it saves; heavy customisation erodes that.
+When I point you at existing code or a library, that is the design. Read the whole module it is in, not just the one
+function, and run the actual inputs through it. If it still doesn't cover the case, stop and tell me what you ran and
+what is missing before writing your own; never report your own version as the one I suggested.
 
 ### Background shells
 Wait for a background job on its PID (`while kill -0 <pid>; do sleep 5; done`), never on `pgrep -f <pattern>` or

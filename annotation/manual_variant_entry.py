@@ -60,7 +60,7 @@ def create_manual_variants(user, genome_build: GenomeBuild, variants_text: str,
 
         sample_name imports the entries as a VCF with one sample of that name, so they can be analysed """
     check_can_create_variants(user)
-    entry_lines = ManualVariantEntry.get_entry_lines(variants_text)
+    entry_lines = ManualVariantEntry.get_entry_lines(variants_text, genome_build)
     if all(entry_type == ManualVariantEntryType.UNKNOWN for _, _, entry_type in entry_lines):
         raise ValueError("No valid variants to create!")
 

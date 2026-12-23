@@ -102,11 +102,18 @@ class ManualVariantEntryErrorsTest(ManualVariantEntryTestCase):
                      "CFTR(NM_000492.3):c.1438G>T", "NM_000492.3(CFTR)c.1438G>T", '"NM_000492.3:c.1438G>T"',
                      "hg19 NM_000492.3:c.1438G>T"]:
             with self.subTest(line):
-                self.assertEqual(ManualVariantEntryType.HGVS, ManualVariantEntry.get_entry_type(line))
+                self.assertEqual(ManualVariantEntryType.HGVS, ManualVariantEntry.get_entry_type(line, self.grch37))
 
         for line in ["not a variant", "1 169519049 T C", "chr1\t169519049\tT\tC", "BRCA1", "rs"]:
             with self.subTest(line):
-                self.assertEqual(ManualVariantEntryType.UNKNOWN, ManualVariantEntry.get_entry_type(line))
+                self.assertEqual(ManualVariantEntryType.UNKNOWN, ManualVariantEntry.get_entry_type(line, self.grch37))
+
+    def test_gene_without_transcript_says_why(self):
+        mvec = self._create_manual_variants(f"NOTAGENE:c.1438G>T\n{self.VALID}")
+        vcf_filename = self._run_create_vcf_step(mvec)
+        gene_entry, valid_entry = mvec.manualvariantentry_set.order_by("line_number")
+        self.assertIn("NOTAGENE", gene_entry.error_message)
+        self.assertEqual([str(valid_entry.pk)], [v.ID for v in cyvcf2.VCF(vcf_filename)])
 
     def test_nothing_valid_fails_the_collection(self):
         """ Otherwise the page watching it polls forever """
@@ -163,7 +170,7 @@ class ManualVariantEntryFormTest(ManualVariantEntryTestCase):
         windows_file = b"\xef\xbb\xbf" + VARIANTS_TEXT.replace("\n", "\r\n").encode()
         form = self._form(file_content=windows_file)
         self.assertTrue(form.is_valid(), form.errors)
-        lines = ManualVariantEntry.get_entry_lines(form.cleaned_data["variants_text"])
+        lines = ManualVariantEntry.get_entry_lines(form.cleaned_data["variants_text"], self.grch37)
         self.assertEqual(VARIANTS_TEXT.split("\n"), [line for _, line, _ in lines])
 
         self.assertFalse(self._form(file_content=b"\xff\xfe\x00").is_valid())
