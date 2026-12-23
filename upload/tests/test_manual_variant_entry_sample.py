@@ -108,6 +108,19 @@ class ManualVariantEntryErrorsTest(ManualVariantEntryTestCase):
             with self.subTest(line):
                 self.assertEqual(ManualVariantEntryType.UNKNOWN, ManualVariantEntry.get_entry_type(line))
 
+    def test_gene_without_transcript_is_ambiguous(self):
+        for line in ["CFTR:c.1438G>T", "CFTR c.1438G>T", "HLA-A:c.10del"]:
+            with self.subTest(line):
+                self.assertEqual(ManualVariantEntryType.UNKNOWN, ManualVariantEntry.get_entry_type(line))
+                self.assertIn("transcript", ManualVariantEntry.get_ambiguous_message(line))
+
+        for line in ["not a variant", "BRCA1", "LRG_663t1:c.1438G>T", "NR_026818.1:n.10G>T", "chr7:g.117199563G>T"]:
+            with self.subTest(line):
+                self.assertIsNone(ManualVariantEntry.get_ambiguous_message(line))
+
+        mvec = self._create_manual_variants(f"CFTR:c.1438G>T\n{self.VALID}")
+        self.assertIn("transcript", mvec.manualvariantentry_set.get(line_number=1).error_message)
+
     def test_nothing_valid_fails_the_collection(self):
         """ Otherwise the page watching it polls forever """
         mvec = self._create_manual_variants(self.ONE_POSITION_INSERTION)

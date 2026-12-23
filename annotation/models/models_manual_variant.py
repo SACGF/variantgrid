@@ -6,6 +6,7 @@ annotation/manual_variant_entry.py creates them and launches the import, and
 annotation/tasks/process_manual_variants_task.py resolves the entries and records what became of each.
 """
 
+import re
 from functools import cached_property
 from typing import Optional
 
@@ -27,6 +28,9 @@ from snpdb.models import (
     Variant,
 )
 from snpdb.models.models_vcf import VCF, Sample
+
+# A c./n. HGVS on a gene, eg 'CFTR:c.1438G>T'. The underscore in transcript and LRG accessions keeps them out
+GENE_WITHOUT_TRANSCRIPT_PATTERN = re.compile(r"^(?P<gene>[A-Z][A-Z0-9-]*):(?P<allele>[cn]\..*\d.*)$", re.IGNORECASE)
 
 
 class ManualVariantEntryCollection(models.Model):
@@ -123,6 +127,16 @@ class ManualVariantEntry(models.Model):
         if HGVS_UNCLEANED_PATTERN.match(cleaned_line):
             return ManualVariantEntryType.HGVS
         return ManualVariantEntryType.UNKNOWN
+
+    @staticmethod
+    def get_ambiguous_message(line: str) -> Optional[str]:
+        """ Why a line of UNKNOWN type can't be imported, if it is an HGVS that could mean several variants """
+        cleaned_line, _ = HGVSMatcher.clean_hgvs(line)
+        if m := GENE_WITHOUT_TRANSCRIPT_PATTERN.match(cleaned_line):
+            gene, allele = m.group("gene", "allele")
+            return (f"'{line}' is ambiguous: it has a gene ({gene}) but no transcript, and the position depends on "
+                    f"which transcript is used. Enter it as TRANSCRIPT({gene}):{allele}")
+        return None
 
     @staticmethod
     def get_entry_lines(variants_text: str) -> list[tuple[int, str, ManualVariantEntryType]]:

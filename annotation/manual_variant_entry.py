@@ -47,7 +47,7 @@ def _create_entries(mvec: ManualVariantEntryCollection, entry_lines: list[tuple[
     for line_number, line, entry_type in entry_lines:
         error_message = None
         if entry_type == ManualVariantEntryType.UNKNOWN:
-            error_message = f"Couldn't determine type of '{line}'"
+            error_message = ManualVariantEntry.get_ambiguous_message(line) or f"Couldn't determine type of '{line}'"
         entries.append(ManualVariantEntry(manual_variant_entry_collection=mvec, line_number=line_number,
                                           entry_text=line, entry_type=entry_type, error_message=error_message))
     ManualVariantEntry.objects.bulk_create(entries, batch_size=settings.SQL_BATCH_INSERT_SIZE)

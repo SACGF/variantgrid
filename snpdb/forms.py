@@ -943,6 +943,8 @@ class ManualVariantEntryForm(forms.Form):
             raise forms.ValidationError("Enter at least one variant")
         if all(entry_type == ManualVariantEntryType.UNKNOWN for _, _, entry_type in entry_lines):
             _, line, _ = entry_lines[0]
+            if ambiguous_message := ManualVariantEntry.get_ambiguous_message(line):
+                raise forms.ValidationError(ambiguous_message)
             msg = f"'{line}' does not match known patterns"
             if " " in line:
                 msg += " (remember to only enter one variant per line)"
