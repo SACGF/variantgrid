@@ -7,10 +7,18 @@ from django.utils import timezone
 
 from genes.fake_data import create_fake_transcript_version
 from library.django_utils.unittest_utils import URLTestCase
+from library.guardian_utils import assign_permission_to_user_and_groups
 from ontology.enums import OntologyService
 from ontology.models import OntologyImport, OntologyTerm
 from ontology.tests.test_data_ontology import create_test_ontology_version
-from snpdb.models import GenomeBuild
+from patients.models import Patient
+from patients.models.models_phenotype import (
+    PhenotypeDescription,
+    TextPhenotype,
+    TextPhenotypeMatch,
+    TextPhenotypeSentence,
+)
+from snpdb.models import VCF, GenomeBuild, Sample
 
 
 class Test(URLTestCase):
@@ -45,6 +53,29 @@ class Test(URLTestCase):
             ("api_view_gene_disease_relationship", {"gene_symbol": "NOTAGENE123"}, 200),
         ]
         self._test_urls(URL_NAMES_AND_KWARGS, self.user)
+
+    def test_term_page_lists_only_samples_the_user_can_view(self):
+        """ A sample takes its VCF's permissions, so seeing a patient doesn't mean seeing all of its samples """
+        patient = Patient.objects.create(patient_code="ONTOLOGY_PAT")
+        assign_permission_to_user_and_groups(self.user, patient)
+        text_phenotype = TextPhenotype.objects.create(text="ontology page")
+        description = PhenotypeDescription.objects.create(patient=patient, original_text=text_phenotype.text)
+        TextPhenotypeSentence.objects.create(phenotype_description=description, text_phenotype=text_phenotype,
+                                             sentence_offset=0)
+        TextPhenotypeMatch.objects.create(text_phenotype=text_phenotype, ontology_term=self.hpo,
+                                          offset_start=0, offset_end=len(text_phenotype.text))
+        vcf_owner = User.objects.create(username="ontology_vcf_owner")
+        for owner, name in [(self.user, "own_sample"), (vcf_owner, "other_lab_sample")]:
+            vcf = VCF.objects.create(name=f"{name}_vcf", genotype_samples=1, user=owner, date=timezone.now(),
+                                     genome_build=GenomeBuild.get_name_or_alias("GRCh37"))
+            assign_permission_to_user_and_groups(owner, vcf)
+            Sample.objects.create(name=name, vcf=vcf, patient=patient)
+
+        self.client.force_login(self.user)
+        response = self.client.get(self.hpo.get_absolute_url())
+        self.assertContains(response, patient.code)
+        self.assertContains(response, "own_sample")
+        self.assertNotContains(response, "other_lab_sample")
 
     def test_gene_disease_relationship_unknown_symbol_is_empty(self):
         """ #999 - GeneGrid GenCC column for a symbol with no HGNC record """

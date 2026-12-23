@@ -1,4 +1,5 @@
 from django.contrib import messages
+from django.db.models import Prefetch
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.views.generic import TemplateView
@@ -14,6 +15,7 @@ from ontology.models import (
 )
 from ontology.panel_app_ontology import update_gene_relations
 from patients.models.models_patient import Patient
+from snpdb.models import Sample
 
 
 def ontology_term_text(request, ontology_service, name):
@@ -72,7 +74,11 @@ class OntologyTermView(TemplateView):
                         # though currently gene symbols don't do reverse gene_relationships, so still show everything that links in gene_symbol
                         regular_relationships.append(relationship)
 
-            patients_qs = Patient.for_ontology_term(self.request.user, term)
+            # Samples carry their VCF's permissions, so they're filtered separately to the patient's own
+            user = self.request.user
+            visible_samples = Prefetch("sample_set",
+                                       queryset=Sample.filter_for_user(user).select_related("vcf").order_by("pk"))
+            patients_qs = Patient.for_ontology_term(user, term).prefetch_related(visible_samples)
             has_hierarchy = term.ontology_service in {OntologyService.MONDO, OntologyService.HPO}
             return {
                 "term": term,
