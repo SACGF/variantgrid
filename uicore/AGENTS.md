@@ -42,7 +42,9 @@ Patterns here:
   are enforced - a DRF router's patterns must go through `variantgrid/perm_path.py:router_urls` or the register
   does not apply to them.
 - A link to an object with its own permissions, on a page more people can open than the object, is
-  `{% link_if_can_view obj %}` (uicore/templatetags/ui_utils.py:link_if_can_view): just the name for a user who can't open it.
+  `{% link_if_can_view obj %}` (uicore/templatetags/ui_utils.py:link_if_can_view): just the name for a user who
+  can't open it (`text=` shows something other than the name). Where the name is itself private (a patient, a sample),
+  filter it out in the view instead.
 - An object viewed inline, as a card, or edited in a modal is one template rendered through
   uicore/views/ajax_form_view.py:LazyRender - `{% embed lazy_render %}` in the page (uicore/templatetags/ui_utils.py:_embed),
   `.render(request, saved=True)` from the POST view; its wrappers (`embed-wrapper`, `data-replace`,

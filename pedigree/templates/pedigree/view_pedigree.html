@@ -2,6 +2,7 @@
 {% load related_data_tags %}
 {% load related_analyses_tags %}
 {% load crispy_forms_tags %}
+{% load ui_utils %}
 
 {% block title %}Pedigree: {{ pedigree.name }}{% endblock title %}
 {% block css %}
@@ -87,11 +88,7 @@
 		
 		<p>
 		<b>Ped file:</b>
-        {% if can_view_ped_file %}
-            <a href="{% url 'view_ped_file' pedigree.ped_file_family.ped_file.pk %}">{{ pedigree.ped_file_family.ped_file }}</a>
-        {% else %}
-            {{ pedigree.ped_file_family.ped_file }}
-        {% endif %}
+        {% link_if_can_view pedigree.ped_file_family.ped_file %}
 
         {{ formset.management_form }}
         {{ formset.non_form_errors }}

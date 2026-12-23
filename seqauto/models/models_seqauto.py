@@ -7,6 +7,8 @@ references), and the DRAGEN TSO 500 pair results that arrive by upload (`Library
 file's expected path. A run can have several sample sheets and only the one in `SequencingRunCurrentSampleSheet`
 counts, so use `SequencingSample.get_current()` rather than every row.
 """
+# TODO: seqauto objects have no owner or object permissions, so any logged in user can see every run and what it links
+# to. That suits a lab's own intranet server; a server shared between labs needs them first - see #1181
 import logging
 import os
 import re

@@ -653,11 +653,13 @@ def admin_link(context, object: Model):
 
 
 @register.simple_tag(takes_context=True)
-def link_if_can_view(context, obj: Model) -> SafeString:
-    """ obj's name, linked to its page only for a user who can open it (obj has can_view, @see GuardianPermissionsMixin) """
+def link_if_can_view(context, obj: Model, text: Optional[Any] = None) -> SafeString:
+    """ obj's name (or text), linked to its page only for a user who can open it (obj has can_view, @see GuardianPermissionsMixin).
+        A user who can't open it still sees the name, so an object whose name is private is left out by the view instead """
+    label = obj if text is None else text
     if obj.can_view(context["user"]):
-        return html.format_html('<a href="{}">{}</a>', obj.get_absolute_url(), obj)
-    return html.format_html('{}', obj)
+        return html.format_html('<a href="{}">{}</a>', obj.get_absolute_url(), label)
+    return html.format_html('{}', label)
 
 
 @register.inclusion_tag(name="value_with_icon", filename="uicore/tags/value_with_icon.html")
