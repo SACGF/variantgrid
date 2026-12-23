@@ -81,6 +81,7 @@ from genes.custom_text_gene_list import create_custom_text_gene_list
 from genes.models import CustomTextGeneList, GeneList, GeneListCategory, PanelAppPanel
 from library.django_utils.autocomplete_utils import ListSelect2, ModelSelect2, ModelSelect2Multiple
 from library.forms import NumberInput, StarsWidget
+from library.guardian_utils import label_if_can_view
 from library.utils import sha256sum_str
 from ontology.models import OntologyTerm
 from patients.enums import GnomADPopulation, SampleSourceLevel
@@ -173,6 +174,10 @@ class VCFLocusFiltersMixin(forms.Form):
                 NodeVCFFilter.objects.create(node=node, vcf_filter=vcf_filter)
 
 
+def _label_for_viewer(obj, viewer) -> str:
+    return label_if_can_view(obj, viewer) if viewer else str(obj)
+
+
 class AncestorSampleSourceMixin(forms.Form):
     """ How the four AncestorSampleMixin filter nodes work out the samples they filter on.
 
@@ -188,7 +193,11 @@ class AncestorSampleSourceMixin(forms.Form):
         self.fields["sample_source"].choices = self._get_sample_source_choices()
         self.fields["sample_source"].initial = self._get_sample_source_initial()
 
-    def _get_sample_source_choices(self) -> list:
+    def label_choices_for_viewer(self, user):
+        super().label_choices_for_viewer(user)
+        self.fields["sample_source"].choices = self._get_sample_source_choices(user)
+
+    def _get_sample_source_choices(self, viewer=None) -> list:
         samples = sorted(self.instance.get_ancestor_samples(), key=lambda s: s.pk)
         samples_by_patient = {}
         for sample in samples:
@@ -196,7 +205,8 @@ class AncestorSampleSourceMixin(forms.Form):
                 samples_by_patient.setdefault(patient, []).append(sample)
 
         choices = [("", "---------")]
-        choices.extend((f"patient:{patient.pk}", f"{patient} (all {len(patient_samples)} samples)")
+        choices.extend((f"patient:{patient.pk}",
+                        f"{_label_for_viewer(patient, viewer)} (all {len(patient_samples)} samples)")
                        for patient, patient_samples in samples_by_patient.items())
         choices.extend((f"sample:{sample.pk}", str(sample.name)) for sample in samples)
         return choices
@@ -246,6 +256,10 @@ class BaseNodeForm(forms.ModelForm):
         """ Everything in an analysis is read as its owner, so a picked cohort, gene list etc has to be
             one the owner can see - the autocompletes only narrow what's offered, not what's posted """
         self._restrict_choices_to(self.instance.analysis.user)
+
+    def label_choices_for_viewer(self, user):
+        """ An analysis can be shared with someone who can't open its patients. Forms with a patient picker
+            override this to keep the choice but not the name """
 
     def restrict_choices_to_editor(self, user):
         """ Someone else with write access can only pick what they can view as well, or sharing an analysis
@@ -1091,10 +1105,14 @@ class PhenotypeNodeForm(BaseNodeForm):
         self.fields["phenotype_source"].choices = self._get_phenotype_source_choices()
         self.fields["phenotype_source"].initial = self._get_phenotype_source_initial()
 
-    def _get_phenotype_source_choices(self) -> list:
+    def label_choices_for_viewer(self, user):
+        super().label_choices_for_viewer(user)
+        self.fields["phenotype_source"].choices = self._get_phenotype_source_choices(user)
+
+    def _get_phenotype_source_choices(self, viewer=None) -> list:
         choices = [("", "---------")]
         if patients := list(self.instance.get_ancestor_patients_qs().order_by("pk")):
-            choices.append(("Patients", [(f"patient:{p.pk}", str(p)) for p in patients]))
+            choices.append(("Patients", [(f"patient:{p.pk}", _label_for_viewer(p, viewer)) for p in patients]))
         if cohorts := self.instance.get_ancestor_cohorts():
             cohort_choices = []
             for cohort in cohorts:
@@ -1295,6 +1313,13 @@ class SampleNodeForm(GenomeBuildAutocompleteForwardMixin, SampleFiltersMixin, VC
             self.fields["sample_gene_list"].widget.forward = [
                 forward.Const(sample_gl.pk, "category")
             ]
+
+    def label_choices_for_viewer(self, user):
+        super().label_choices_for_viewer(user)
+        source_object = self.instance.get_source_object()
+        if source_object and self.instance.is_group_level and "source" in self.fields:
+            value = self.fields["source"].initial
+            self.fields["source"].widget.choices = [(value, label_if_can_view(source_object, user))]
 
     def get_analysis_variable_field(self, field_name: str) -> str:
         """ The picker stands in for whichever FK the level uses - that FK is what a template's

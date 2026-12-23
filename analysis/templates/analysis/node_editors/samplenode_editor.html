@@ -634,8 +634,9 @@
         if (!sourceTree.patient) {
             // Nothing to group by, so there is no tree to draw - just say so and show the sample's
             // own settings, which is the editor a deployment without specimens/extractions wants
+            const patientText = sourceTree.patient_hidden ? "Patient (no access)" : "Not linked to a patient";
             $("<div/>", {"class": "source-row-detail",
-                         text: "Not linked to a patient - no specimen or extraction to group by"}).appendTo(holder);
+                         text: patientText + " - no specimen or extraction to group by"}).appendTo(holder);
             renderSampleRows(sourceTree.samples, holder, false);
             drawSourceSummary();
             return;

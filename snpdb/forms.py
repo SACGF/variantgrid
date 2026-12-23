@@ -17,7 +17,7 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ValidationError
-from django.db.models import Q
+from django.db.models import BooleanField, ExpressionWrapper, Q
 from django.forms import ALL_FIELDS, BaseInlineFormSet, EmailInput, URLInput, inlineformset_factory
 from django.forms.forms import DeclarativeFieldsMetaclass
 from django.forms.widgets import HiddenInput, NullBooleanSelect, Textarea, TextInput
@@ -29,7 +29,7 @@ from annotation.models import ManualVariantEntry
 from library.cache import timed_cache
 from library.django_utils.autocomplete_utils import ModelSelect2, ModelSelect2Multiple
 from library.forms import ROFormMixin
-from library.guardian_utils import DjangoPermission
+from library.guardian_utils import DjangoPermission, no_access_label
 from patients.models import Extraction, Patient, Specimen
 from snpdb import models
 from snpdb.enums import (
@@ -437,14 +437,22 @@ EXTRACTION_MATCH_FIELDS = ('extraction_reference', 'extraction_match_status',
                            'extraction_match_error', 'extraction_match_date')
 
 
+def _label_unless_hidden(obj) -> str:
+    return str(obj) if obj.user_can_view else no_access_label(obj)
+
+
 def limit_sample_patient_choices(form, user):
     """ Sample patient/extraction choices are the ones the user can see (as the autocompletes offer),
-        plus whatever the sample already links to """
+        plus whatever the sample already links to - which stays selected, without its name, when the
+        user can't see it """
     sample = form.instance
-    form.fields["patient"].queryset = Patient.objects.filter(
-        Q(pk__in=Patient.filter_for_user(user).values("pk")) | Q(pk=sample.patient_id))
-    form.fields["extraction"].queryset = Extraction.objects.filter(
-        Q(pk__in=Extraction.filter_for_user(user).values("pk")) | Q(pk=sample.extraction_id))
+    for field_name, model, current_pk in [("patient", Patient, sample.patient_id),
+                                          ("extraction", Extraction, sample.extraction_id)]:
+        visible = Q(pk__in=model.filter_for_user(user).values("pk"))
+        field = form.fields[field_name]
+        field.queryset = model.objects.filter(visible | Q(pk=current_pk)).annotate(
+            user_can_view=ExpressionWrapper(visible, output_field=BooleanField()))
+        field.label_from_instance = _label_unless_hidden
 
 
 class SampleForm(forms.ModelForm, ROFormMixin):
@@ -485,7 +493,7 @@ class SampleForm(forms.ModelForm, ROFormMixin):
     def _get_sample_label(user, sample):
         user_settings = UserSettings.get_for_user(user)
         grid_sample_label_template = user_settings.grid_sample_label_template
-        sample_formatter = Sample._get_sample_formatter_func(grid_sample_label_template)
+        sample_formatter = Sample._get_sample_formatter_func(grid_sample_label_template, user)
         return sample_formatter(sample)
 
     def clean(self):

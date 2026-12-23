@@ -39,9 +39,12 @@ class SampleNodeView(GeneCoverageNodeView):
             base_template = "analysis/node_editors/grid_editor.html"
 
         source_object = self.object.get_source_object()
+        patient = self.object.get_patient()
+        if patient and not patient.can_view(self.request.user):
+            patient = None
         context.update({"base_template": base_template,
                         "sample": sample,
-                        "patient": self.object.get_patient(),
+                        "patient": patient,
                         "has_sample_columns": self._any_sample("has_sample_columns"),
                         "has_genotype": self._any_sample("has_genotype"),
                         "has_depth": self._any_sample("has_depth"),

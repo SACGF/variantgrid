@@ -277,8 +277,12 @@ def get_patient_sample_tree(user: User, level: str, source, genome_build: Option
         `samples` are the rows with no extraction above them: the patient's own where there is a
         patient, and just the picked sample where there is not - a deployment that hasn't set up
         specimens and extractions has no hierarchy to draw, so the editor says so and shows the one
-        row rather than inventing containers around it. """
+        row rather than inventing containers around it. A patient the user can't view is the same, with
+        `patient_hidden` set. """
     patient = get_patient_for_source(level, source)
+    patient_hidden = patient is not None and not patient.can_view(user)
+    if patient_hidden:
+        patient = None
     selected = {"level": level, "id": source.pk, "label": str(source)} if source else None
 
     # Everything the rows need, up front - this is per editor open, so a query per sample shows
@@ -295,7 +299,7 @@ def get_patient_sample_tree(user: User, level: str, source, genome_build: Option
     }
 
     if patient is None:
-        return {"selected": selected, "patient": None, "specimens": [],
+        return {"selected": selected, "patient": None, "patient_hidden": patient_hidden, "specimens": [],
                 "samples": _tree_samples(samples, **row_kwargs)}
 
     by_extraction = defaultdict(list)
@@ -342,4 +346,5 @@ def get_patient_sample_tree(user: User, level: str, source, genome_build: Option
         "detail": patient.get_sex_display() if patient.sex else "",
         "sample_count": sum(sp["sample_count"] for sp in specimens) + len(patient_samples),
     }
-    return {"selected": selected, "patient": patient_data, "specimens": specimens, "samples": patient_samples}
+    return {"selected": selected, "patient": patient_data, "patient_hidden": False, "specimens": specimens,
+            "samples": patient_samples}

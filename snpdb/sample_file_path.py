@@ -10,6 +10,7 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
+from django.contrib.auth.models import User
 from django.db.models import QuerySet
 
 from snpdb.enums import SampleFileType
@@ -78,9 +79,9 @@ def get_vcf_samples_with_files(vcf: VCF) -> QuerySet[Sample]:
     ).prefetch_related("samplefilepath_set").order_by("pk")
 
 
-def _resolve_sample_file_path(sample: Sample, pattern: str) -> tuple[Optional[str], Optional[str]]:
+def _resolve_sample_file_path(sample: Sample, pattern: str, user: User) -> tuple[Optional[str], Optional[str]]:
     """ returns (file_path, error) """
-    params = {k: v for k, v in sample._get_sample_formatter_params().items() if v not in (None, "")}
+    params = {k: v for k, v in sample._get_sample_formatter_params(user).items() if v not in (None, "")}
     try:
         return pattern % params, None
     except KeyError as e:
@@ -89,10 +90,12 @@ def _resolve_sample_file_path(sample: Sample, pattern: str) -> tuple[Optional[st
         return None, str(e)
 
 
-def resolve_sample_file_paths(vcf: VCF, pattern: str, file_type: SampleFileType) -> list[SampleFilePathResolution]:
+def resolve_sample_file_paths(vcf: VCF, pattern: str, file_type: SampleFileType,
+                              user: User) -> list[SampleFilePathResolution]:
+    """ The paths are shown to user, so a placeholder for a patient they can't view has no value """
     resolutions = []
     for sample in get_vcf_samples_with_files(vcf):
-        file_path, error = _resolve_sample_file_path(sample, pattern)
+        file_path, error = _resolve_sample_file_path(sample, pattern, user)
         already_exists = any(sfp.file_type == file_type and sfp.file_path == file_path
                              for sfp in sample.samplefilepath_set.all())
         resolutions.append(SampleFilePathResolution(sample=sample, file_path=file_path, error=error,

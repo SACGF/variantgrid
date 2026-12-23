@@ -611,7 +611,7 @@ def vcf_sample_files_tab(request, vcf_id):
         if form.is_valid():
             pattern = form.cleaned_data["pattern"]
             file_type = form.cleaned_data["file_type"]
-            resolutions = resolve_sample_file_paths(vcf, pattern, file_type)
+            resolutions = resolve_sample_file_paths(vcf, pattern, file_type, request.user)
             if request.POST.get("action") == "save":
                 with transaction.atomic():
                     created = create_sample_file_paths(resolutions, file_type, form.cleaned_data["label"])
@@ -621,7 +621,7 @@ def vcf_sample_files_tab(request, vcf_id):
                 if skipped:
                     message += f" ({', '.join(skipped)})"
                 messages.add_message(request, messages.INFO, message)
-                resolutions = resolve_sample_file_paths(vcf, pattern, file_type)  # show new rows as present
+                resolutions = resolve_sample_file_paths(vcf, pattern, file_type, request.user)  # show new rows as present
         else:
             add_save_message(request, False, "Sample Files")
     else:

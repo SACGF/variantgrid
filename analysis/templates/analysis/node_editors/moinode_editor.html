@@ -91,6 +91,12 @@
                 patientInfo.text("Sample is not assigned to a patient.");
                 return;
             }
+            if (data["patient_hidden"]) {
+                // The node can still read the patient's terms, so leave the panel choice as saved
+                $("#moi-accordion-patient-control", accordion).removeClass("disabled");
+                patientInfo.text(data["patient"]);
+                return;
+            }
             let totalTerms = data["total_terms"];
             let patientText = data["patient"];
             if (totalTerms) {

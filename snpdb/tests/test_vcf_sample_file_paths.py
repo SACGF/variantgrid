@@ -4,6 +4,7 @@ from django.urls import reverse
 from guardian.shortcuts import assign_perm
 
 from library.django_utils.unittest_utils import prevent_request_warnings
+from library.guardian_utils import assign_permission_to_user_and_groups
 from patients.models import Patient
 from snpdb.enums import SampleFileType
 from snpdb.fake_data import create_fake_cohort
@@ -31,9 +32,11 @@ class TestVCFSampleFilePaths(TestCase):
         cls.samples["proband"].save()
         cls.samples["mother"].patient = Patient.objects.create(first_name="no", last_name="code")
         cls.samples["mother"].save()
+        for name in ("proband", "mother"):
+            assign_permission_to_user_and_groups(cls.user, cls.samples[name].patient)
 
     def _paths_and_errors(self, pattern) -> dict:
-        resolutions = resolve_sample_file_paths(self.vcf, pattern, SampleFileType.BAM)
+        resolutions = resolve_sample_file_paths(self.vcf, pattern, SampleFileType.BAM, self.user)
         return {r.sample.name: (r.file_path, r.error) for r in resolutions}
 
     def test_resolve_pattern(self):
@@ -61,7 +64,7 @@ class TestVCFSampleFilePaths(TestCase):
 
         pattern = "/data/%(vcf_sample_name)s.bam"
         for _ in range(2):
-            resolutions = resolve_sample_file_paths(self.vcf, pattern, SampleFileType.BAM)
+            resolutions = resolve_sample_file_paths(self.vcf, pattern, SampleFileType.BAM, self.user)
             create_sample_file_paths(resolutions, SampleFileType.BAM, "new")
 
         proband_files = list(proband.samplefilepath_set.values_list("file_type", "label"))

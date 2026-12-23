@@ -102,6 +102,7 @@ class NodeView(UpdateView):
     def get_form(self, form_class=None):
         """ When in AnalysisTemplate mode - want to add a widget wrapper """
         form = super().get_form(form_class=form_class)
+        form.label_choices_for_viewer(self.request.user)
 
         # In templates, add a widget for analysis template variables for source nodes (sample etc input fields)
         if self.object.analysis.template_type == AnalysisTemplateType.TEMPLATE and self.object.is_source:

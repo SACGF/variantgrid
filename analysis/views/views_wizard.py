@@ -5,6 +5,7 @@
     subclass names the family, its form and how to make the object from the roles.
 """
 import re
+from typing import Optional
 
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.shortcuts import redirect
@@ -15,6 +16,7 @@ from analysis.forms import UserDuoWizardForm, UserQuadWizardForm, UserTrioWizard
 from library.utils.collection_utils import remove_duplicates_from_list
 from library.utils.text_utils import longest_common_substring
 from patients.enums import Sex
+from patients.models import Patient
 from snpdb.enums import ImportStatus
 from snpdb.models import Cohort, Duo, Quad, Sample, Trio
 
@@ -41,31 +43,31 @@ def family_name_suggestions(samples: list[Sample]) -> list[str]:
     return remove_duplicates_from_list(suggestions)
 
 
-def _confident_sex(sample: Sample) -> Sex:
+def _confident_sex(patient_sex: Sex, detected_sex: Sex) -> Sex:
     """ The sex the wizard works from: the patient record, or the detected sex when the record has none.
         The record wins a disagreement - it is the one a person can correct """
-    patient_sex = sample.patient_sex
     if patient_sex != Sex.UNKNOWN:
         return patient_sex
-    return sample.detected_sex
+    return detected_sex
 
 
-def _sample_sexes(samples: list[Sample]) -> list[dict]:
+def _sample_sexes(samples: list[Sample], patient_sexes: list[Sex]) -> list[dict]:
     """ The proband and the roles on offer are picked client side, so hand the JS every sample's sexes """
-    return [{"patient_sex": s.patient_sex.value, "patient_sex_label": s.patient_sex.label,
+    return [{"patient_sex": patient_sex.value, "patient_sex_label": patient_sex.label,
              "detected_sex": s.detected_sex.value, "detected_sex_label": s.detected_sex.label,
              "detected_sex_source": "sex karyotype" if s.ploidy and s.ploidy.sex != Sex.UNKNOWN else "chrX genotypes",
-             "sex": _confident_sex(s).value, "sex_label": _confident_sex(s).label}
-            for s in samples]
+             "sex": _confident_sex(patient_sex, s.detected_sex).value,
+             "sex_label": _confident_sex(patient_sex, s.detected_sex).label}
+            for s, patient_sex in zip(samples, patient_sexes)]
 
 
-def _patient_description_results(sample: Sample) -> list:
+def _patient_description_results(patient: Optional[Patient]) -> list:
     """ The phenotype text and its ontology matches - the wizard lists the proband's on submit """
     description = ''
     results = []
     try:
-        description = sample.patient.phenotype
-        results = sample.patient.phenotype_description.get_results()
+        description = patient.phenotype
+        results = patient.phenotype_description.get_results()
     except (AttributeError, ObjectDoesNotExist):
         pass
     return [description, results]
@@ -94,7 +96,10 @@ class FamilyWizardView(FormView):
 
         sample_ids = [kwargs[f"sample{i}_id"] for i in range(1, len(self.form_class.SAMPLE_FIELDS) + 1)]
         self.samples = [Sample.get_for_user(request.user, sample_id) for sample_id in sample_ids]
-        self.sample_sexes = _sample_sexes(self.samples)
+        # Parallel to self.samples - None where the user can open the sample but not its patient
+        self.patients = [s.patient if s.patient and s.patient.can_view(request.user) else None for s in self.samples]
+        self.patient_sexes = [Sex(patient.sex) if patient else Sex.UNKNOWN for patient in self.patients]
+        self.sample_sexes = _sample_sexes(self.samples, self.patient_sexes)
         self.name_suggestions = family_name_suggestions(self.samples)
         return super().dispatch(request, *args, **kwargs)
 
@@ -106,15 +111,15 @@ class FamilyWizardView(FormView):
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs["patient_sexes"] = [sample.patient_sex for sample in self.samples]
+        kwargs["patient_sexes"] = self.patient_sexes
         return kwargs
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         form = context["form"]
         sample_rows = []
-        for i, sample in enumerate(self.samples, start=1):
-            withheld_roles = form.roles_withheld_for_sex(sample.patient_sex)
+        for i, (sample, patient_sex) in enumerate(zip(self.samples, self.patient_sexes), start=1):
+            withheld_roles = form.roles_withheld_for_sex(patient_sex)
             sample_rows.append({"sample": sample,
                                 "index": i,
                                 "withheld_roles": " or ".join(role.label for role in withheld_roles),
@@ -124,9 +129,9 @@ class FamilyWizardView(FormView):
             "cohort": self.cohort,
             "sample_rows": sample_rows,
             "sample_sexes": self.sample_sexes,
-            "sample_patients": remove_duplicates_from_list([s.patient for s in self.samples if s.patient]),
+            "sample_patients": remove_duplicates_from_list([patient for patient in self.patients if patient]),
             "name_suggestions": self.name_suggestions,
-            "patient_description_results": [_patient_description_results(s) for s in self.samples],
+            "patient_description_results": [_patient_description_results(patient) for patient in self.patients],
             "family_name": self.family_name,
             "family_icon": self.family_icon,
             "figure_width": self.figure_width,

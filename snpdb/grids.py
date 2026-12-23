@@ -41,7 +41,12 @@ from library.unit_percent import get_allele_frequency_formatter
 from library.utils import JsonDataType, JsonObjType, calculate_age
 from ontology.enums import OntologyService
 from patients.enums import GnomADPopulation, Sex
-from patients.models.models_patient import PATIENT_ONTOLOGY_TERM_PATH
+from patients.models.models_patient import (
+    PATIENT_ONTOLOGY_TERM_PATH,
+    Extraction,
+    Patient,
+    Specimen,
+)
 from snpdb.enums import (
     AlleleConversionTool,
     DuoRelationship,
@@ -182,6 +187,20 @@ class SamplesListColumns(DatatableConfig[Sample]):
     # The unfiltered count is over a correlated subquery and a group by, and only feeds the
     # "(filtered from N total)" text
     count_unfiltered = False
+    # Sample relation, model, {annotation: field} for what only shows to users who can view the related object
+    PATIENT_COLUMNS = [
+        ("patient", Patient, {"visible_patient_code": "patient_code",
+                              "visible_patient_first_name": "first_name",
+                              "visible_patient_last_name": "last_name",
+                              "visible_patient_sex": "sex",
+                              "visible_patient_date_of_birth": "date_of_birth"}),
+        ("extraction__specimen", Specimen, {"visible_specimen_id": "id",
+                                            "visible_specimen_reference_id": "reference_id",
+                                            "visible_specimen_tissue": "tissue__name",
+                                            "visible_specimen_collection_date": "collection_date"}),
+        ("extraction", Extraction, {"visible_extraction_id": "id",
+                                    "visible_extraction_reference_id": "reference_id"}),
+    ]
 
     def __init__(self, request: HttpRequest):
         super().__init__(request)
@@ -238,23 +257,24 @@ class SamplesListColumns(DatatableConfig[Sample]):
                        label="Predicted Ancestry", orderable=True, search=False,
                        enabled=has_somalier_ancestry,
                        **RichColumn.choices_client_renderer(SuperPopulationCode.choices)),
-            RichColumn(key="patient__patient_code", label="Patient Code", orderable=True),
-            RichColumn(key="patient__first_name", label="First Name", orderable=True),
-            RichColumn(key="patient__last_name", label="Last Name", orderable=True),
-            RichColumn(key="patient__sex", label="Sex", orderable=True, search=False,
+            # Patient, specimen and extraction columns read annotations (@see _visible_patient_columns)
+            RichColumn(key="visible_patient_code", label="Patient Code", orderable=True),
+            RichColumn(key="visible_patient_first_name", label="First Name", orderable=True),
+            RichColumn(key="visible_patient_last_name", label="Last Name", orderable=True),
+            RichColumn(key="visible_patient_sex", label="Sex", orderable=True, search=False,
                        **RichColumn.choices_client_renderer(Sex.choices)),
-            RichColumn(key="patient__date_of_birth", label=dob_label, orderable=True, search=False,
+            RichColumn(key="visible_patient_date_of_birth", label=dob_label, orderable=True, search=False,
                        renderer=dob_renderer, client_renderer=dob_client_renderer),
-            RichColumn(key="extraction__specimen__reference_id", label="Specimen", orderable=True,
-                       extra_columns=["extraction__specimen__id"],
+            RichColumn(key="visible_specimen_reference_id", label="Specimen", orderable=True,
+                       extra_columns=["visible_specimen_id"],
                        renderer=self._render_specimen, client_renderer='renderOptionalLink'),
             # The DNA and RNA arms of one block share a specimen, so the specimen reference alone can't
             # tell those rows apart
-            RichColumn(key="extraction__reference_id", label="Extraction", orderable=True,
-                       extra_columns=["extraction__id"],
+            RichColumn(key="visible_extraction_reference_id", label="Extraction", orderable=True,
+                       extra_columns=["visible_extraction_id"],
                        renderer=self._render_extraction, client_renderer='renderOptionalLink'),
-            RichColumn(key="extraction__specimen__tissue__name", label="Tissue", orderable=True),
-            RichColumn(key="extraction__specimen__collection_date", label="Collected", orderable=True,
+            RichColumn(key="visible_specimen_tissue", label="Tissue", orderable=True),
+            RichColumn(key="visible_specimen_collection_date", label="Collected", orderable=True,
                        search=False,
                        css_class="text-nowrap", client_renderer='TableFormat.timestamp'),
             RichColumn(key="id", name="delete", label="", orderable=False, search=False,
@@ -290,12 +310,12 @@ class SamplesListColumns(DatatableConfig[Sample]):
 
     @staticmethod
     def _render_specimen(cell: CellData) -> JsonDataType:
-        return SamplesListColumns._optional_link(cell, "view_specimen", "extraction__specimen__id",
+        return SamplesListColumns._optional_link(cell, "view_specimen", "visible_specimen_id",
                                                  "specimen_id")
 
     @staticmethod
     def _render_extraction(cell: CellData) -> JsonDataType:
-        return SamplesListColumns._optional_link(cell, "view_extraction", "extraction__id", "extraction_id")
+        return SamplesListColumns._optional_link(cell, "view_extraction", "visible_extraction_id", "extraction_id")
 
     @staticmethod
     def _optional_link(cell: CellData, url_name: str, pk_column: str, url_kwarg: str) -> JsonDataType:
@@ -311,6 +331,19 @@ class SamplesListColumns(DatatableConfig[Sample]):
         user_grid_config = UserGridConfig.get(self.user, 'Samples')
         return Sample.filter_for_user(self.user, group_data=user_grid_config.show_group_data)
 
+    def _visible_patient_columns(self) -> dict[str, F | Case]:
+        """ Seeing a sample doesn't mean seeing its patient. Blanking the values in the query, rather than when
+            they're rendered, keeps them out of the grid's search, sort and CSV too """
+        columns = {}
+        for relation, model, fields in self.PATIENT_COLUMNS:
+            visible = Q(**{f"{relation}__in": model.filter_for_user(self.user)})
+            for alias, field in fields.items():
+                value = F(f"{relation}__{field}")
+                if not self.user.is_superuser:
+                    value = Case(When(visible, then=value))
+                columns[alias] = value
+        return columns
+
     def get_initial_queryset(self) -> QuerySet[Sample]:
         # het_hom_count comes from the per-sample CohortGenotypeStats row
         # (sample IS NOT NULL, filter_key NULL, passing_filter=False).
@@ -320,6 +353,7 @@ class SamplesListColumns(DatatableConfig[Sample]):
                         .annotate(het_plus_hom=F("het_count") + F("hom_count"))
                         .values("het_plus_hom")[:1])
         return self._sample_queryset.annotate(
+            **self._visible_patient_columns(),
             sample_gene_list_count=Count("samplegenelist", distinct=True),
             het_hom_count=Subquery(cgs_subquery, output_field=IntegerField()))
 
