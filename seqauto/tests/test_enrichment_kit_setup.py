@@ -86,13 +86,10 @@ class EnrichmentKitSetupAPITest(EnrichmentKitSetupTestMixin, APITestCase):
         self.assertTrue(self.enrichment_kit.obsolete)
         self.assertEqual(self.enrichment_kit.min_coverage, 50)
 
-    def test_gene_list_and_canonical_transcripts_must_be_readable(self):
+    def test_gene_list_must_be_readable(self):
         private_gene_list = GeneList.objects.create(name="agent_test_private_list", user=self.reader)
-        private_collection, _ = import_gene_table(self.reader, self.genome_build, GENE_TABLE, "agent_test_private.tsv")
-        for private_setting in [{"gene_list": private_gene_list.pk},
-                                {"canonical_transcript_collection": private_collection.pk}]:
-            response = self.client.patch(self.url, private_setting, format="json")
-            self.assertEqual(response.status_code, 400, private_setting)
+        response = self.client.patch(self.url, {"gene_list": private_gene_list.pk}, format="json")
+        self.assertEqual(response.status_code, 400)
 
     def test_reader_cannot_change_settings(self):
         self.client.force_authenticate(user=self.reader)

@@ -73,9 +73,9 @@ def import_gene_table(user: User, genome_build: GenomeBuild, data: bytes, filena
         annotation_consortium = infer_annotation_consortium(df["transcript"])
 
     file_sha256sum = hashlib.sha256(data).hexdigest()
-    readable = CanonicalTranscriptCollection.filter_for_user(user)
-    existing = readable.filter(genome_build=genome_build, annotation_consortium=annotation_consortium,
-                               file_sha256sum=file_sha256sum).order_by("pk").first()
+    existing = CanonicalTranscriptCollection.objects.filter(genome_build=genome_build,
+                                                            annotation_consortium=annotation_consortium,
+                                                            file_sha256sum=file_sha256sum).order_by("pk").first()
     if existing:
         return existing, False
 

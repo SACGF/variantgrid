@@ -2,10 +2,10 @@ import logging
 import os
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Union
 
 from django.conf import settings
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, User
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import Count, F, FloatField, Min, QuerySet, Sum
@@ -63,14 +63,25 @@ class CanonicalTranscriptMatchCounts:
 
 
 class CanonicalTranscriptCollection(GuardianPermissionsAutoInitialSaveMixin, TimeStampedModel):
-    """ A GeneTable's genes and the transcript to use for each. Its owner and their groups can choose it for an
-        analysis or (as an admin) an enrichment kit; what already points at one reads it whoever is looking """
+    """ A GeneTable's genes and the transcript to use for each. Every logged in user can see it and choose it for
+        an analysis; only an admin (or the seqauto API) sets an enrichment kit's """
     user = models.ForeignKey(User, on_delete=CASCADE)
     description = models.TextField(blank=True)
     filename = models.TextField(blank=True)
     genome_build = models.ForeignKey(GenomeBuild, on_delete=CASCADE)
     annotation_consortium = models.CharField(max_length=1, choices=AnnotationConsortium.choices)
     file_sha256sum = models.TextField()
+
+    def can_view(self, user_or_group: Union[User, Group]) -> bool:
+        if isinstance(user_or_group, User):
+            return True
+        return super().can_view(user_or_group)
+
+    @classmethod
+    def _permitted_for_user_qs(cls, user) -> QuerySet:
+        if user and user.is_authenticated:
+            return cls.objects.all()
+        return super()._permitted_for_user_qs(user)
 
     @staticmethod
     def get_default():

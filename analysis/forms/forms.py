@@ -309,10 +309,7 @@ class AnalysisForm(forms.ModelForm, ROFormMixin):
             # Keep what it's set to selectable, otherwise saving any other setting clears it
             tag_config_qs |= TagConfigCollection.objects.filter(pk=tag_config_collection_id)
         self.fields['tag_config_collection'].queryset = tag_config_qs
-        canonical_transcripts_qs = CanonicalTranscriptCollection.filter_for_user(user)
-        if canonical_transcript_collection_id := self.instance.canonical_transcript_collection_id:
-            canonical_transcripts_qs |= CanonicalTranscriptCollection.objects.filter(pk=canonical_transcript_collection_id)
-        self.fields['canonical_transcript_collection'].queryset = canonical_transcripts_qs
+        self.fields['canonical_transcript_collection'].queryset = CanonicalTranscriptCollection.filter_for_user(user)
 
     def clean_custom_columns_collection(self):
         ccc = self.cleaned_data["custom_columns_collection"]

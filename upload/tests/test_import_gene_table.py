@@ -73,13 +73,15 @@ class ImportGeneTableTest(TestCase):
         self.assertNotEqual(changed, collection)
         self.assertTrue(CanonicalTranscriptCollection.objects.filter(pk=collection.pk).exists())
 
-    def test_collection_is_private_to_its_uploader(self):
-        """ Someone who can't read a collection gets their own from the same file, and isn't offered the other """
+    def test_any_logged_in_user_can_read_but_not_write(self):
+        """ A user who shares no group with the uploader opens the collection, and the same file from them is it """
         data = _gene_table_bytes("gene_table_ensembl.tsv")
         collection = self._collection(self._upload(self.user, data))
-        other_collection = self._collection(self._upload(self.other_user, data))
-        self.assertNotEqual(other_collection, collection)
-        self.assertEqual(list(CanonicalTranscriptCollection.filter_for_user(self.other_user)), [other_collection])
+        self.assertEqual(self._collection(self._upload(self.other_user, data)), collection)
+        self.assertIn(collection, CanonicalTranscriptCollection.filter_for_user(self.other_user))
+        self.assertFalse(collection.can_write(self.other_user))
+        self.client.force_login(self.other_user)
+        self.assertEqual(self.client.get(collection.get_absolute_url()).status_code, 200)
 
     def test_genome_build_from_file_name(self):
         upload_pipeline = self._upload(self.user, _gene_table_bytes("gene_table_ensembl.tsv"),
