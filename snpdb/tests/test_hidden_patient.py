@@ -30,7 +30,7 @@ from snpdb.grids import SamplesListColumns
 from snpdb.models import GenomeBuild, UserSettingsOverride
 
 NO_ACCESS = "Patient (no access)"
-PRIVATE = "ZQX"  # In every name and identifier of the patient, their specimen and extraction
+PRIVATE = "PRIVATEPATIENT"  # In every name and identifier of the patient, their specimen and extraction, and too long to turn up in a random token
 
 
 class HiddenPatientTest(TestCase):
@@ -45,11 +45,11 @@ class HiddenPatientTest(TestCase):
         get_fake_annotation_version(cls.grch37)
         cls.trio = create_fake_trio(cls.owner, cls.grch37)
 
-        cls.patient = Patient.objects.create(first_name="ZQXFIRST", last_name="ZQXLAST",
-                                             patient_code="ZQXCODE", sex=Sex.FEMALE)
+        cls.patient = Patient.objects.create(first_name="PRIVATEPATIENTFIRST", last_name="PRIVATEPATIENTLAST",
+                                             patient_code="PRIVATEPATIENTCODE", sex=Sex.FEMALE)
         assign_permission_to_user_and_groups(cls.owner, cls.patient)
-        specimen = Specimen.objects.create(reference_id="ZQXSPECIMEN", patient=cls.patient)
-        cls.extraction = Extraction.objects.create(specimen=specimen, reference_id="ZQXEXTRACTION")
+        specimen = Specimen.objects.create(reference_id="PRIVATEPATIENTSPECIMEN", patient=cls.patient)
+        cls.extraction = Extraction.objects.create(specimen=specimen, reference_id="PRIVATEPATIENTEXTRACTION")
         cls.sample = cls.trio.proband.sample
         cls.sample.extraction = cls.extraction
         cls.sample.patient = cls.patient
@@ -86,7 +86,7 @@ class HiddenPatientTest(TestCase):
         return list(config.iter_export_rows(config.apply_filters(config.get_initial_queryset())))
 
     def test_samples_grid(self):
-        labels = ("ZQXLAST", "ZQXCODE", "ZQXSPECIMEN", "ZQXEXTRACTION")
+        labels = ("PRIVATEPATIENTLAST", "PRIVATEPATIENTCODE", "PRIVATEPATIENTSPECIMEN", "PRIVATEPATIENTEXTRACTION")
         owner_values = {str(v) for row in self._grid_rows(self.owner) for v in row.values()}
         for label in labels:
             with self.subTest(label):
@@ -151,7 +151,7 @@ class HiddenPatientTest(TestCase):
 
     def test_own_label_template_does_not_name_the_patient(self):
         """ Each user writes their own template, so it can ask for the patient """
-        for user, expected in [(self.owner, "ZQXCODE"), (self.viewer, self.sample.name)]:
+        for user, expected in [(self.owner, "PRIVATEPATIENTCODE"), (self.viewer, self.sample.name)]:
             UserSettingsOverride.objects.update_or_create(
                 user=user, defaults={"grid_sample_label_template": "%(patient_code)s||%(sample)s"})
             self.assertEqual(expected, SampleForm._get_sample_label(user, self.sample))
