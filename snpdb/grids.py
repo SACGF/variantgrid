@@ -1076,9 +1076,10 @@ class SampleColumns(DatatableConfig[Sample]):
         qs = Sample.filter_for_user(self.user)
         sample_patient_ontology_path = f"patient__{PATIENT_ONTOLOGY_TERM_PATH}"
         ontology_path = f"{sample_patient_ontology_path}__name"
+        q_visible_patient = Q(patient__in=Patient.filter_for_user(self.user))
         annotation_kwargs = {}
         for ot in [OntologyService.OMIM, OntologyService.HPO, OntologyService.MONDO]:
-            q_ot = Q(**{f"{sample_patient_ontology_path}__ontology_service": ot})
+            q_ot = q_visible_patient & Q(**{f"{sample_patient_ontology_path}__ontology_service": ot})
             annotation_kwargs[ot.label] = StringAgg(ontology_path, Value('|'),
                                                     filter=q_ot, distinct=True,
                                                     output_field=TextField())
@@ -1088,7 +1089,7 @@ class SampleColumns(DatatableConfig[Sample]):
         filters = []
         ontology_filters = []
         if ontology_terms := self.get_query_param('ontology_term_id'):
-            if q:= get_sample_ontology_q(ontology_terms):
+            if q:= get_sample_ontology_q(ontology_terms, self.user):
                 ontology_filters.append(q)
 
         if ontology_filters:

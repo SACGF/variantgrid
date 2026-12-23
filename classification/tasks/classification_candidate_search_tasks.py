@@ -81,7 +81,7 @@ class CrossSampleClassificationCandidateSearchTask(ClassificationCandidateSearch
         ontology_filters = []
         for ontology_service in ["hpo", "omim", "mondo"]:
             if ontology_terms := config.get(f"sample-{ontology_service}"):
-                if q := get_sample_ontology_q(ontology_terms):
+                if q := get_sample_ontology_q(ontology_terms, user):
                     ontology_filters.append(q)
         if ontology_filters:
             # Do an or (meaning any of the phenos)

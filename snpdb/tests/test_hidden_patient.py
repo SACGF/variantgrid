@@ -3,6 +3,7 @@
 from django.contrib.auth.models import User
 from django.test import RequestFactory, TestCase
 from django.urls import resolve, reverse
+from django.utils import timezone
 from guardian.shortcuts import assign_perm
 
 from analysis.enums import TrioSample
@@ -14,8 +15,16 @@ from analysis.models.nodes.sources.cohort_node import CohortNode
 from analysis.models.nodes.sources.sample_node import SampleNode
 from annotation.fake_data import get_fake_annotation_version
 from library.guardian_utils import DjangoPermission, assign_permission_to_user_and_groups
+from ontology.enums import OntologyService
+from ontology.models import OntologyImport, OntologyTerm
 from patients.enums import SampleSourceLevel, Sex
 from patients.models import Extraction, Patient, Specimen
+from patients.models.models_phenotype import (
+    PhenotypeDescription,
+    TextPhenotype,
+    TextPhenotypeMatch,
+    TextPhenotypeSentence,
+)
 from patients.sample_grouping import get_patient_sample_tree
 from snpdb.fake_data import create_fake_trio
 from snpdb.forms import SampleForm
@@ -101,6 +110,28 @@ class HiddenPatientTest(TestCase):
         config = self._grid_config(self.owner, **order)
         names = config.ordering(config.get_initial_queryset()).values_list("name", flat=True)
         self.assertEqual(["mother", "proband"], [name for name in names if name != "father"])
+
+    def test_candidate_search_samples_grid(self):
+        """ The grid shows, and is filtered by, the phenotype terms of each sample's patient """
+        term = OntologyTerm.objects.get_or_create(
+            id="HP:0009999", index=9999, ontology_service=OntologyService.HPO, defaults={
+                "name": "private phenotype", "from_import": OntologyImport.objects.create(
+                    import_source="fake", processed_date=timezone.now())})[0]
+        text_phenotype = TextPhenotype.objects.create(text="private phenotype")
+        description = PhenotypeDescription.objects.create(patient=self.patient, original_text=text_phenotype.text)
+        TextPhenotypeSentence.objects.create(phenotype_description=description, text_phenotype=text_phenotype,
+                                             sentence_offset=0)
+        TextPhenotypeMatch.objects.create(text_phenotype=text_phenotype, ontology_term=term,
+                                          offset_start=0, offset_end=len(text_phenotype.text))
+        for user, shown in [(self.owner, True), (self.viewer, False)]:
+            with self.subTest(user.username):
+                self.client.force_login(user)
+                url = reverse("samples_datatable")
+                rows = self.client.get(url).json()["data"]
+                self.assertEqual(3, len(rows))
+                self.assertEqual(shown, term.name in str(rows))
+                matching = self.client.get(url, {"ontology_term_id": term.pk}).json()["data"]
+                self.assertEqual(1 if shown else 0, len(matching))
 
     def test_sample_page(self):
         self._assert_only_owner_sees_patient("view_sample", sample_id=self.sample.pk)
