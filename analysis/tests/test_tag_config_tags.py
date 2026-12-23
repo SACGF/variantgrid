@@ -5,12 +5,15 @@ opening an analysis sees the same colours, order and quick tags (#1892).
 import json
 
 from django.contrib.auth.models import User
+from django.template.loader import render_to_string
 from django.test import TestCase
+from django.utils.html import escape
 
 from analysis.models import Analysis
 from analysis.templatetags.tag_config_tags import (
     render_variant_quick_tags,
     render_variant_tag_order,
+    tag_config_collection_link,
 )
 from annotation.fake_data import get_fake_annotation_version
 from snpdb.models import GenomeBuild, Tag, TagConfig, TagConfigCollection
@@ -55,3 +58,14 @@ class TagConfigResolutionTest(TestCase):
                          {self.analysis_tag.pk: 3})
         self.assertEqual(json.loads(render_variant_quick_tags(self._context(), self.analysis)),
                          [self.analysis_tag.pk])
+
+    def test_analysis_collection_linked_only_for_who_can_open_it(self):
+        """ Sharing an analysis doesn't share the tag config it draws with """
+        self.analysis.tag_config_collection = self.analysis_collection
+        other_user = User.objects.create(username="tag_config_other_viewer")
+        for user, can_open in [(self.user, True), (other_user, False)]:
+            with self.subTest(user=user.username):
+                context = tag_config_collection_link({"user": user}, self.analysis)
+                rendered = render_to_string("analysis/tags/tag_config_collection_link.html", context)
+                self.assertIn(escape(str(self.analysis_collection)), rendered)
+                self.assertEqual(f'href="{self.analysis_collection.get_absolute_url()}"' in rendered, can_open)

@@ -1,5 +1,6 @@
 from django.contrib.auth.models import User
 from django.test import TestCase
+from guardian.shortcuts import assign_perm
 
 from patients.models import Patient
 from pedigree.models import (
@@ -55,6 +56,17 @@ class RelatedDataForCohortTest(TestCase):
 
     def test_shows_sub_cohort_pedigrees(self):
         self.assertEqual(self._related_data()["pedigrees"], [self.pedigree])
+
+    def test_sub_cohort_page_links_parent_only_for_who_can_open_it(self):
+        """ A sub cohort can be shared without the cohort it was made from """
+        reader = User.objects.create(username="sub_cohort_reader")
+        assign_perm(Cohort.get_read_perm(), reader, self.sub_cohort)
+        for user, can_open in [(self.user, True), (reader, False)]:
+            with self.subTest(user=user.username):
+                self.client.force_login(user)
+                response = self.client.get(self.sub_cohort.get_absolute_url())
+                self.assertContains(response, "Sub cohort of")
+                self.assertEqual(f'href="{self.cohort.get_absolute_url()}"' in response.content.decode(), can_open)
 
 
 class RelatedDataForSamplesTest(TestCase):

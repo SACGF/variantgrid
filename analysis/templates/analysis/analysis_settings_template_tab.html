@@ -10,7 +10,7 @@
             Generated from:
             {% with analysis=analysis_template_run.template_version.template.analysis %}
                 {% if analysis %}
-                    <a href="{% url 'analysis' analysis.pk %}">{{ analysis_template_run.template_version }}</a>
+                    {% link_if_can_view analysis text=analysis_template_run.template_version %}
                 {% else %}
                     {{ analysis_template_run.template_version }}
                 {% endif %}

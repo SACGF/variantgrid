@@ -1,4 +1,5 @@
 {# Where this page's membership comes from - phrased as what you can do with it (#933, #1238) #}
+{% load ui_utils %}
 <p class="cohort-provenance text-muted">
 {% if vcf %}
     Samples come from this VCF file - membership is fixed by the file.
@@ -6,7 +7,7 @@
         Select samples below and use <b>Create cohort from selected samples</b> to work with a subset.
     {% endif %}
 {% elif cohort.parent_cohort %}
-    Sub cohort of <a href="{{ cohort.parent_cohort.get_absolute_url }}">{{ cohort.parent_cohort.name }}</a> -
+    Sub cohort of {% link_if_can_view cohort.parent_cohort text=cohort.parent_cohort.name %} -
     {{ cohort.sample_count }} of {{ cohort.parent_cohort.sample_count }} samples. Samples from that file reuse its
     genotype data; samples from anywhere else rebuild on save.
 {% else %}

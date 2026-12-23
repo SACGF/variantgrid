@@ -1,9 +1,10 @@
 {# A re-sent VCF and the one it replaced (#2929): the earlier VCF stays as the record of what was analysed #}
+{% load ui_utils %}
 {% with latest=vcf.latest_replacement %}
 {% if latest %}
 <div class="alert alert-warning" role="alert">
     <strong>VCF replaced</strong> on {{ vcf.replaced_date|date:"Y-m-d" }}: the pipeline re-sent this file as
-    <a href="{% url 'view_vcf' latest.pk %}">{{ latest }}</a>.
+    {% link_if_can_view latest %}.
     Analyses and classifications made from this VCF still read it - re-analyse from the new VCF to use the new calls.
 </div>
 {% endif %}
@@ -12,7 +13,7 @@
 {% if replaced_vcfs %}
 <div class="alert alert-info" role="alert">
     Re-sent: this VCF replaced
-    {% for replaced in replaced_vcfs %}<a href="{% url 'view_vcf' replaced.pk %}">{{ replaced }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}.
+    {% for replaced in replaced_vcfs %}{% link_if_can_view replaced %}{% if not forloop.last %}, {% endif %}{% endfor %}.
 </div>
 {% endif %}
 {% endwith %}

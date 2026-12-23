@@ -1,4 +1,5 @@
 {# A VCF made from a sequencing run: the seqauto record (file on disk) as a link, the imported VCF as an icon #}
+{% load ui_utils %}
 <li class='seqauto-record'>
     {% if run_vcf.vcf %}
         {% include "seqauto/tags/vcf_status_icon.html" with vcf=run_vcf.vcf can_view=run_vcf.can_view %}
@@ -33,7 +34,7 @@
     {% for replaced_vcf in run_vcf.replaced_vcfs %}
         <div class="ml-4 text-muted">
             {% include "seqauto/tags/vcf_replaced_badge.html" with vcf=replaced_vcf %}
-            <a href="{% url 'view_vcf' replaced_vcf.pk %}">{{ replaced_vcf }}</a>
+            {% link_if_can_view replaced_vcf %}
         </div>
     {% endfor %}
 </li>

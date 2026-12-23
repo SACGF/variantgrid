@@ -156,7 +156,7 @@ def tag_config_collection_link(context, analysis=None):
     if tag_config_collection is None:
         analysis = None
         tag_config_collection = UserSettings.get_for_user(context["user"]).tag_config
-    return {"tag_config_collection": tag_config_collection, "analysis": analysis}
+    return {"tag_config_collection": tag_config_collection, "analysis": analysis, "user": context["user"]}
 
 
 @register.inclusion_tag("analysis/tags/tag_counts_summary.html", takes_context=True)
