@@ -6,7 +6,6 @@ annotation/manual_variant_entry.py creates them and launches the import, and
 annotation/tasks/process_manual_variants_task.py resolves the entries and records what became of each.
 """
 
-import re
 from functools import cached_property
 from typing import Optional
 
@@ -28,9 +27,6 @@ from snpdb.models import (
     Variant,
 )
 from snpdb.models.models_vcf import VCF, Sample
-
-# A c./n. HGVS on a gene, eg 'CFTR:c.1438G>T'. The underscore in transcript and LRG accessions keeps them out
-GENE_WITHOUT_TRANSCRIPT_PATTERN = re.compile(r"^(?P<gene>[A-Z][A-Z0-9-]*):(?P<allele>[cn]\..*\d.*)$", re.IGNORECASE)
 
 
 class ManualVariantEntryCollection(models.Model):
@@ -111,7 +107,7 @@ class ManualVariantEntry(models.Model):
         return self.manual_variant_entry_collection.genome_build
 
     @staticmethod
-    def get_entry_type(line: str) -> ManualVariantEntryType:
+    def get_entry_type(line: str, genome_build: GenomeBuild) -> ManualVariantEntryType:
         MATCHERS = {
             DBSNP_PATTERN: ManualVariantEntryType.DBSNP,
             HGVS_UNCLEANED_PATTERN: ManualVariantEntryType.HGVS,
@@ -126,23 +122,17 @@ class ManualVariantEntry(models.Model):
         cleaned_line, _ = HGVSMatcher.clean_hgvs(line)
         if HGVS_UNCLEANED_PATTERN.match(cleaned_line):
             return ManualVariantEntryType.HGVS
+        # Can't be imported, but resolving it as an HGVS gives an error that says why
+        if HGVSMatcher.instance(genome_build).is_gene_without_transcript(line):
+            return ManualVariantEntryType.HGVS
         return ManualVariantEntryType.UNKNOWN
 
     @staticmethod
-    def get_ambiguous_message(line: str) -> Optional[str]:
-        """ Why a line of UNKNOWN type can't be imported, if it is an HGVS that could mean several variants """
-        cleaned_line, _ = HGVSMatcher.clean_hgvs(line)
-        if m := GENE_WITHOUT_TRANSCRIPT_PATTERN.match(cleaned_line):
-            gene, allele = m.group("gene", "allele")
-            return (f"'{line}' is ambiguous: it has a gene ({gene}) but no transcript, and the position depends on "
-                    f"which transcript is used. Enter it as TRANSCRIPT({gene}):{allele}")
-        return None
-
-    @staticmethod
-    def get_entry_lines(variants_text: str) -> list[tuple[int, str, ManualVariantEntryType]]:
+    def get_entry_lines(variants_text: str, genome_build: GenomeBuild) -> list[tuple[int, str, ManualVariantEntryType]]:
         """ (line number, text, type) for each line of variants_text that has something on it """
         lines = ((line_number, line.strip()) for line_number, line in enumerate(variants_text.splitlines(), start=1))
-        return [(line_number, line, ManualVariantEntry.get_entry_type(line)) for line_number, line in lines if line]
+        return [(line_number, line, ManualVariantEntry.get_entry_type(line, genome_build))
+                for line_number, line in lines if line]
 
 
 class CreatedManualVariant(models.Model):

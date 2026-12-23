@@ -29,6 +29,7 @@ def _get_hgvs_variant_coordinate(mve: ManualVariantEntry) -> VariantCoordinate:
     """ Sets mve.warning_message to whatever was changed about the HGVS to resolve it """
     hgvs_matcher = HGVSMatcher.instance(mve.genome_build)
     hgvs_string, warnings = hgvs_matcher.clean_hgvs(mve.entry_text)
+    hgvs_matcher.raise_if_gene_without_transcript(hgvs_string)
     vc_details = hgvs_matcher.get_variant_coordinate_and_details(hgvs_string)
     if message := vc_details.get_transcript_version_change_message(hgvs_string):
         warnings.append(message)

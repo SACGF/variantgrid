@@ -928,23 +928,21 @@ class ManualVariantEntryForm(forms.Form):
                 raise forms.ValidationError(f"'{variants_file.name}' is not a text file") from e
             cleaned_data["variants_text"] = variants_text
 
-        if "variants_text" in cleaned_data and "variants_file" in cleaned_data:
-            self._check_has_variants(variants_text)
+        if {"variants_text", "variants_file", "genome_build"} <= cleaned_data.keys():
+            self._check_has_variants(variants_text, GenomeBuild.objects.get(pk=cleaned_data["genome_build"]))
 
         if cleaned_data.get("create_as_sample") and not cleaned_data.get("sample_name"):
             self.add_error("sample_name", "A sample needs a name")
         return cleaned_data
 
     @staticmethod
-    def _check_has_variants(variants_text: str):
+    def _check_has_variants(variants_text: str, genome_build: GenomeBuild):
         """ Lines that aren't variants are reported against their entry, as long as something can be imported """
-        entry_lines = ManualVariantEntry.get_entry_lines(variants_text)
+        entry_lines = ManualVariantEntry.get_entry_lines(variants_text, genome_build)
         if not entry_lines:
             raise forms.ValidationError("Enter at least one variant")
         if all(entry_type == ManualVariantEntryType.UNKNOWN for _, _, entry_type in entry_lines):
             _, line, _ = entry_lines[0]
-            if ambiguous_message := ManualVariantEntry.get_ambiguous_message(line):
-                raise forms.ValidationError(ambiguous_message)
             msg = f"'{line}' does not match known patterns"
             if " " in line:
                 msg += " (remember to only enter one variant per line)"

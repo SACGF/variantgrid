@@ -47,7 +47,7 @@ def _create_entries(mvec: ManualVariantEntryCollection, entry_lines: list[tuple[
     for line_number, line, entry_type in entry_lines:
         error_message = None
         if entry_type == ManualVariantEntryType.UNKNOWN:
-            error_message = ManualVariantEntry.get_ambiguous_message(line) or f"Couldn't determine type of '{line}'"
+            error_message = f"Couldn't determine type of '{line}'"
         entries.append(ManualVariantEntry(manual_variant_entry_collection=mvec, line_number=line_number,
                                           entry_text=line, entry_type=entry_type, error_message=error_message))
     ManualVariantEntry.objects.bulk_create(entries, batch_size=settings.SQL_BATCH_INSERT_SIZE)
@@ -60,7 +60,7 @@ def create_manual_variants(user, genome_build: GenomeBuild, variants_text: str,
 
         sample_name imports the entries as a VCF with one sample of that name, so they can be analysed """
     check_can_create_variants(user)
-    entry_lines = ManualVariantEntry.get_entry_lines(variants_text)
+    entry_lines = ManualVariantEntry.get_entry_lines(variants_text, genome_build)
     if all(entry_type == ManualVariantEntryType.UNKNOWN for _, _, entry_type in entry_lines):
         raise ValueError("No valid variants to create!")
 

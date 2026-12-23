@@ -4,13 +4,15 @@ Tests for VG's gene-symbol -> transcript resolution path (the code VG owns):
  - _get_search_hgvs_gene_symbol_transcripts() candidate selection across MANE/all settings,
    which drives VG's provider + override through cdot end-to-end.
 """
+from collections import OrderedDict
+
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 
 from genes.enums import AnnotationConsortium, MANEStatus
 from genes.fake_data import create_fake_gene_version, insert_transcript_data
-from genes.hgvs import HGVSMatcher
+from genes.hgvs import HGVSMatcher, HGVSNomenclatureException
 from genes.hgvs.biocommons_hgvs.data_provider import DjangoTranscriptDataProvider
 from genes.models import MANE, TranscriptVersion
 from snpdb.models import GenomeBuild
@@ -78,6 +80,7 @@ class TestGeneSymbolResolution(TestCase):
         # paths only touch the DB.
         dp = DjangoTranscriptDataProvider.__new__(DjangoTranscriptDataProvider)
         dp.genome_build = self.genome_build
+        dp._transcript_cache = OrderedDict()
         return dp
 
     def test_get_tags_by_tx_ac_mane_fallback(self):
@@ -132,6 +135,20 @@ class TestGeneSymbolResolution(TestCase):
         m.genome_build = self.genome_build
         m.hgvs_converter = type("FakeConverter", (), {"hdp": self._bare_data_provider()})()
         return m
+
+    def test_gene_without_transcript_is_rejected(self):
+        """ The transcript cdot would choose is suggested, never used """
+        matcher = self._matcher_with_bare_dp()
+        for hgvs_string, message in [("BRCA2:c.36del", "NM_000059.4:c.36del"), ("NOTAGENE:c.36del", "NOTAGENE")]:
+            with self.subTest(hgvs_string):
+                self.assertTrue(matcher.is_gene_without_transcript(hgvs_string))
+                with self.assertRaisesRegex(HGVSNomenclatureException, message):
+                    matcher.raise_if_gene_without_transcript(hgvs_string)
+
+        for hgvs_string in ["NM_000059.4:c.36del", "NM_000059.4(BRCA2):c.36del", "LRG_293t1:c.36del"]:
+            with self.subTest(hgvs_string):
+                self.assertFalse(matcher.is_gene_without_transcript(hgvs_string))
+                matcher.raise_if_gene_without_transcript(hgvs_string)
 
     @override_settings(SEARCH_HGVS_GENE_SYMBOL_USE_MANE=True,
                        SEARCH_HGVS_GENE_SYMBOL_USE_ALL_TRANSCRIPTS=False)
