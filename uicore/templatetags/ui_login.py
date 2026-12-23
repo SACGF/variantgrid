@@ -17,5 +17,6 @@ def login_form(context, next, form):
         "form": form,
         "use_oidc": settings.USE_OIDC,
         "use_social_login": settings.USE_SOCIAL_LOGIN,
+        "password_reset_link": settings.LOGIN_PASSWORD_RESET_LINK,
         "maintenance_mode": settings.MAINTENANCE_MODE
     }

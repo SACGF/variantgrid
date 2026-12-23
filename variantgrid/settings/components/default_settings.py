@@ -72,6 +72,10 @@ ADMIN_EMAIL_NOTIFICATION = None
 # Enable to have contact us functionality
 CONTACT_US_ENABLED = False
 
+# "Forgot your password?" on the login page, emailing a link to set a new one from DEFAULT_FROM_EMAIL. For deployments
+# whose accounts have a password here (not OIDC or LDAP) and that can send email - needs SEND_EMAILS
+LOGIN_PASSWORD_RESET_LINK = False
+
 # Public "Data & privacy" page (#2852), linked from the login page. None hides the link and the page 404s.
 # A dict of plain text for this deployment, every key optional:
 #   "hosting": where the server and its data are, "backups": what is backed up and for how long,

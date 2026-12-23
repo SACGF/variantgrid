@@ -182,6 +182,9 @@ def check_feature_dependencies(app_configs, **kwargs):
                               "registration form is the reCAPTCHA one",
                               hint="RECAPTCHA_PUBLIC_KEY = get_secret('RECAPTCHA.public_key') etc, as vgaws.py does.",
                               id="variantgrid.E011"))
+    if settings.LOGIN_PASSWORD_RESET_LINK and not settings.SEND_EMAILS:
+        messages.append(Error("LOGIN_PASSWORD_RESET_LINK without SEND_EMAILS - the login page offers a password reset "
+                              "email this deployment isn't set up to send", id="variantgrid.E030"))
     return messages
 
 

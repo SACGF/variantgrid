@@ -1,12 +1,14 @@
 import sys
 from importlib import metadata
 
+from axes.utils import reset as axes_reset
 from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login
 from django.contrib.auth.decorators import login_not_required
 from django.contrib.auth.models import User
+from django.contrib.auth.views import PasswordResetConfirmView
 from django.contrib.sites.models import Site
 from django.http import Http404
 from django.http.response import (
@@ -59,6 +61,15 @@ class OneStepRegistrationView(SimpleRegistrationView):
         login(self.request, new_user)
         user_registered.send(sender=self.__class__, user=new_user, request=self.request)
         return new_user
+
+
+class UnlockingPasswordResetConfirmView(PasswordResetConfirmView):
+    """ Forgetting a password usually ends in a django-axes lockout, which would refuse the new one as well """
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        axes_reset(username=self.user.get_username())
+        return response
 
 
 @login_not_required

@@ -55,6 +55,7 @@ DEFAULT_FROM_EMAIL = 'noreply@variantgrid.com'
 SEND_EMAILS = True
 ADMIN_EMAIL_NOTIFICATION = "david.lawrence@sa.gov.au"
 CONTACT_US_ENABLED = True
+LOGIN_PASSWORD_RESET_LINK = True
 
 DATA_PRIVACY = {
     "hosting": "Amazon Web Services (AWS), in the Sydney, Australia region (ap-southeast-2).",
