@@ -15,6 +15,7 @@ from annotation.models import AnnotationVersion
 from annotation.tasks.calculate_sample_stats import enqueue_cohort_stats_recompute
 from library.django_utils.data_archive_mixin import DataArchivedError
 from patients.models.models_phenotype import patient_phenotypes_for_samples
+from snpdb.enums import ProcessingStatus
 from snpdb.forms import SampleChoiceForm, VCFChoiceForm
 from snpdb.models import (
     VCF,
@@ -25,6 +26,7 @@ from snpdb.models import (
     Duo,
     Quad,
     Sample,
+    SomalierCohortRelate,
     SomalierVCFExtract,
     Trio,
 )
@@ -187,6 +189,9 @@ def vcf_cohort_page_context(user, cohort: Cohort, has_write_permission: bool, vc
                 context["somalier_ancestries"] = SomalierAncestry.objects.filter(
                     sample_extract__vcf_extract=vcf_extract).select_related("sample_extract__sample") \
                     .order_by("sample_extract__sample__pk")
+            # Only a successful relate wrote the report the tab shows - the stages say what happened to the others
+            context["somalier_relate"] = SomalierCohortRelate.objects.filter(
+                cohort=cohort, status=ProcessingStatus.SUCCESS).first()
     else:
         context["page_title"] = "Cohort"
         membership_context, candidate_samples = _membership_editor_context(cohort, cohort_samples,

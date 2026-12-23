@@ -442,6 +442,31 @@ class SomalierAncestryBatchTest(TestCase):
             self.assertEqual({ancestry}, set(run.somalierancestry_set.values_list("predicted_ancestry", flat=True)))
         self.assertEqual(9, SomalierAncestry.objects.count())
 
+    def _get_vcf_page(self, vcf: VCF):
+        self.client.force_login(self.user)
+        with override_settings(SOMALIER={**settings.SOMALIER, "enabled": True, "admin_only": False}):
+            response = self.client.get(reverse("view_vcf", kwargs={"vcf_id": vcf.pk}))
+        self.assertEqual(200, response.status_code)
+        return response
+
+    def test_vcf_page_relate_tab_needs_a_report(self):
+        """ #3087 - only a successful relate writes the report the tab shows, any other is a 404 """
+        vcf = self.vcf_extracts[0].vcf
+        cohort = Cohort.objects.create(name="relate_page", user=self.user, vcf=vcf, genome_build=vcf.genome_build,
+                                       import_status=ImportStatus.SUCCESS)
+        relate = SomalierCohortRelate.objects.create(cohort=cohort, cohort_version=cohort.version)
+        self.enterContext(override_settings(MEDIA_ROOT=os.path.join(settings.SOMALIER["report_base_dir"], "")))
+        for status in ProcessingStatus:
+            with self.subTest(status=status.label):
+                relate.status = status
+                relate.save()
+                response = self._get_vcf_page(vcf)
+                if status == ProcessingStatus.SUCCESS:
+                    self.assertContains(response, relate.url)
+                else:
+                    self.assertNotContains(response, relate.url)
+                    self.assertNotContains(response, 'href="#vcf-relate"')
+
     def test_vcf_page_shows_only_its_own_samples_ancestry(self):
         """ The batch's somalier report covers every VCF in it - a VCF's page must not reveal the others """
         batch = SomalierAncestryBatch.objects.create(status=ProcessingStatus.SUCCESS)
@@ -455,10 +480,7 @@ class SomalierAncestryBatchTest(TestCase):
                                        import_status=ImportStatus.SUCCESS)
         for i, sample in enumerate(vcf.sample_set.order_by("pk")):
             CohortSample.objects.create(cohort=cohort, sample=sample, cohort_genotype_packed_field_index=i, sort_order=i)
-        self.client.force_login(self.user)
-        with override_settings(SOMALIER={**settings.SOMALIER, "enabled": True, "admin_only": False}):
-            response = self.client.get(reverse("view_vcf", kwargs={"vcf_id": vcf.pk}))
-        self.assertEqual(200, response.status_code)
+        response = self._get_vcf_page(vcf)
         ancestry_sample_ids = {a.sample_extract.sample_id for a in response.context["somalier_ancestries"]}
         self.assertEqual({s.pk for s in vcf.sample_set.all()}, ancestry_sample_ids)
         self.assertNotContains(response, str(batch.uuid))

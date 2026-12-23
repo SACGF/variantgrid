@@ -364,7 +364,7 @@ $(document).ready(function() {
         {% if vcf %}
         <li class="nav-item"><a class="nav-link" data-toggle="tab" role="tab" href="#vcf-info">VCF Info</a></li>
         <li class="nav-item"><a class="nav-link" data-toggle="tab" role="tab" href="#vcf-sample-files" data-href="{% url 'vcf_sample_files_tab' vcf.pk %}">Sample Files</a></li>
-        {% if somalier_enabled and vcf.cohort.somaliercohortrelate %}
+        {% if somalier_enabled and somalier_relate %}
         <li class="nav-item"><a class="nav-link" data-toggle="tab" role="tab" href="#vcf-relate">Relate</a></li>
         {% endif %}
         {% if somalier_enabled and vcf.somaliervcfextract.somalierancestryrun %}
@@ -658,9 +658,9 @@ $(document).ready(function() {
 
     <div class="tab-pane" role="tabpanel" id="vcf-sample-files"></div>
 
-    {% if somalier_enabled and vcf.cohort.somaliercohortrelate %}
+    {% if somalier_enabled and somalier_relate %}
         <div class="tab-pane" role="tabpanel" id="vcf-relate">
-            <iframe width="100%" style="height: calc(100vh - 200px)" src="{{ vcf.cohort.somaliercohortrelate.url }}"></iframe>
+            <iframe width="100%" style="height: calc(100vh - 200px)" src="{{ somalier_relate.url }}"></iframe>
         </div>
     {% endif %}
     {% if somalier_enabled and vcf.somaliervcfextract.somalierancestryrun %}
