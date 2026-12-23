@@ -14,30 +14,7 @@ from patients.models import (
 from patients.models.models_phenotype import PatientPhenotypeTerms
 from patients.models.models_phenotype import patient_phenotype_terms as bulk_patient_phenotype_terms
 from patients.phenotype_matching import phenotype_preview_results
-from patients.sample_grouping import SOURCE_LEVELS, get_patient_sample_tree
-from snpdb.models import GenomeBuild, Sample
-
-
-def _get_sample_source(user, level: str, pk: int):
-    """ A level of Patient -> Specimen -> Extraction -> Sample, loaded through its own permissions """
-    source_level = SOURCE_LEVELS.get(level)
-    if source_level is None:
-        raise Http404(f"Unknown sample source level '{level}'")
-    return source_level.model.get_for_user(user, pk)
-
-
-def _get_request_genome_build(request):
-    if genome_build_name := request.GET.get("genome_build"):
-        return GenomeBuild.get_name_or_alias(genome_build_name)
-    return None
-
-
-def sample_group_tree(request, level, pk):
-    """ The whole patient the object belongs to, with the picked row's subtree flagged - what the
-        SampleNode editor draws so moving up or down a level doesn't need another search """
-    source = _get_sample_source(request.user, level, pk)
-    tree = get_patient_sample_tree(request.user, level, source, _get_request_genome_build(request))
-    return JsonResponse(tree)
+from snpdb.models import Sample
 
 
 def example_upload_csv_empty(request):

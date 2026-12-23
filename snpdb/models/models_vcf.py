@@ -766,28 +766,32 @@ class Sample(GuardianPermissionsMixin, SortByPKMixin, SvgSymbolPreviewIconMixin,
         sfp_qs = SampleFilePath.objects.filter(sample=self, file_type__in=SampleFileType.ALIGNMENT_TYPES)
         return list(sfp_qs.values_list("file_path", flat=True))
 
-    def _get_sample_formatter_params(self) -> dict[str, str]:
+    def _get_sample_formatter_params(self, user: Optional[User] = None) -> dict[str, str]:
+        """ Pass the user the label is for to leave out a patient / specimen they can't view """
+        def visible(obj):
+            return obj if obj and (user is None or obj.can_view(user)) else None
+
         params = {
             "sample_id": self.pk,
             "sample": self.name,
             "vcf_sample_name": self.vcf_sample_name,
         }
-        if patient := self.patient:
+        if patient := visible(self.patient):
             params["patient_id"] = patient.pk
             params["patient_code"] = patient.patient_code or ""
             params["patient"] = str(patient)
 
-        if specimen := self.specimen:
+        if specimen := visible(self.specimen):
             params["specimen_id"] = specimen.pk
             params["specimen"] = str(specimen)
         return params
 
     @staticmethod
-    def _get_sample_formatter_func(sample_label_template, fallback=True):
+    def _get_sample_formatter_func(sample_label_template, user: User):
         """ This is for rendering sample names on analysis grids """
         def _sample_formatter_func(sample):
             if sample_label_template:
-                params = sample._get_sample_formatter_params()
+                params = sample._get_sample_formatter_params(user)
                 for t in sample_label_template.split("||"):
                     try:
                         return t % params

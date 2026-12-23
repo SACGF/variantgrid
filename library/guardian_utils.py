@@ -147,6 +147,15 @@ def clear_permissions(obj, permissions):
             remove_perm(permission, group, obj)
 
 
+def no_access_label(model: Union[Model, type[Model]]) -> str:
+    """ Stands in for an object the user can't open where they still need to know there is one """
+    return f"{model._meta.verbose_name.capitalize()} (no access)"
+
+
+def label_if_can_view(obj, user: User) -> str:
+    return str(obj) if obj.can_view(user) else no_access_label(obj)
+
+
 def check_can_write(obj, user: User):
     if not obj.can_write(user):
         raise PermissionDenied(f"You do not have WRITE permission for {obj.pk}")

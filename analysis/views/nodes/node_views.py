@@ -58,6 +58,7 @@ from analysis.views.nodes.node_view import NodeView
 from analysis.views.views_json import get_patient_gene_disease_data
 from classification.views.classification_datatables import ClassificationColumns
 from library.django_utils import highest_pk, resolve_field_path
+from library.guardian_utils import no_access_label
 from patients.enums import SampleSourceLevel
 from patients.sample_grouping import get_patient_for_source
 from snpdb.models.models_user_settings import UserSettings
@@ -235,7 +236,12 @@ class MOINodeView(NodeView):
         for sample in self.object.get_ancestor_samples():
             patient = get_patient_for_source(SampleSourceLevel.SAMPLE, sample)
             if patient and patient.pk not in data_by_patient:
-                data_by_patient[patient.pk] = get_patient_gene_disease_data(patient, ontology_version)
+                if patient.can_view(self.object.analysis.user):
+                    gene_disease_data = get_patient_gene_disease_data(patient, ontology_version)
+                else:
+                    gene_disease_data = {"patient_id": patient.pk, "patient": no_access_label(patient),
+                                         "patient_hidden": True}
+                data_by_patient[patient.pk] = gene_disease_data
                 sample_source_gene_disease[f"patient:{patient.pk}"] = data_by_patient[patient.pk]
             sample_source_gene_disease[f"sample:{sample.pk}"] = data_by_patient.get(patient.pk) if patient else {}
         return sample_source_gene_disease

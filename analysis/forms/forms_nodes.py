@@ -81,6 +81,7 @@ from genes.custom_text_gene_list import create_custom_text_gene_list
 from genes.models import CustomTextGeneList, GeneList, GeneListCategory, PanelAppPanel
 from library.django_utils.autocomplete_utils import ListSelect2, ModelSelect2, ModelSelect2Multiple
 from library.forms import NumberInput, StarsWidget
+from library.guardian_utils import label_if_can_view
 from library.utils import sha256sum_str
 from ontology.models import OntologyTerm
 from patients.enums import GnomADPopulation, SampleSourceLevel
@@ -196,7 +197,8 @@ class AncestorSampleSourceMixin(forms.Form):
                 samples_by_patient.setdefault(patient, []).append(sample)
 
         choices = [("", "---------")]
-        choices.extend((f"patient:{patient.pk}", f"{patient} (all {len(patient_samples)} samples)")
+        choices.extend((f"patient:{patient.pk}",
+                        f"{label_if_can_view(patient, self.instance.analysis.user)} (all {len(patient_samples)} samples)")
                        for patient, patient_samples in samples_by_patient.items())
         choices.extend((f"sample:{sample.pk}", str(sample.name)) for sample in samples)
         return choices

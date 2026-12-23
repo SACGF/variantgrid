@@ -1,3 +1,4 @@
+{% load patient_tags %}
 {% load model_tags %}
 {% load ui_utils %}
 {% load variant_contents_tags %}
@@ -36,7 +37,7 @@
                 <td>
                     {% if sample.patient %}
                         {% preview_icon sample.patient %}
-                        <a href="{% url 'view_patient' sample.patient_id %}">{{ sample.patient }}</a>
+                        {% patient_link sample.patient %}
                     {% endif %}
                 </td>
             </tr>

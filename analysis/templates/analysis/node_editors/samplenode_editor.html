@@ -141,7 +141,6 @@
     // The editor is loaded with jQuery .load(), so top level bindings have to be re-declarable
     var SOURCE_LEVELS = {{ source_levels|jsonify }};
     var SOURCE_LEVEL_LABELS = {{ source_level_labels|jsonify }};
-    var GENOME_BUILD = "{{ node.analysis.genome_build }}";
     var THRESHOLD_FIELDS = [{name: "min_ad", label: "AD\u2265"}, {name: "min_dp", label: "DP\u2265"},
                             {name: "min_gq", label: "GQ\u2265"}, {name: "max_pl", label: "PL\u2264"}];
     var ZYGOSITY_FIELDS = {{ zygosity_fields|jsonify }};
@@ -634,8 +633,9 @@
         if (!sourceTree.patient) {
             // Nothing to group by, so there is no tree to draw - just say so and show the sample's
             // own settings, which is the editor a deployment without specimens/extractions wants
+            const patientText = sourceTree.patient_hidden ? "Patient (no access)" : "Not linked to a patient";
             $("<div/>", {"class": "source-row-detail",
-                         text: "Not linked to a patient - no specimen or extraction to group by"}).appendTo(holder);
+                         text: patientText + " - no specimen or extraction to group by"}).appendTo(holder);
             renderSampleRows(sourceTree.samples, holder, false);
             drawSourceSummary();
             return;
@@ -718,8 +718,7 @@
             drawSourceTree();
             return;
         }
-        var url = Urls.sample_group_tree(sourceSelection.level, sourceSelection.id)
-                + "?genome_build=" + GENOME_BUILD;
+        var url = Urls.node_sample_source_tree({{ node.analysis_id }}, {{ node.pk }}, sourceSelection.level, sourceSelection.id);
         $("#sample-source-tree").text("Loading samples...");
         $.getJSON(url, function(data) {
             sourceTree = data;

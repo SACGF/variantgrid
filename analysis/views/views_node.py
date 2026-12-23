@@ -48,6 +48,7 @@ from library.django_utils.database_utils import (
     render_empty_result_set_sql,
 )
 from library.utils import full_class_name
+from patients.sample_grouping import SOURCE_LEVELS, get_patient_sample_tree
 from pedigree.models import Pedigree
 from snpdb.graphs import graphcache
 from snpdb.models import VCF, Cohort, CohortSample, UserSettings, Variant
@@ -493,6 +494,28 @@ def _render_vcf_locus_filters(request, node, vcf):
         context["vlf_descriptions"] = vcf_filter_descriptions
 
     return render(request, 'analysis/node_editors/vcf_locus_filters.html', context)
+
+
+def node_sample_source_tree(request, analysis_id, node_id, level, pk):
+    """ The whole patient a sample, extraction, specimen or patient belongs to - what the SampleNode editor
+        draws so moving up or down a level doesn't need another search.
+
+        The source the node has saved comes with the analysis, so its patient is checked as the analysis owner.
+        One picked in the editor and not yet saved has to be the request user's to view. The samples listed
+        are always the request user's, as the ones they could switch the node to """
+    node = get_node_subclass_or_404(request.user, node_id)
+    source_level = SOURCE_LEVELS.get(level)
+    if source_level is None:
+        raise Http404(f"Unknown sample source level '{level}'")
+    saved_source = node.get_source_object() if node.source_level == level else None
+    if saved_source and saved_source.pk == pk:
+        source = saved_source
+        patient_user = node.analysis.user
+    else:
+        source = source_level.model.get_for_user(request.user, pk)
+        patient_user = request.user
+    tree = get_patient_sample_tree(request.user, level, source, node.analysis.genome_build, patient_user=patient_user)
+    return JsonResponse(tree)
 
 
 def vcf_locus_filters(request, analysis_id, node_id, vcf_id):

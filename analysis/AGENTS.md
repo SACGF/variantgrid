@@ -226,7 +226,9 @@ Patterns here:
 - The request user decides who may open an analysis; everything inside it is permission-checked as the analysis owner
   (`analysis.user`): the grid (`analysis/grids.py:VariantGrid._get_permission_user`), the source pickers
   (`analysis/forms/forms_nodes.py:SampleNodeForm.clean_source`), tag / classification / phenotype nodes, template runs.
-  So every viewer sees the same analysis, and adding a sample or VCF to it shares it with everyone who can see the
+  So every viewer sees the same analysis. That covers what is displayed as well as what is queried: node names, grid
+  sample labels and the patient details in the node editors check `analysis.user`, never `request.user`, so don't hide
+  or relabel something per viewer. Adding a sample or VCF (and its patient) to it shares it with everyone who can see the
   analysis. Someone else with write access can only add sources they can view as well
   (`analysis/forms/forms_nodes.py:BaseNodeForm.restrict_choices_to_editor`), keeping what the node already has. For a deactivated owner, object checks (`has_perm`, `get_for_user`) always fail while guardian's queryset
   filters still pass, so the analysis keeps showing but can't take new inputs: someone with write access takes it over

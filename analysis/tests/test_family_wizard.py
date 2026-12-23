@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
@@ -18,18 +16,14 @@ from snpdb.models import VCF, Duo, GenomeBuild, Sample
 class ConfidentSexTest(TestCase):
     """ Which sex the wizard holds a sample's role to """
 
-    @staticmethod
-    def _sample(patient_sex: Sex, detected_sex: Sex):
-        return SimpleNamespace(patient_sex=patient_sex, detected_sex=detected_sex)
-
     def test_patient_record_used_when_nothing_detected(self):
-        self.assertEqual(Sex.FEMALE, _confident_sex(self._sample(Sex.FEMALE, Sex.UNKNOWN)))
+        self.assertEqual(Sex.FEMALE, _confident_sex(Sex.FEMALE, Sex.UNKNOWN))
 
     def test_falls_back_to_detected_sex(self):
-        self.assertEqual(Sex.MALE, _confident_sex(self._sample(Sex.UNKNOWN, Sex.MALE)))
+        self.assertEqual(Sex.MALE, _confident_sex(Sex.UNKNOWN, Sex.MALE))
 
     def test_patient_record_wins_a_disagreement(self):
-        self.assertEqual(Sex.FEMALE, _confident_sex(self._sample(Sex.FEMALE, Sex.MALE)))
+        self.assertEqual(Sex.FEMALE, _confident_sex(Sex.FEMALE, Sex.MALE))
 
 
 class FamilyNameSuggestionsTest(TestCase):

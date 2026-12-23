@@ -414,7 +414,7 @@ $(document).ready(function() {
                                     </td>
                                     <td>
                                         {% if related.sample.patient_id %}
-                                            <a href="{% url 'view_patient' related.sample.patient_id %}">{{ related.sample.patient }}</a>
+                                            {% patient_link related.sample.patient %}
                                             {% if related.same_patient %}
                                                 <span class="badge badge-success">Same patient</span>
                                             {% elif related.duplicate_warning %}
