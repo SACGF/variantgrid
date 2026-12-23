@@ -128,6 +128,42 @@ class DatatableServerCsvTests(TestCase):
             self._view(column_class=NoCsvColumns).download_csv()
 
 
+class CohortDisplayOnlyColumns(CohortCsvColumns):
+    def __init__(self, request):
+        super().__init__(request)
+        self.rich_columns.append(RichColumn(name="contents", client_renderer="TableFormat.text"))
+
+
+class DatatableOrderingTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create(username='datatable_ordering_user')
+        genome_build = GenomeBuild.get_name_or_alias("GRCh38")
+        for name in ["zebra", "alpha"]:
+            Cohort.objects.create(name=name, user=self.user, genome_build=genome_build,
+                                  import_status=ImportStatus.SUCCESS, vcf=None)
+
+    def _names(self, *order: tuple[str, str]) -> list[str]:
+        params = {}
+        for i, (column_name, direction) in enumerate(order):
+            column_names = ["id", "name", "import_status", "delete", "contents"]
+            params[f"order[{i}][column]"] = str(column_names.index(column_name))
+            params[f"order[{i}][dir]"] = direction
+        request = RequestFactory().get("/fake/cohorts/", params)
+        request.user = self.user
+        config = CohortDisplayOnlyColumns(request)
+        qs = config.get_initial_queryset().filter(user=self.user)
+        return list(config.ordering(qs).values_list("name", flat=True))
+
+    def test_display_only_column_is_skipped(self):
+        self.assertEqual(self._names(("contents", "desc")), ["alpha", "zebra"])  # the grid's default sort
+        self.assertEqual(self._names(("contents", "asc"), ("name", "desc")), ["zebra", "alpha"])
+
+    def test_column_not_offered_for_sorting_still_sorts(self):
+        """ A table with no default_sort starts sorted on its first column, orderable or not """
+        self.assertEqual(self._names(("id", "asc")), ["zebra", "alpha"])
+        self.assertEqual(self._names(("id", "desc")), ["alpha", "zebra"])
+
+
 class DatatablePagingTests(TestCase):
     """ A page longer than the grid serves is refused, not cut short - a short page reads as the end of the
         data, which is how client built CSVs came out truncated (#2812) """

@@ -344,6 +344,12 @@ class RichColumn:
             key = f'-{key}'
         return key
 
+    @property
+    def sorts_on(self) -> list[str]:
+        """ Empty for a display only column. Wider than orderable, which only says whether the user is offered
+            the sort - a table can start sorted on a column that isn't (@see default_sort_order_column) """
+        return self.sort_keys or ([self.key] if self.key else [])
+
     # the below seems to break special sort keys
     def sort_string(self, desc: bool) -> list[OrderBy]:
         nulls_first_on_asc = self.null_order == NullOrder.FIRST_ON_ASC
@@ -359,8 +365,7 @@ class RichColumn:
             if nulls_first_on_asc:
                 return F(key).asc(nulls_first=True)
             return F(key).asc(nulls_last=True)
-        use_keys = self.sort_keys or [self.key]
-        return [as_order_by(key) for key in use_keys]
+        return [as_order_by(key) for key in self.sorts_on]
 
     # def sort_string(self, desc: bool) -> list[str]:
     #     use_keys = self.sort_keys or [self.key]
@@ -794,6 +799,10 @@ class DatatableConfig(Generic[DC]):
                 logger.warning("%s: order column '%s' is not one of its columns",
                                nice_class_name(self), column_index_str)
                 break
+            if not rich_column.sorts_on:
+                logger.warning("%s: order column '%s' has nothing to sort on",
+                               nice_class_name(self), rich_column.name)
+                continue
             ordering.append((rich_column, self.get_query_param(f'order[{index}][dir]') == 'desc'))
         return ordering
 
