@@ -29,13 +29,19 @@ from django.db.models.fields import TextField
 from django.db.models.query_utils import Q
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
+from django.template.loader import render_to_string
 from django.urls import reverse
 from guardian.shortcuts import get_objects_for_user
 
 from annotation.annotation_version_querysets import get_queryset_for_latest_annotation_version
 from annotation.enums import ClinVarReviewStatus
-from annotation.enums.annotation_enums import VEPSkippedReason
-from annotation.models import AnnotationVersion, ManualVariantEntryCollection, VariantAnnotation
+from annotation.enums.annotation_enums import ManualVariantEntryType, VEPSkippedReason
+from annotation.models import AnnotationVersion, VariantAnnotation
+from annotation.models.models_manual_variant import (
+    CreatedManualVariant,
+    ManualVariantEntry,
+    ManualVariantEntryCollection,
+)
 from library.genomics.vcf_enums import INFO_LIFTOVER_SWAPPED_REF_ALT
 from library.unit_percent import get_allele_frequency_formatter
 from library.utils import JsonDataType, JsonObjType, calculate_age
@@ -1044,13 +1050,67 @@ class ManualVariantEntryCollectionColumns(DatatableConfig[ManualVariantEntryColl
             self.user_column(),
             RichColumn('import_status', orderable=True, **import_status_client_renderer()),
             RichColumn('genome_build', orderable=True),
+            RichColumn('num_entries', label='Entries', orderable=True),
+            RichColumn('num_failed', label='Failed', orderable=True),
         ]
 
     def get_initial_queryset(self) -> QuerySet[ManualVariantEntryCollection]:
         qs = ManualVariantEntryCollection.objects.all()
         if not self.user.is_staff:
             qs = qs.filter(user=self.user)
-        return qs
+        q_failed = Q(manualvariantentry__error_message__isnull=False)
+        return qs.annotate(num_entries=Count("manualvariantentry"),
+                           num_failed=Count("manualvariantentry", filter=q_failed))
+
+
+class ManualVariantEntryColumns(DatatableConfig[ManualVariantEntry]):
+    """ What became of each line of a ManualVariantEntryCollection, the ones needing attention first """
+
+    def __init__(self, request: HttpRequest):
+        super().__init__(request)
+        self._page_variants: dict[int, list[Variant]] = {}
+        self._annotated_variant_ids: set[int] = set()
+
+        self.rich_columns = [
+            RichColumn('line_number', label='Line', orderable=True),
+            RichColumn('entry_type', label='Type', orderable=True,
+                       **RichColumn.choices_client_renderer(ManualVariantEntryType.choices)),
+            RichColumn('entry_text', orderable=True),
+            RichColumn('id', name='variants', renderer=self.render_variants),
+            RichColumn('error_message', name='messages', renderer=self.render_messages,
+                       extra_columns=['warning_message'], sort_keys=['attention', '-line_number'],
+                       default_sort=SortOrder.DESC),
+        ]
+
+    def get_initial_queryset(self) -> QuerySet[ManualVariantEntry]:
+        mvec = ManualVariantEntryCollection.get_for_user(self.user, self.get_query_param("mvec_id"))
+        attention = Case(When(error_message__isnull=False, then=2), When(warning_message__isnull=False, then=1),
+                         default=0, output_field=IntegerField())
+        return mvec.manualvariantentry_set.annotate(attention=attention)
+
+    def pre_render(self, qs: QuerySet[ManualVariantEntry], rows: list[dict]):
+        super().pre_render(qs, rows)
+        created_qs = CreatedManualVariant.objects.filter(manual_variant_entry__in=[row["id"] for row in rows]) \
+            .select_related("variant__locus__contig", "variant__locus__ref", "variant__alt") \
+            .order_by("manual_variant_entry_id", "variant_id").distinct("manual_variant_entry_id", "variant_id")
+        page_variants = defaultdict(list)
+        for created in created_qs:
+            page_variants[created.manual_variant_entry_id].append(created.variant)
+        variant_ids = {variant.pk for variants in page_variants.values() for variant in variants}
+        self._page_variants = page_variants
+        self._annotated_variant_ids = set(VariantAnnotation.objects.filter(variant__in=variant_ids)
+                                          .values_list("variant_id", flat=True))
+
+    def render_variants(self, row: CellData) -> JsonDataType:
+        return render_to_string("snpdb/data/_manual_variant_entry_variants.html",
+                                {"variants": self._page_variants.get(row["id"], []),
+                                 "annotated_variant_ids": self._annotated_variant_ids})
+
+    def render_messages(self, row: CellData) -> JsonDataType:
+        if not (row["error_message"] or row["warning_message"]):
+            return ""
+        return render_to_string("snpdb/data/_manual_variant_entry_messages.html",
+                                {"error_message": row["error_message"], "warning_message": row["warning_message"]})
 
 
 class SampleColumns(DatatableConfig[Sample]):

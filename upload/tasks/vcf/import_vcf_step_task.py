@@ -26,6 +26,8 @@ from upload.tasks.upload_step_lease import UploadStepLeaseHeartbeat
 
 
 class ImportVCFStepTask(Task):
+    # Steps that wait for the data to be inserted are skipped when no record is left to insert, unless this is set
+    runs_without_vcf_records = False
 
     def process_items(self, upload_step):
         raise NotImplementedError()
@@ -173,10 +175,19 @@ class ImportVCFStepTask(Task):
         other_unfinished_upload_steps_qs = upload_pipeline.uploadstep_set.filter(end_date__isnull=True).exclude(
             pk=upload_step.pk)
         post_vcf_data_stages = [VCFPipelineStage.DATA_INSERTION, VCFPipelineStage.ANNOTATION_COMPLETE]
-        skip_steps = other_unfinished_upload_steps_qs.filter(pipeline_stage_dependency__in=post_vcf_data_stages)
-        skip_steps.update(end_date=timezone.now(),
-                          status=ProcessingStatus.SKIPPED,
-                          output_text=message + " - skipped")
+        post_vcf_data_steps_qs = other_unfinished_upload_steps_qs.filter(
+            pipeline_stage_dependency__in=post_vcf_data_stages)
+        skip_step_ids = []
+        run_stages = set()
+        for step in post_vcf_data_steps_qs:
+            if import_class(step.script).runs_without_vcf_records:
+                run_stages.add(step.pipeline_stage_dependency)
+            else:
+                skip_step_ids.append(step.pk)
+        upload_pipeline.uploadstep_set.filter(pk__in=skip_step_ids).update(
+            end_date=timezone.now(), status=ProcessingStatus.SKIPPED, output_text=message + " - skipped")
+        for pipeline_stage in run_stages:  # No step in the stage will finish and launch what depends on it
+            schedule_pipeline_stage_steps.apply_async((upload_pipeline.pk, pipeline_stage))
 
 
 def _fail_unfinished_upload_step(upload_step_id, error_message: str):
@@ -229,8 +240,10 @@ def schedule_pipeline_stage_steps(upload_pipeline_id, pipeline_stage):
     try:
         logging.info("schedule_pipeline_stage_steps: %s", pipeline_stage)
         parallel_tasks = []
+        # Skipped steps have an end_date without ever starting
         pipeline_stage_dependent_steps_qs = upload_pipeline.uploadstep_set.filter(pipeline_stage_dependency=pipeline_stage,
-                                                                                  start_date__isnull=True)
+                                                                                  start_date__isnull=True,
+                                                                                  end_date__isnull=True)
         for upload_step in pipeline_stage_dependent_steps_qs.order_by("sort_order"):
             # Set start date so that they will not be loaded in pipeline_stage_dependent_steps_qs, were it to run again.
             upload_step.start_date = timezone.now()

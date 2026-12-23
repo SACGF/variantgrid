@@ -894,7 +894,10 @@ class CustomColumnsCollectionForm(forms.ModelForm):
 
 
 class ManualVariantEntryForm(forms.Form):
-    variants_text = forms.CharField(widget=forms.Textarea(attrs={'placeholder': 'Variants...'}), required=True)
+    variants_text = forms.CharField(widget=forms.Textarea(attrs={'placeholder': 'Variants...'}), required=False)
+    variants_file = forms.FileField(required=False, label="Or upload a text file",
+                                    widget=forms.ClearableFileInput(attrs={"accept": ".txt,text/plain"}),
+                                    help_text="One variant per line")
     genome_build = forms.ChoiceField(widget=forms.RadioSelect)
     create_as_sample = forms.BooleanField(required=False, label="Create as sample",
                                           widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
@@ -916,18 +919,34 @@ class ManualVariantEntryForm(forms.Form):
     def clean(self):
         cleaned_data = super().clean()
         variants_text = cleaned_data.get("variants_text")
-        if variants_text:
-            for line in variants_text.split('\n'):
-                line = line.strip()
-                if ManualVariantEntry.get_entry_type(line) == ManualVariantEntryType.UNKNOWN:
-                    msg = f"'{line}' does not match known patterns"
-                    if " " in line:
-                        msg += " (remember to only enter one variant per line)"
-                    raise forms.ValidationError(msg)
+        if variants_file := cleaned_data.get("variants_file"):
+            if variants_text:
+                raise forms.ValidationError("Enter variants or upload a file, not both")
+            try:
+                variants_text = variants_file.read().decode("utf-8-sig")
+            except UnicodeDecodeError as e:
+                raise forms.ValidationError(f"'{variants_file.name}' is not a text file") from e
+            cleaned_data["variants_text"] = variants_text
+
+        if "variants_text" in cleaned_data and "variants_file" in cleaned_data:
+            self._check_has_variants(variants_text)
 
         if cleaned_data.get("create_as_sample") and not cleaned_data.get("sample_name"):
             self.add_error("sample_name", "A sample needs a name")
         return cleaned_data
+
+    @staticmethod
+    def _check_has_variants(variants_text: str):
+        """ Lines that aren't variants are reported against their entry, as long as something can be imported """
+        entry_lines = ManualVariantEntry.get_entry_lines(variants_text)
+        if not entry_lines:
+            raise forms.ValidationError("Enter at least one variant")
+        if all(entry_type == ManualVariantEntryType.UNKNOWN for _, _, entry_type in entry_lines):
+            _, line, _ = entry_lines[0]
+            msg = f"'{line}' does not match known patterns"
+            if " " in line:
+                msg += " (remember to only enter one variant per line)"
+            raise forms.ValidationError(msg)
 
 
 class UserCohortForm(forms.Form):

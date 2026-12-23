@@ -1,20 +1,29 @@
-""" Manual Variant Entry "create as sample" (#2719): the entries become a VCF with one sample, linked to
-    the collection and kept out of the global zygosity counts. The default path stays variants only """
+""" Manual Variant Entry: each entry is resolved and imported on its own, so one that fails keeps its reason and
+    the others carry on. "Create as sample" (#2719): the entries become a VCF with one sample, linked to the
+    collection and kept out of the global zygosity counts. The default path stays variants only """
 import os
 import tempfile
+from typing import Optional
 from unittest.mock import patch
 
 import cyvcf2
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils.timezone import now
 
+from annotation.enums import ManualVariantEntryType
 from annotation.fake_data import get_fake_annotation_version
 from annotation.manual_variant_entry import create_manual_variants
 from annotation.models.models_manual_variant import (
     CreatedManualVariant,
     ManualVariantEntry,
     ManualVariantEntryCollection,
+)
+from annotation.tasks.process_manual_variants_task import (
+    ManualVariantsCreateVCFTask,
+    ManualVariantsPostInsertTask,
 )
 from library.utils import full_class_name
 from snpdb.enums import ImportSource, ImportStatus
@@ -31,6 +40,7 @@ from upload.models import (
     UploadStep,
 )
 from upload.tasks.vcf.genotype_vcf_tasks import ImportCreateVCFModelForManualVariantEntryTask
+from upload.tasks.vcf.import_vcf_tasks import ScheduleMultiFileOutputTasksTask
 from upload.upload_processing import get_upload_processing_task
 from upload.vcf.bulk_manual_variant_entry_linking_vcf_processor import (
     BulkManualVariantEntryLinkingVCFProcessor,
@@ -40,7 +50,7 @@ VARIANTS_TEXT = "1:169519049 T>C\n13:32914438 T>TA"
 
 
 @override_settings(UPLOAD_ENABLED=True, VARIANT_MANUAL_CREATE=True, VARIANT_MANUAL_CREATE_BY_NON_ADMIN=True)
-class ManualVariantEntrySampleTest(TestCase):
+class ManualVariantEntryTestCase(TestCase):
 
     @classmethod
     def setUpTestData(cls):
@@ -55,9 +65,112 @@ class ManualVariantEntrySampleTest(TestCase):
         settings_override.enable()
         self.addCleanup(settings_override.disable)
 
-    def _create_manual_variants(self, sample_name=None) -> ManualVariantEntryCollection:
+    def _create_manual_variants(self, variants_text=VARIANTS_TEXT, sample_name=None) -> ManualVariantEntryCollection:
         with patch("annotation.manual_variant_entry.process_upload_pipeline"):
-            return create_manual_variants(self.user, self.grch37, VARIANTS_TEXT, sample_name=sample_name)
+            return create_manual_variants(self.user, self.grch37, variants_text, sample_name=sample_name)
+
+    @staticmethod
+    def _run_create_vcf_step(mvec: ManualVariantEntryCollection) -> str:
+        """ Returns the VCF's filename """
+        file_upload = mvec.uploadedmanualvariantentrycollection.file_upload
+        upload_pipeline = file_upload.uploadpipeline
+        get_upload_processing_task(file_upload.file_type, upload_pipeline)  # Creates the factory's steps
+        upload_pipeline.start()
+        step = upload_pipeline.uploadstep_set.get(script=full_class_name(ManualVariantsCreateVCFTask))
+        ManualVariantsCreateVCFTask.run(step.pk)
+        mvec.refresh_from_db()
+        return file_upload.get_filename()
+
+
+class ManualVariantEntryErrorsTest(ManualVariantEntryTestCase):
+    VALID = "1:169519049 T>C"
+    ONE_POSITION_INSERTION = "NM_000492.3(CFTR):c.1438insA"
+
+    def test_bad_entries_dont_stop_the_others(self):
+        mvec = self._create_manual_variants(f"{self.ONE_POSITION_INSERTION}\n\nnot a variant\n{self.VALID}")
+        vcf_filename = self._run_create_vcf_step(mvec)
+
+        entries = {mve.line_number: mve for mve in mvec.manualvariantentry_set.all()}
+        self.assertEqual({1, 3, 4}, set(entries))  # numbered as the user's lines, blank ones included
+        self.assertTrue(entries[1].error_message)
+        self.assertTrue(entries[3].error_message)
+        self.assertIsNone(entries[4].error_message)
+        self.assertEqual([str(entries[4].pk)], [v.ID for v in cyvcf2.VCF(vcf_filename)])
+
+    def test_hgvs_needing_cleaning_is_recognised(self):
+        for line in ["NM_000492.3 c.1438G>T", "NM000492.3:c.1438G>T", "NM_000492.3;c.1438G>T",
+                     "CFTR(NM_000492.3):c.1438G>T", "NM_000492.3(CFTR)c.1438G>T", '"NM_000492.3:c.1438G>T"',
+                     "hg19 NM_000492.3:c.1438G>T"]:
+            with self.subTest(line):
+                self.assertEqual(ManualVariantEntryType.HGVS, ManualVariantEntry.get_entry_type(line))
+
+        for line in ["not a variant", "1 169519049 T C", "chr1\t169519049\tT\tC", "BRCA1", "rs"]:
+            with self.subTest(line):
+                self.assertEqual(ManualVariantEntryType.UNKNOWN, ManualVariantEntry.get_entry_type(line))
+
+    def test_nothing_valid_fails_the_collection(self):
+        """ Otherwise the page watching it polls forever """
+        mvec = self._create_manual_variants(self.ONE_POSITION_INSERTION)
+        self._run_create_vcf_step(mvec)
+        self.assertEqual(ImportStatus.ERROR, mvec.import_status)
+
+        self.client.force_login(self.user)
+        url = reverse("api_manual_variant_entry_collection", kwargs={"pk": mvec.pk})
+        self.assertEqual(mvec.first_entry.error_message, self.client.get(url).json()["first_entry_error"])
+
+    @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
+    def test_no_records_left_to_insert(self):
+        """ An entry that resolved but was dropped later in the import, eg a position off the end of the contig """
+        mvec = self._create_manual_variants(self.VALID)
+        self._run_create_vcf_step(mvec)
+        upload_pipeline = mvec.uploadedmanualvariantentrycollection.file_upload.uploadpipeline
+        steps = upload_pipeline.uploadstep_set
+        schedule_step = steps.get(script=full_class_name(ScheduleMultiFileOutputTasksTask))
+        steps.exclude(pk=schedule_step.pk).filter(pipeline_stage_dependency__isnull=True).update(end_date=now())
+        ScheduleMultiFileOutputTasksTask.run(schedule_step.pk)
+
+        mvec.refresh_from_db()
+        self.assertEqual(ImportStatus.SUCCESS, mvec.import_status)
+        self.assertTrue(mvec.manualvariantentry_set.get().error_message)
+
+    def test_entries_grid(self):
+        mvec = self._create_manual_variants(f"{self.VALID}\n<b>not a variant</b>")
+        url = reverse("manual_variant_entries_datatable", kwargs={"mvec_id": mvec.pk})
+        self.client.force_login(self.user)
+        rows = self.client.get(url).json()["data"]
+        self.assertEqual([2, 1], [row["line_number"] for row in rows])  # Failures first
+        self.assertNotIn("<b>", rows[0]["messages"])
+
+        self.client.force_login(User.objects.create_user(username="manual_variant_entry_other_user"))
+        self.assertEqual(403, self.client.get(url).status_code)
+
+
+class ManualVariantEntryFormTest(ManualVariantEntryTestCase):
+
+    def _form(self, variants_text="", file_content: Optional[bytes] = None) -> ManualVariantEntryForm:
+        files = {}
+        if file_content is not None:
+            files["variants_file"] = SimpleUploadedFile("variants.txt", file_content)
+        return ManualVariantEntryForm({"variants_text": variants_text, "genome_build": self.grch37.pk}, files,
+                                      user=self.user)
+
+    def test_needs_something_to_import(self):
+        self.assertFalse(self._form().is_valid())
+        self.assertFalse(self._form("not a variant").is_valid())
+        self.assertTrue(self._form(f"not a variant\n\n{VARIANTS_TEXT}").is_valid())
+
+    def test_file(self):
+        windows_file = b"\xef\xbb\xbf" + VARIANTS_TEXT.replace("\n", "\r\n").encode()
+        form = self._form(file_content=windows_file)
+        self.assertTrue(form.is_valid(), form.errors)
+        lines = ManualVariantEntry.get_entry_lines(form.cleaned_data["variants_text"])
+        self.assertEqual(VARIANTS_TEXT.split("\n"), [line for _, line, _ in lines])
+
+        self.assertFalse(self._form(file_content=b"\xff\xfe\x00").is_valid())
+        self.assertFalse(self._form(VARIANTS_TEXT, file_content=windows_file).is_valid())
+
+
+class ManualVariantEntrySampleTest(ManualVariantEntryTestCase):
 
     def test_default_imports_variants_only(self):
         mvec = self._create_manual_variants()
@@ -67,8 +180,8 @@ class ManualVariantEntrySampleTest(TestCase):
     def _create_as_sample_vcf(self, sample_name) -> ManualVariantEntryCollection:
         """ Runs the import as far as the VCF and its sample being made """
         mvec = self._create_manual_variants(sample_name=sample_name)
+        self._run_create_vcf_step(mvec)
         file_upload = mvec.uploadedmanualvariantentrycollection.file_upload
-        get_upload_processing_task(file_upload.file_type, file_upload.uploadpipeline)  # Creates the factory's steps
         header_step = file_upload.uploadpipeline.uploadstep_set.get(
             script=full_class_name(ImportCreateVCFModelForManualVariantEntryTask))
         ImportCreateVCFModelForManualVariantEntryTask.process_items(header_step)
@@ -84,7 +197,8 @@ class ManualVariantEntrySampleTest(TestCase):
 
         # A list of variants, not an individual - none of the per-sample steps (counts, somalier), but the VCF stats
         step_names = set(upload_pipeline.uploadstep_set.values_list("name", flat=True))
-        self.assertEqual(step_names, {"Create Data from VCF Header", UploadStep.PREPROCESS_VCF_NAME,
+        self.assertEqual(step_names, {"Create Manual Variant Entry VCF", "Create Data from VCF Header",
+                                      UploadStep.PREPROCESS_VCF_NAME,
                                       "CheckStartAnnotationTask", "Schedule Parallel VCF Processing tasks",
                                       "VCFCheckAnnotationTask", "ManualVariantsPostInsertTask",
                                       "ImportGenotypeVCFSuccessTask", "Calculate VCF Stats"})

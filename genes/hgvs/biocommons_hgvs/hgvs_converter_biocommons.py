@@ -156,6 +156,9 @@ class BioCommonsHGVSConverter:
                 raise HGVSNomenclatureException("Insertions require inserted sequence, not an integer length")
             if re.match(".*ins$", hgvs_string):
                 raise HGVSNomenclatureException("Insertions require inserted sequence")
+            if re.match(r".*[cgmn]\.[-*]?\d+([+-]\d+)?ins", hgvs_string):
+                raise HGVSNomenclatureException("Insertions require the two neighbouring positions they are between, "
+                                                "eg c.123_124insA")
         if ":" not in hgvs_string:
             raise HGVSNomenclatureException("No colon (':') provided")
         for char in [":", "c", "g", "."]:

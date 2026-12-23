@@ -2,7 +2,8 @@
 Manual variant entry: a user's search / "create variant" text becomes a ManualVariantEntryCollection of one
 ManualVariantEntry per line, and CreatedManualVariant records the Variants made from each. A collection
 created "as sample" also has the VCF (with one Sample) it was imported as.
-annotation/manual_variant_entry.py does the parsing and creation.
+annotation/manual_variant_entry.py creates them and launches the import, and
+annotation/tasks/process_manual_variants_task.py resolves the entries and records what became of each.
 """
 
 from functools import cached_property
@@ -15,6 +16,7 @@ from django.db.models.deletion import CASCADE, SET_NULL
 
 from annotation.enums import ManualVariantEntryType
 from annotation.models.models_annotation_run import AnnotationRun
+from genes.hgvs import HGVSMatcher
 from snpdb.enums import ImportStatus
 from snpdb.models import (
     DBSNP_PATTERN,
@@ -115,7 +117,18 @@ class ManualVariantEntry(models.Model):
         for k, v in MATCHERS.items():
             if k.match(line):
                 return v
+
+        # A badly formatted HGVS may only look like one once cleaned, which is done again when it is resolved
+        cleaned_line, _ = HGVSMatcher.clean_hgvs(line)
+        if HGVS_UNCLEANED_PATTERN.match(cleaned_line):
+            return ManualVariantEntryType.HGVS
         return ManualVariantEntryType.UNKNOWN
+
+    @staticmethod
+    def get_entry_lines(variants_text: str) -> list[tuple[int, str, ManualVariantEntryType]]:
+        """ (line number, text, type) for each line of variants_text that has something on it """
+        lines = ((line_number, line.strip()) for line_number, line in enumerate(variants_text.splitlines(), start=1))
+        return [(line_number, line, ManualVariantEntry.get_entry_type(line)) for line_number, line in lines if line]
 
 
 class CreatedManualVariant(models.Model):

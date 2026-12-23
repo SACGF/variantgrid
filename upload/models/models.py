@@ -292,13 +292,12 @@ class UploadPipeline(models.Model):
     def _set_related_data_import_status(self, import_status: ImportStatus):
         if vcf := self.vcf:
             set_vcf_and_samples_import_status(vcf, import_status)
-        elif self.file_upload.file_type == UploadedFileTypes.VCF_INSERT_VARIANTS_ONLY:
-            try:
-                mvec = self.file_upload.uploadedmanualvariantentrycollection.collection
-                mvec.import_status = import_status
-                mvec.save()
-            except ObjectDoesNotExist:
-                pass
+        try:
+            mvec = self.file_upload.uploadedmanualvariantentrycollection.collection
+            mvec.import_status = import_status
+            mvec.save()
+        except ObjectDoesNotExist:
+            pass
 
     def error_liftover(self):
         """ A failed or timed out liftover pipeline won't finish its alleles - #2246 """

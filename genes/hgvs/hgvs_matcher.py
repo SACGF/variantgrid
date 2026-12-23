@@ -100,6 +100,21 @@ class VariantCoordinateAndDetails:
     matches_reference: Union[bool, HgvsMatchRefAllele]
     originally_normalized: Union[bool, HgvsOriginallyNormalized]
 
+    def get_substitution_messages(self) -> list[str]:
+        """ What was changed about the HGVS to get the coordinate: its reference bases, or where it was placed """
+        messages = []
+        # reporting on the "provided" reference is slightly problematic as it's not always provided directly
+        if not self.matches_reference and isinstance(self.matches_reference, HgvsMatchRefAllele) and self.matches_reference.provided_ref:
+            messages.append(self.matches_reference.get_message())
+        if not self.originally_normalized and isinstance(self.originally_normalized, HgvsOriginallyNormalized):
+            if msg := self.originally_normalized.get_message():
+                messages.append(msg)
+        return messages
+
+    def get_transcript_version_change_message(self, hgvs_string: str) -> Optional[str]:
+        """ None when hgvs_string's transcript version was used, or it didn't have one """
+        return transcript_version_change_message(hgvs_string, self.transcript_accession)
+
 
 class ClinGenHGVSConverter(BioCommonsHGVSConverter):
     @classmethod
@@ -149,6 +164,16 @@ class HGVSConverterFactory:
             return ClinGenHGVSConverter(genome_build)
 
         raise HGVSImplementationException(f"HGVSConverter type {hgvs_converter_type} not supported")
+
+
+def transcript_version_change_message(hgvs_string: str, used_transcript_accession: Optional[str]) -> Optional[str]:
+    """ None when the transcript version written in hgvs_string was used, or it didn't have one """
+    if not used_transcript_accession or used_transcript_accession in hgvs_string or '.' not in used_transcript_accession:
+        return None
+    used_transcript, used_version = used_transcript_accession.split('.')[:2]
+    if match := re.search(rf"{re.escape(used_transcript)}\.(\d*)", hgvs_string):
+        return f'Using transcript "{used_transcript}" version "{used_version}" instead of provided version "{match.group(1)}"'
+    return None
 
 
 class VariantResolvingError(ValueError):

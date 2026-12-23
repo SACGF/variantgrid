@@ -5,6 +5,7 @@ import pandas as pd
 from django.conf import settings
 from pandas.errors import EmptyDataError
 
+from annotation.tasks.process_manual_variants_task import ManualVariantsCreateVCFTask
 from genes.canonical_transcripts.create_canonical_transcripts import is_gene_table
 from library.django_utils.django_file_utils import get_import_processing_filename
 from library.utils import full_class_name, import_class
@@ -28,6 +29,7 @@ from upload.models import (
     UploadedVariantTags,
     UploadedVCF,
     UploadedWikiCollection,
+    UploadPipeline,
     UploadStep,
 )
 from upload.tasks import import_gene_level_cnv_task, import_splicegirl_vcf_task
@@ -519,6 +521,18 @@ class GeneLevelInsertVariantsOnlyImportFactory(VCFInsertVariantsOnlyImportFactor
         return [GeneLevelInsertEventsTask, VCFCheckAnnotationTask]
 
 
+def _get_manual_variants_create_vcf_task(factory: AbstractVCFImportTaskFactory, upload_pipeline: UploadPipeline):
+    """ Manual Variant Entry's file is the VCF this step makes from the collection's entries """
+    upload_step = UploadStep.objects.create(upload_pipeline=upload_pipeline,
+                                            name="Create Manual Variant Entry VCF",
+                                            sort_order=factory.get_sort_order(),
+                                            task_type=UploadStepTaskType.CELERY,
+                                            pipeline_stage=VCFPipelineStage.PRE_DATA_INSERTION,
+                                            script=full_class_name(ManualVariantsCreateVCFTask),
+                                            output_filename=upload_pipeline.file_upload.get_filename())
+    return ManualVariantsCreateVCFTask.si(upload_step.pk, 0)
+
+
 class ManualVariantEntryImportFactory(AbstractVCFImportTaskFactory):
 
     def get_uploaded_file_type(self):
@@ -531,6 +545,9 @@ class ManualVariantEntryImportFactory(AbstractVCFImportTaskFactory):
         # Variants Only should only ever be explicitly chosen as a file type
         # Never detected and set on an uploaded file
         return 0
+
+    def get_pre_vcf_task(self, upload_pipeline):
+        return _get_manual_variants_create_vcf_task(self, upload_pipeline)
 
     def get_create_data_from_vcf_header_task_class(self):
         return ImportCreateUploadedVCFTask
@@ -559,6 +576,9 @@ class ManualVariantEntrySampleImportFactory(GenotypeVCFImportFactory):
     def get_processing_ability(self, user, filename, file_extension):
         # Only ever set by create_manual_variants, never detected on an uploaded file
         return 0
+
+    def get_pre_vcf_task(self, upload_pipeline):
+        return _get_manual_variants_create_vcf_task(self, upload_pipeline)
 
     def get_create_data_from_vcf_header_task_class(self):
         return ImportCreateVCFModelForManualVariantEntryTask
