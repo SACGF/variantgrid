@@ -13,6 +13,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 
+from annotation.enums import ManualVariantEntryType
 from annotation.fake_data import get_fake_annotation_version
 from annotation.manual_variant_entry import create_manual_variants
 from annotation.models.models_manual_variant import (
@@ -95,6 +96,17 @@ class ManualVariantEntryErrorsTest(ManualVariantEntryTestCase):
         self.assertTrue(entries[3].error_message)
         self.assertIsNone(entries[4].error_message)
         self.assertEqual([str(entries[4].pk)], [v.ID for v in cyvcf2.VCF(vcf_filename)])
+
+    def test_hgvs_needing_cleaning_is_recognised(self):
+        for line in ["NM_000492.3 c.1438G>T", "NM000492.3:c.1438G>T", "NM_000492.3;c.1438G>T",
+                     "CFTR(NM_000492.3):c.1438G>T", "NM_000492.3(CFTR)c.1438G>T", '"NM_000492.3:c.1438G>T"',
+                     "hg19 NM_000492.3:c.1438G>T"]:
+            with self.subTest(line):
+                self.assertEqual(ManualVariantEntryType.HGVS, ManualVariantEntry.get_entry_type(line))
+
+        for line in ["not a variant", "1 169519049 T C", "chr1\t169519049\tT\tC", "BRCA1", "rs"]:
+            with self.subTest(line):
+                self.assertEqual(ManualVariantEntryType.UNKNOWN, ManualVariantEntry.get_entry_type(line))
 
     def test_nothing_valid_fails_the_collection(self):
         """ Otherwise the page watching it polls forever """

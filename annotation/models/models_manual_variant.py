@@ -16,6 +16,7 @@ from django.db.models.deletion import CASCADE, SET_NULL
 
 from annotation.enums import ManualVariantEntryType
 from annotation.models.models_annotation_run import AnnotationRun
+from genes.hgvs import HGVSMatcher
 from snpdb.enums import ImportStatus
 from snpdb.models import (
     DBSNP_PATTERN,
@@ -116,6 +117,11 @@ class ManualVariantEntry(models.Model):
         for k, v in MATCHERS.items():
             if k.match(line):
                 return v
+
+        # A badly formatted HGVS may only look like one once cleaned, which is done again when it is resolved
+        cleaned_line, _ = HGVSMatcher.clean_hgvs(line)
+        if HGVS_UNCLEANED_PATTERN.match(cleaned_line):
+            return ManualVariantEntryType.HGVS
         return ManualVariantEntryType.UNKNOWN
 
     @staticmethod
