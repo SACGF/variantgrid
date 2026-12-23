@@ -39,7 +39,6 @@ urlpatterns = [
     path('extractions', views.extractions, name='extractions'),
     path('view_specimen/<int:specimen_id>', views.view_specimen, name='view_specimen'),
     path('view_extraction/<int:extraction_id>', views.view_extraction, name='view_extraction'),
-    path('sample_group/<str:level>/<int:pk>/tree', views_json.sample_group_tree, name='sample_group_tree'),
     path('unmatched_extractions', views.unmatched_extractions, name='unmatched_extractions'),
     path('view_patient/genes/<int:patient_id>', views.view_patient_genes, name='view_patient_genes'),
     path('view_patient/modifications/<int:patient_id>', views.view_patient_modifications, name='view_patient_modifications'),

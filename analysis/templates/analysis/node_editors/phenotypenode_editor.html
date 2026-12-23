@@ -74,12 +74,7 @@
                     <label class="editor-label" for="{{ form.phenotype_source.id_for_label }}">Phenotype from</label>
                     {{ form.phenotype_source }}
                 </div>
-                {% if hidden_phenotype_source %}
-                    <div id='phenotype-source-details' class="editor-row">
-                        <span class="editor-label">Source</span>
-                        <span class="text-muted">{{ hidden_phenotype_source }}</span>
-                    </div>
-                {% elif phenotype_source %}
+                {% if phenotype_source %}
                     <div id='phenotype-source-details'>
                     <div class="editor-row editor-row-top">
                         <span class="editor-label">Source</span>

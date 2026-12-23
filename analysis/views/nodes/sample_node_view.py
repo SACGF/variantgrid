@@ -40,7 +40,7 @@ class SampleNodeView(GeneCoverageNodeView):
 
         source_object = self.object.get_source_object()
         patient = self.object.get_patient()
-        if patient and not patient.can_view(self.request.user):
+        if patient and not patient.can_view(self.object.analysis.user):
             patient = None
         context.update({"base_template": base_template,
                         "sample": sample,

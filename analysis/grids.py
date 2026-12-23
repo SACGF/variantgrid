@@ -239,7 +239,8 @@ class VariantGrid(AbstractVariantGrid):
         if self.cohorts:
             sample_formatter = None
             if grid_sample_label_template := self.node.analysis.grid_sample_label_template:
-                sample_formatter = Sample._get_sample_formatter_func(grid_sample_label_template, self.user)
+                sample_formatter = Sample._get_sample_formatter_func(grid_sample_label_template,
+                                                                     self._get_permission_user())
 
             sample_columns = self._get_grid_genotype_columns(sample_formatter)
             if len(self.cohorts) > 1:

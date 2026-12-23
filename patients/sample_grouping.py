@@ -266,7 +266,8 @@ def _tree_samples(samples: list[Sample], genome_build, variant_counts, vcf_filte
     return rows
 
 
-def get_patient_sample_tree(user: User, level: str, source, genome_build: Optional[GenomeBuild] = None) -> dict:
+def get_patient_sample_tree(user: User, level: str, source, genome_build: Optional[GenomeBuild] = None,
+                            patient_user: Optional[User] = None) -> dict:
     """ The whole patient a source object belongs to.
 
         The node editor draws this rather than just the resolved samples, so moving up or down a
@@ -277,10 +278,12 @@ def get_patient_sample_tree(user: User, level: str, source, genome_build: Option
         `samples` are the rows with no extraction above them: the patient's own where there is a
         patient, and just the picked sample where there is not - a deployment that hasn't set up
         specimens and extractions has no hierarchy to draw, so the editor says so and shows the one
-        row rather than inventing containers around it. A patient the user can't view is the same, with
-        `patient_hidden` set. """
+        row rather than inventing containers around it. A patient that can't be viewed is the same, with
+        `patient_hidden` set.
+
+        patient_user - who has to be able to view the patient, if not the user the samples are listed for """
     patient = get_patient_for_source(level, source)
-    patient_hidden = patient is not None and not patient.can_view(user)
+    patient_hidden = patient is not None and not patient.can_view(patient_user or user)
     if patient_hidden:
         patient = None
     selected = {"level": level, "id": source.pk, "label": str(source)} if source else None

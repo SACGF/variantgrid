@@ -75,6 +75,7 @@ urlpatterns = [
     path('<int:analysis_id>/node/node_snp_matrix/<int:node_id>/<int:node_version>/<slug:conversion>/<int:significant_figures>/', views_node.node_snp_matrix, name='node_snp_matrix'),
     path('<int:analysis_id>/<int:analysis_version>/node/graph/<int:node_id>/<int:node_version>/<slug:graph_type_id>/<slug:cmap>/', views_node.node_data_graph, name='node_data_graph'),
     path('<int:analysis_id>/node/cohort_zygosity_filters/<int:node_id>/<int:cohort_id>/', views_node.cohort_zygosity_filters, name='cohort_zygosity_filters'),
+    path('<int:analysis_id>/node/sample_source_tree/<int:node_id>/<str:level>/<int:pk>/', views_node.node_sample_source_tree, name='node_sample_source_tree'),
     path('<int:analysis_id>/node/vcf_locus_filters/<int:node_id>/<int:vcf_id>/', views_node.vcf_locus_filters, name='vcf_locus_filters'),
     path('<int:analysis_id>/node/cohort_vcf_locus_filters/<int:node_id>/<int:cohort_id>/', views_node.cohort_vcf_locus_filters, name='cohort_vcf_locus_filters'),
     path('<int:analysis_id>/node/pedigree_vcf_locus_filters/<int:node_id>/<int:pedigree_id>/', views_node.pedigree_vcf_locus_filters, name='pedigree_vcf_locus_filters'),

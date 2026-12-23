@@ -7,7 +7,6 @@ from django.utils import timezone
 from guardian.shortcuts import assign_perm
 
 from analysis.enums import TrioSample
-from analysis.forms.forms_nodes import PhenotypeNodeForm
 from analysis.models import Analysis
 from analysis.models.nodes.filters.moi_node import MOINode
 from analysis.models.nodes.filters.phenotype_node import PhenotypeNode
@@ -25,7 +24,6 @@ from patients.models.models_phenotype import (
     TextPhenotypeMatch,
     TextPhenotypeSentence,
 )
-from patients.sample_grouping import get_patient_sample_tree
 from snpdb.fake_data import create_fake_trio
 from snpdb.forms import SampleForm
 from snpdb.grids import SamplesListColumns
@@ -169,41 +167,54 @@ class HiddenPatientTest(TestCase):
             self.assertEqual(offered, TrioSample.FATHER in roles)
 
     def _node_editor(self, user, node):
-        return self._get(user, "node_view", analysis_id=self.analysis.pk, analysis_version=self.analysis.version,
+        analysis = node.analysis
+        return self._get(user, "node_view", analysis_id=analysis.pk, analysis_version=analysis.version,
                          node_id=node.pk, node_version=node.version, extra_filters="default")
 
-    def _child_node(self, node_class, **kwargs):
-        parent = CohortNode.objects.create(analysis=self.analysis, cohort=self.trio.cohort)
-        node = node_class.objects.create(analysis=self.analysis, **kwargs)
+    def _child_node(self, analysis, node_class, **kwargs):
+        parent = CohortNode.objects.create(analysis=analysis, cohort=self.trio.cohort)
+        node = node_class.objects.create(analysis=analysis, **kwargs)
         node.add_parent(parent)
         node._cached_parents = None
         node.save()
         return node_class.objects.get(pk=node.pk)
 
-    def test_node_editors(self):
-        nodes = [SampleNode.objects.create(analysis=self.analysis, source_level=SampleSourceLevel.PATIENT,
-                                           patient=self.patient),
-                 self._child_node(PhenotypeNode, patient=self.patient),
-                 self._child_node(MOINode)]
-        for node in nodes:
-            with self.subTest(type(node).__name__):
-                self.assertContains(self._node_editor(self.owner, node), PRIVATE)
-                page = self._node_editor(self.viewer, node)
-                self.assertNotContains(page, PRIVATE)
-                self.assertContains(page, NO_ACCESS)
+    def _source_tree(self, user, node, level, source) -> dict:
+        return self._get(user, "node_sample_source_tree", analysis_id=node.analysis_id, node_id=node.pk,
+                         level=level, pk=source.pk).json()
 
-    def test_sample_node_tree(self):
-        tree = get_patient_sample_tree(self.viewer, SampleSourceLevel.SAMPLE, self.sample, self.grch37)
+    def test_shared_analysis_shows_what_its_owner_can_view(self):
+        """ Everything in an analysis is checked as its owner, so everyone it is shared with sees the same """
+        sample_node = SampleNode.objects.create(analysis=self.analysis, sample=self.sample)
+        nodes = [sample_node,
+                 self._child_node(self.analysis, PhenotypeNode, patient=self.patient),
+                 self._child_node(self.analysis, MOINode)]
+        for user in (self.owner, self.viewer):
+            for node in nodes:
+                with self.subTest(user=user.username, node=type(node).__name__):
+                    page = self._node_editor(user, node)
+                    self.assertContains(page, PRIVATE)
+                    self.assertNotContains(page, f"{NO_ACCESS} (all")
+            tree = self._source_tree(user, sample_node, SampleSourceLevel.SAMPLE, self.sample)
+            self.assertEqual(self.patient.pk, tree["patient"]["id"])
+
+    def test_analysis_owner_who_cannot_view_the_patient(self):
+        analysis = Analysis.objects.create(name="viewers own", genome_build=self.grch37, user=self.viewer)
+        analysis.set_defaults_and_save(self.viewer)
+        sample_node = SampleNode.objects.create(analysis=analysis, sample=self.sample)
+        for node in (sample_node, self._child_node(analysis, MOINode)):
+            with self.subTest(type(node).__name__):
+                self.assertNotContains(self._node_editor(self.viewer, node), PRIVATE)
+        tree = self._source_tree(self.viewer, sample_node, SampleSourceLevel.SAMPLE, self.sample)
         self.assertTrue(tree["patient_hidden"])
-        self.assertIsNone(tree["patient"])
         self.assertEqual([self.sample.name], [s["sample"] for s in tree["samples"]])
 
-    def test_phenotype_node_keeps_its_hidden_patient_on_save(self):
-        node = self._child_node(PhenotypeNode, patient=self.patient)
-        value = f"patient:{self.patient.pk}"
-        form = PhenotypeNodeForm({"phenotype_source": value, "accordion_panel": PhenotypeNode.PANEL_SOURCE},
-                                 instance=node)
-        form.label_choices_for_viewer(self.viewer)
-        form.restrict_choices_to_editor(self.viewer)
-        self.assertTrue(form.is_valid(), form.errors)
-        self.assertEqual(self.patient, form.save().patient)
+    def test_unsaved_source_is_checked_as_the_editor(self):
+        """ Otherwise anyone who can see one of an owner's analyses could look up all of the owner's patients """
+        node = SampleNode.objects.create(analysis=self.analysis, sample=self.trio.mother.sample)
+        tree = self._source_tree(self.viewer, node, SampleSourceLevel.SAMPLE, self.sample)
+        self.assertTrue(tree["patient_hidden"])
+        url = reverse("node_sample_source_tree", kwargs={"analysis_id": self.analysis.pk, "node_id": node.pk,
+                                                         "level": SampleSourceLevel.PATIENT, "pk": self.patient.pk})
+        self.assertIn(self.client.get(url).status_code, (403, 404))
+        self.assertEqual(404, self.client.get(url.replace(f"/{SampleSourceLevel.PATIENT}/", "/Z/")).status_code)

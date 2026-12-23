@@ -58,6 +58,8 @@ class Analysis(GuardianPermissionsAutoInitialSaveMixin, TimeStampedModel, Previe
     version = models.IntegerField(default=0)  # By bumping this we can invalidate node caches
     # TODO: Remove 'analysis_type' by creating legacy 'AnalysisTemplateSnapshot'
     analysis_type = models.CharField(max_length=1, choices=AnalysisType.choices, null=True, blank=True)
+    # The owner. Whoever opens the analysis, everything inside it - rows, node names, patient details in the
+    # editors - is permission-checked as this user, so it is the same for everyone it is shared with
     user = models.ForeignKey(User, on_delete=CASCADE)
     name = models.TextField()
     description = models.TextField(null=True, blank=True)
