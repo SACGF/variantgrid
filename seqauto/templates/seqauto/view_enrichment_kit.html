@@ -3,6 +3,7 @@
 {% load tz %}
 {% load model_helpers %}
 {% load crispy_forms_tags %}
+{% load ui_utils %}
 {% block title %}{{ enrichment_kit }}{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{% static 'css/seqauto.css' %}" />
@@ -28,20 +29,20 @@
             <td>{{ enrichment_kit.get_enrichment_kit_type_display|default_if_none:"" }}</td>
         <tr><th>Gene List</th>
             <td>{% if enrichment_kit.gene_list %}
-                    <a href="{% url 'view_gene_list' enrichment_kit.gene_list.pk %}">{{ enrichment_kit.gene_list }}</a>
+                    {% link_if_can_view enrichment_kit.gene_list %}
                 {% endif %}
             </td>
         <tr>
             <th>Canonical Transcripts</th>
             <td>
             {% if enrichment_kit.canonical_transcript_collection %}
-                <a href="{% url 'view_canonical_transcript_collection' enrichment_kit.canonical_transcript_collection.pk %}">{{ enrichment_kit.canonical_transcript_collection }}</a>
+                {% link_if_can_view enrichment_kit.canonical_transcript_collection %}
                 <div class="text-muted">Matched: {{ enrichment_kit.canonical_transcript_collection.get_match_counts }}</div>
             {% else %}
                 Canonical Transcripts not set.
 
                 {% if default_canonical_transcript_collection %}
-                Using system default of             <a href="{% url 'view_canonical_transcript_collection' default_canonical_transcript_collection.pk %}">{{ default_canonical_transcript_collection }}</a>
+                Using system default of {% link_if_can_view default_canonical_transcript_collection %}
                 {% else %}
                 No system default set.
                 {% endif %}

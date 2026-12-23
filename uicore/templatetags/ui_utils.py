@@ -652,6 +652,14 @@ def admin_link(context, object: Model):
     return {"url": url, "is_admin": True, "object": object}
 
 
+@register.simple_tag(takes_context=True)
+def link_if_can_view(context, obj: Model) -> SafeString:
+    """ obj's name, linked to its page only for a user who can open it (obj has can_view, @see GuardianPermissionsMixin) """
+    if obj.can_view(context["user"]):
+        return html.format_html('<a href="{}">{}</a>', obj.get_absolute_url(), obj)
+    return html.format_html('{}', obj)
+
+
 @register.inclusion_tag(name="value_with_icon", filename="uicore/tags/value_with_icon.html")
 def value_with_icon(value: Optional[Any] = None, help: Optional[str] = None, icon: Optional[str] = None):
     return {
