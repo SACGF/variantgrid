@@ -24,7 +24,7 @@ from django.shortcuts import get_object_or_404
 from django.urls import reverse
 
 from analysis.models import VariantTag
-from annotation.enums.annotation_enums import ClinVarReviewStatus
+from annotation.enums.annotation_enums import ClinVarReviewStatus, Pathogenicity
 from annotation.models.models_annotation_version import AnnotationVersion
 from annotation.models.models_gene_annotation import GeneAnnotationVersion
 from annotation.models.models_version import InvalidAnnotationVersionError, VariantAnnotationVersion
@@ -307,7 +307,9 @@ class PublicGeneSymbolVariantsColumns(VisitorDatatableMixin, DatatableConfig[Var
             RichColumn(key="variantannotation__gnomad_af", label="gnomAD AF", orderable=True,
                        renderer=self.render_frequency),
             RichColumn(key="clinvar__clinical_significance", label="ClinVar", orderable=True,
-                       sort_keys=["clinvar__highest_pathogenicity"], renderer=self.render_words),
+                       sort_keys=["clinvar__highest_pathogenicity"],
+                       extra_columns=["clinvar__highest_pathogenicity"], renderer=self.render_clinvar,
+                       client_renderer="TableFormat.classificationPill"),
             RichColumn(key="clinvar__review_status", label="ClinVar stars", renderer=self.render_stars),
         ]
 
@@ -321,6 +323,16 @@ class PublicGeneSymbolVariantsColumns(VisitorDatatableMixin, DatatableConfig[Var
     @staticmethod
     def render_words(row: CellData) -> JsonDataType:
         return (row.value or "").replace("_", " ").replace("&", ", ")
+
+    @staticmethod
+    def render_clinvar(row: CellData) -> JsonDataType:
+        """ In ClinVar's own words, as a visitor may not know our abbreviations """
+        if not row.value:
+            return None
+        # A conflicting variant's highest_pathogenicity is its highest submission, not ClinVar's verdict
+        level = None if row.value.startswith("Conflicting_") else row["clinvar__highest_pathogenicity"]
+        return {"text": PublicGeneSymbolVariantsColumns.render_words(row),
+                "level": Pathogenicity(level).short_label if level else None}
 
     @staticmethod
     def render_frequency(row: CellData) -> JsonDataType:
