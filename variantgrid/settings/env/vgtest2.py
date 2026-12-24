@@ -18,6 +18,14 @@ INSTALLED_APPS += SOCIAL_LOGIN_APPS
 MIDDLEWARE = (*MIDDLEWARE[:-1], SOCIAL_LOGIN_MIDDLEWARE, MIDDLEWARE[-1])  # axes stays last
 AUTHENTICATION_BACKENDS += (SOCIAL_LOGIN_AUTHENTICATION_BACKEND,)
 
+# Pages shown without a login (#1360)
+PUBLIC_PAGES = {
+    "annotation": True,
+    "gene": True,
+    "variant": True,
+    "search": True,
+}
+
 # SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTOCOL', 'https')
 
 # PEDIGREE_MADELINE2_COMMAND = "madeline2"
