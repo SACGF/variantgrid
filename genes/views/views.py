@@ -258,9 +258,21 @@ class TranscriptVersionDetails:
     hgvs_method: Any
 
 
+def _warnings_context(request, warnings: list[str]) -> dict:
+    """ Messages are kept in a cookie, which would stop a visitor's page being cached, so theirs go in the page """
+    logged_in = request.user.is_authenticated
+    if logged_in:
+        for warning in warnings:
+            messages.add_message(request, messages.WARNING, warning)
+    return {"logged_in": logged_in, "visitor_warnings": [] if logged_in else warnings}
+
+
+@public_page("gene")
+@visitor_page_cache()
 def view_transcript(request, transcript_id):
     transcript = get_object_or_404(Transcript, pk=transcript_id)
 
+    page_warnings = []
     gene_by_build: dict[GenomeBuild, set[Gene]] = defaultdict(set)
     transcripts_versions_by_build = defaultdict(dict)
 
@@ -295,11 +307,12 @@ def view_transcript(request, transcript_id):
 
     if len(transcript_chroms) > 1:
         other_chroms_msg = f"Transcript maps to multiple chromosomes ({', '.join(transcript_chroms)})"
-        messages.add_message(request, messages.WARNING, other_chroms_msg)
+        page_warnings.append(other_chroms_msg)
 
     annotation_releases = get_transcript_annotation_releases(transcript)
     builds_with_releases = {release.genome_build for release in annotation_releases}
     context = {
+        **_warnings_context(request, page_warnings),
         "transcript": transcript,
         "genome_build_genes": genome_build_genes,
         "transcript_version_details": transcript_version_details,
@@ -309,12 +322,16 @@ def view_transcript(request, transcript_id):
     return render(request, "genes/view_transcript.html", context)
 
 
+@public_page("gene")
+@visitor_page_cache()
 def view_transcript_version(request, transcript_id, version):
     transcript = Transcript.objects.filter(pk=transcript_id).first()
     if not transcript:
-        return render(request, "genes/view_transcript.html", {'transcript_id': transcript_id})
+        return render(request, "genes/view_transcript.html", {'transcript_id': transcript_id,
+                                                                     "logged_in": request.user.is_authenticated})
 
     accession = TranscriptVersion.get_accession(transcript_id, version)
+    page_warnings = []
     tv_sequence_info = None
     no_transcript_message = ""
     if not transcript.is_cdot_fake:  # A cdot stand-in has no sequence to fetch (the template says why)
@@ -355,13 +372,13 @@ def view_transcript_version(request, transcript_id, version):
 
         if len(transcript_chroms) > 1:
             other_chroms_msg = f"Transcript version maps to multiple chromosomes ({', '.join(transcript_chroms)})"
-            messages.add_message(request, messages.WARNING, other_chroms_msg)
+            page_warnings.append(other_chroms_msg)
 
         differences = []
         if builds_missing_data:
             builds = ', '.join([str(b) for b in builds_missing_data])
             msg = f"Transcripts in builds {builds} missing data, no difference comparison possible"
-            messages.add_message(request, messages.WARNING, msg)
+            page_warnings.append(msg)
         else:
             for a, b in combinations(transcript_versions_by_build.keys(), 2):
                 t_a = transcript_versions_by_build[a]
@@ -388,9 +405,12 @@ def view_transcript_version(request, transcript_id, version):
         else:
             sequence_length = tv_sequence_info.length
         context["sequence_length"] = sequence_length
+    context.update(_warnings_context(request, page_warnings))
     return render(request, "genes/view_transcript_version.html", context)
 
 
+@public_page("gene")
+@visitor_page_cache()
 def view_transcript_accession(request, transcript_accession):
     """ When you don't know whether it has a version or not """
 

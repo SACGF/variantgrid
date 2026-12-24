@@ -42,7 +42,7 @@ from ontology.models import OntologyImport, OntologyTerm
 from snpdb.enums import AlleleOrigin, AlleleOriginBucket
 from snpdb.models import Allele, GenomeBuild, Variant, VariantAllele
 
-PUBLIC_PAGES_ON = {"annotation": True, "gene": True, "variant": True, "search": True}
+PUBLIC_PAGES_ON = {"annotation": True, "gene": True, "variant": True, "ontology": True, "search": True}
 WRITE_RE = re.compile(r"\s*(INSERT|UPDATE|DELETE)", re.IGNORECASE)
 
 

@@ -46,6 +46,7 @@ from library.constants import DAY_SECS, HOUR_SECS, WEEK_SECS
 from library.django_utils import SortByPKMixin, get_field_counts
 from library.django_utils.django_object_managers import ObjectManagerCachingRequest
 from library.preview_request import PreviewData, PreviewModelMixin
+from library.request_context import is_visitor_request
 from library.utils.collection_utils import batch_iterator
 from library.utils.text_utils import clean_string
 from snpdb.enums.snpdb_enums import SequenceRole
@@ -1014,7 +1015,7 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
         return False
 
     @property
-    def sequence_info(self):
+    def sequence_info(self) -> Optional['TranscriptVersionSequenceInfo']:
         return TranscriptVersionSequenceInfo.get(self.accession)
 
     @property
@@ -1054,6 +1055,8 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
 
     @property
     def sequence_length_matches_exon_length_ignoring_poly_a_tail(self) -> bool:
+        if self.sequence_info is None:
+            return False
         # We can't know exactly how long a polyA tail is (only that subtracting it from length is all A's)
         return self.sequence_info.length == self.length or self.sequence_poly_a_tail
 
@@ -1065,6 +1068,8 @@ class TranscriptVersion(SortByPKMixin, models.Model, PreviewModelMixin):
             for ex in self.genome_build_data["exons"]:
                 if ex[-1] is not None:
                     return True
+            if self.sequence_info is None:
+                return False
             return not self.sequence_length_matches_exon_length_ignoring_poly_a_tail
 
         # Ensembl transcripts use genomic sequence so there is never any gap
@@ -1530,7 +1535,8 @@ class TranscriptVersionSequenceInfo(TimeStampedModel):
 
     @staticmethod
     def get(transcript_accession: str, retrieve=True) -> Optional['TranscriptVersionSequenceInfo']:
-        """ Returns DB copy if we have it, or retrieves + stores from API """
+        """ Returns DB copy if we have it, or retrieves + stores from API - other than for a visitor without a login,
+            who gets None for one we don't have """
 
         if is_cdot_fake_transcript(transcript_accession):
             raise NoTranscript(f"'{transcript_accession}' is a fake transcript for a mitochondrial gene RefSeq gives "
@@ -1547,7 +1553,7 @@ class TranscriptVersionSequenceInfo(TimeStampedModel):
             tvi.raise_any_errors()
             return tvi
 
-        if retrieve:
+        if retrieve and not is_visitor_request():
             fetched = TranscriptSequenceFetcher.instance().fetch(transcript_accession)
             tvi = TranscriptVersionSequenceInfo.store_fetched(fetched)
         return tvi

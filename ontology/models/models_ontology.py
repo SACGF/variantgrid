@@ -24,6 +24,7 @@ from model_utils.models import TimeStampedModel, now
 from psqlextra.models import PostgresPartitionedModel
 from psqlextra.types import PostgresPartitioningMethod
 
+from annotation.source_terms import OMIM
 from genes.models import GeneSymbol
 from library.cache import timed_cache
 from library.constants import DAY_SECS, WEEK_SECS
@@ -234,6 +235,11 @@ class OntologyTerm(TimeStampedModel, PreviewModelMixin):
             title=name,
             summary=self.definition
         )
+
+    @property
+    def name_needs_login(self) -> bool:
+        """ The source's licence doesn't let us show the name, aliases or definition to a visitor """
+        return self.ontology_service == OntologyService.OMIM and not OMIM.anonymous
 
     @property
     def is_locally_stored(self):

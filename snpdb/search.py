@@ -117,6 +117,11 @@ class SearchInput:
         """ Runs every registered SearchReceiver visible to this input. SearchReceiver.search captures errors """
         return [receiver.search(self) for receiver in search_registry.receivers if receiver.visible_to(self)]
 
+    @property
+    def is_visitor(self) -> bool:
+        """ Without a login (#3044): only public searches run, and they don't write or ask another server """
+        return not self.user.is_authenticated
+
     @cached_property
     def genome_builds(self) -> set[GenomeBuild]:
         """
@@ -147,6 +152,10 @@ class SearchInputInstance:
     @property
     def user(self):
         return self.search_input.user
+
+    @property
+    def is_visitor(self) -> bool:
+        return self.search_input.is_visitor
 
     @property
     def search_string(self):
@@ -383,7 +392,10 @@ class SearchResult:
         """
         A variant missing from the preferred build may still be lifted over (or its liftover failed), so don't jump
         to another build. An analysis, sample, contig etc. belongs to one build forever, so jumping to it is fine (#2174)
+        A visitor hasn't chosen a build, so the only result opens whichever it is in
         """
+        if self.parent.search_input.is_visitor and len(self.parent.results) == 1:
+            return False
         return self.genome_build_mismatch and self.preview.can_liftover
 
     @cached_property
@@ -851,6 +863,7 @@ class SearchReceiver:
     example: Optional[SearchExample]
     match_strength: Optional[SearchResultMatchStrength]
     enabled: bool
+    public: bool
 
     def __str__(self):
         return f"{self.func.__module__}.{self.func.__name__}"
@@ -858,6 +871,8 @@ class SearchReceiver:
     def visible_to(self, search_input: SearchInput) -> bool:
         """ Whether this search runs (or is listed as an accepted input) for the input at all """
         if not self.enabled:
+            return False
+        if search_input.is_visitor and not self.public:
             return False
         if self.admin_only and not search_input.user.is_superuser:
             return False
@@ -971,6 +986,7 @@ def search_receiver(
         example: Optional[SearchExample] = None,
         match_strength: Optional[SearchResultMatchStrength] = SearchResultMatchStrength.STRONG_MATCH,
         enabled: bool = True,
+        public: bool = False,
     ) -> Callable[[Callable], 'SearchReceiver']:
     """
     Wrap around a Callable[[SearchInputInstance], Generator[Any]]
@@ -1016,6 +1032,9 @@ def search_receiver(
     :param example: An example (to be presented to the user) of how to use this search
     :param match_strength: Provide an overall match strength to be used if the individual search results don't set it
     :param enabled: False (usually from a setting) leaves the receiver registered but never run
+    :param public: Also runs for a visitor without a login, where settings.PUBLIC_PAGES has "search" on. Everything it
+        finds must be public and open without a login, and it must check search_input.is_visitor before writing
+        anything or asking another server
     :return: A decorator producing a SearchReceiver that obeys the above (e.g. preview_enabled(), admin_only)
     """
     def _decorator(func) -> SearchReceiver:
@@ -1028,6 +1047,7 @@ def search_receiver(
             example=example,
             match_strength=match_strength,
             enabled=enabled,
+            public=public,
         )
 
     return _decorator

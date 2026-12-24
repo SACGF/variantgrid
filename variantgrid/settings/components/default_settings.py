@@ -1335,7 +1335,8 @@ PUBLIC_PAGES = {
     "annotation": False,  # the annotation descriptions page, and which sources' terms allow showing each column
     "gene": False,
     "variant": False,
-    "search": False,
+    "ontology": False,  # an ontology term's page
+    "search": False,  # finds genes, transcripts, variants and ontology terms, so turn on the pages above with it
 }
 
 # Public pages hot set (#3040, variantopedia/public_hot_set.py): the gene and variant pages search engines are let

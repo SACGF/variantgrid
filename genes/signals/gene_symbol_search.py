@@ -25,7 +25,8 @@ GENE_SYMBOL_PATTERN = re.compile(r"^[a-zA-Z][\da-zA-Z\-\.]+$")
         note="Full gene symbol identifier",
         examples=["gata2", "BRCA2"]
     ),
-    match_strength=SearchResultMatchStrength.ID_MATCH
+    match_strength=SearchResultMatchStrength.ID_MATCH,
+    public=True,
 )
 def gene_symbol_alias_search(search_input: SearchInputInstance):
     gene_symbols = GeneSymbol.objects.filter(symbol=search_input.search_string)

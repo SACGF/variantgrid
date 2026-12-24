@@ -49,7 +49,8 @@ ONTOLOGY_TERM_PATTERN = re.compile(r"^((MONDO|OMIM|MIM|HPO|HP|DOID|ORPHA)\s*:\s*
         note="Search by the term's identifier, supports MONDO, OMIM, HP",
         examples=["MONDO:0010726", "OMIM:616299", "HP:0001332"]
     ),
-    match_strength=SearchResultMatchStrength.ID_MATCH
+    match_strength=SearchResultMatchStrength.ID_MATCH,
+    public=True,
 )
 def ontology_search_id(search_input: SearchInputInstance):
     # search by ID
@@ -58,7 +59,11 @@ def ontology_search_id(search_input: SearchInputInstance):
         if term.ontology_service not in OntologyService.CONDITION_ONTOLOGIES:
             pass
         else:
-            yield validate_ontology(term)
+            result = validate_ontology(term)
+            if search_input.is_visitor and term.name_needs_login:
+                result.preview.title = ""
+                result.preview.summary_extra = None
+            yield result
     except ValueError:
         # might not be a valid ontology, there's a lot of text that passes the search_input
         pass
@@ -72,7 +77,8 @@ def ontology_search_id(search_input: SearchInputInstance):
         note="HGNC: followed by an ID or gene symbol",
         examples=["HGNC:BRCA1", "HGNC:4171"]
     ),
-    match_strength=SearchResultMatchStrength.STRONG_MATCH
+    match_strength=SearchResultMatchStrength.STRONG_MATCH,
+    public=True,
 )
 def ontology_search_hgnc(search_input: SearchInputInstance):
     try:
@@ -127,7 +133,8 @@ def omim_name_search(search_input: SearchInputInstance):
         note="3 or more letters of the term's name",
         examples=["Rett syndrome"]
     ),
-    match_strength=SearchResultMatchStrength.FUZZY_MATCH
+    match_strength=SearchResultMatchStrength.FUZZY_MATCH,
+    public=True,
 )
 def mondo_name_search(search_input: SearchInputInstance):
     return _ontology_search_name(search_input=search_input, ontology_service=OntologyService.MONDO, preview_proxy=MONDO_PREVIEW)
@@ -140,7 +147,8 @@ def mondo_name_search(search_input: SearchInputInstance):
         note="3 or more letters of the term's name",
         examples=["pain"]
     ),
-    match_strength=SearchResultMatchStrength.FUZZY_MATCH
+    match_strength=SearchResultMatchStrength.FUZZY_MATCH,
+    public=True,
 )
 def hpo_name_search(search_input: SearchInputInstance):
     return _ontology_search_name(search_input=search_input, ontology_service=OntologyService.HPO, preview_proxy=HPO_PREVIEW)

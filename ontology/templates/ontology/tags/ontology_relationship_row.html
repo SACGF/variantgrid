@@ -2,9 +2,9 @@
 {% load js_tags %}
 <tr {% if low_quality %}style="opacity:0.6"{% endif %}>
     {% if not reference_term %}
-        <td data-order="{{ relationship.source_term.name|default_if_none:'' }}">{% ontology_term relationship.source_term show_link=True %}</td>
+        <td data-order="{{ source_sort_name }}">{% ontology_term relationship.source_term show_link=True logged_in=logged_in %}</td>
     {% else %}
-        <td data-order="{{ dest_term.name|default_if_none:'' }}">{% ontology_term dest_term show_link=True %}</td>
+        <td data-order="{{ dest_sort_name }}">{% ontology_term dest_term show_link=True logged_in=logged_in %}</td>
     {% endif %}
     <td data-order="{{ relationship.relation_display }}">
         <div>
@@ -18,6 +18,6 @@
         </div>
     </td>
     {% if not reference_term %}
-        <td data-order="{{ dest_term.name|default_if_none:'' }}">{% ontology_term dest_term show_link=True %}</td>
+        <td data-order="{{ dest_sort_name }}">{% ontology_term dest_term show_link=True logged_in=logged_in %}</td>
     {% endif %}
 </tr>

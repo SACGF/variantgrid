@@ -11,8 +11,9 @@
 
 
 {% block title %}Search{% endblock %}
+{% block navbar_search %}{% if logged_in %}{{ block.super }}{% endif %}{% endblock %}
 {% block head %}
-    {% render_tag_styles_and_formatter %}
+    {% if logged_in %}{% render_tag_styles_and_formatter %}{% endif %}
     <style>
         .example {
             font-family: monospace;
@@ -109,7 +110,7 @@
             <input id="search-mode" name="mode" type="hidden" value="{{ form.mode.value }}" />
             <label class="form-check-label form-check-inline mt-2">
                 <input id='feeling-lucky' type='checkbox' value="lucky" class="form-check mr-2" {% if form.mode.value != 'preview' %}checked{% endif %} onclick="updateSearchMode()"/>
-                Automatically open single valid search result (variants only in your preferred genome build)
+                Automatically open single valid search result {% if logged_in %}(variants only in your preferred genome build){% endif %}
             </label>
         </form>
 
@@ -121,10 +122,15 @@
                     {% else %}
                         <h4 class="col-8 no-value">No Results Found For "{{ search|truncatechars:max_string_display_length }}"</h4>
                     {% endif %}
+                    {% if logged_in %}
                     <div class="col-4 text-right">
                         <a class="hover-link" href="{% url 'view_user_settings' %}" title="Default Genome Build can be changed on the User Details page under Settings">Preferred Genome Build</a> : {{ search_results.search_input.genome_build_preferred }}
                     </div>
+                    {% endif %}
                 </div>
+                {% if not logged_in %}
+                    <p id="search-sign-in"><a class="hover-link" href="{{ sign_in_url }}">Sign in</a> to search samples and classifications shared with you, or to add a variant.</p>
+                {% endif %}
 
                 {% comment %}Overall Messages{% endcomment %}
                 {% if search_results.results or search_results.messages_overall %}
@@ -139,7 +145,7 @@
                                         {% if message.search_info.sub_name %}<div class="text-info text-small">via {{ message.search_info.sub_name }} Search</div>{% endif %}
                                         {% if message.genome_builds %}
                                             <div class="text-small">
-                                                <span class="text-secondary">{% if search_result.genome_build_mismatch %}{{ 'W' | severity_icon:'This is not your preferred genome build' }}{% endif %}
+                                                <span class="text-secondary">{% if logged_in and search_result.genome_build_mismatch %}{{ 'W' | severity_icon:'This is not your preferred genome build' }}{% endif %}
                                                 Issue in </span> {% for gb in message.genome_builds %}
                                                 <label>{{ gb }}</label>
                                                 {% if not forloop.last %} and {% endif %}{% endfor %}
@@ -177,7 +183,7 @@
                                             {% endif %}
                                             {% if search_result.genome_builds %}
                                                 <div class="text-small">
-                                                    <span class="text-secondary">{% if search_result.genome_build_mismatch %}{{ 'W' | severity_icon:'This is not your preferred genome build' }}{% endif %}Matched on </span>
+                                                    <span class="text-secondary">{% if logged_in and search_result.genome_build_mismatch %}{{ 'W' | severity_icon:'This is not your preferred genome build' }}{% endif %}Matched on </span>
                                                     {% for gb_messages in search_result.genome_builds_with_messages %}
                                                     <label {% if gb_messages.message_summary %}title="{{ gb_messages.message_summary }}" class="text-{{ gb_messages.severity_bs }} hover-detail"{% endif %}>{{ gb_messages.genome_build }}</label>
                                                     {% if not forloop.last %}<span> and </span>{% endif %}{% endfor %}

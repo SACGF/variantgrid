@@ -14,7 +14,7 @@ from variantopedia.middleware import PublicHotSetRobotsMiddleware
 from variantopedia.models import PublicHotPage, PublicHotPageKind
 from variantopedia.public_hot_set import static_robots_txt, update_public_hot_set
 
-PUBLIC_PAGES_OFF = {"annotation": False, "gene": False, "variant": False, "search": False}
+PUBLIC_PAGES_OFF = {"annotation": False, "gene": False, "variant": False, "ontology": False, "search": False}
 GENE_PAGES_ON = {**PUBLIC_PAGES_OFF, "gene": True}
 
 

@@ -13,7 +13,8 @@ TRANSCRIPT_PATTERN = re.compile(r"^(ENST|NM_|NR_|XR_)\d+\.?\d*$", re.IGNORECASE)
     example=SearchExample(
         note="Transcript starting with NM, NR, XR or ENST, version number optional",
         examples=["NM_001394372"]
-    )
+    ),
+    public=True,
 )
 def search_transcript(search_input: SearchInputInstance):
     """ return Transcript or TranscriptVersion (build independent) """

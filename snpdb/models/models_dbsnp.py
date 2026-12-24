@@ -26,11 +26,14 @@ class DbSNP(TimeStampedModel):
         return int(m.group(1))
 
     @staticmethod
-    def get(dbsnp_rs_id: str) -> 'DbSNP':
+    def get(dbsnp_rs_id: str, retrieve=True) -> Optional['DbSNP']:
+        """ Our stored record, or asks NCBI and stores it. retrieve=False: None if we don't have it """
         dbsnp_id = DbSNP.get_id_from_code(dbsnp_rs_id)
         try:
             dbsnp = DbSNP.objects.get(pk=dbsnp_id)
         except DbSNP.DoesNotExist:
+            if not retrieve:
+                return None
             url = f"https://api.ncbi.nlm.nih.gov/variation/v0/refsnp/{dbsnp_id}"
             r = request(url=url, method='get', timeout=MINUTE_SECS)
             api_response = r.json()

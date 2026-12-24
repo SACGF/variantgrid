@@ -4,9 +4,9 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Optional, Union
 
+from django.conf import settings
 from django.template import Library
 
-from annotation.source_terms import OMIM
 from ontology.enums import GeneDiseaseClassification, OntologyService, PanelAppClassification
 from ontology.models import OntologySnake, OntologyTerm, OntologyTermRelation
 
@@ -15,8 +15,8 @@ register = Library()
 
 @register.inclusion_tag("ontology/tags/ontology_term.html")
 def ontology_term(data: Union[OntologyTerm, str], show_link: bool = True, spaced: bool = False, logged_in: bool = True):
-    """ logged_in: False links to the source rather than our term page, which needs a login, and leaves out a
-        name the source's licence doesn't let us show them """
+    """ logged_in: False links to the source where our term page needs a login, and leaves out a name the source's
+        licence doesn't let us show them """
     try:
         if isinstance(data, str):
             data = OntologyTerm.get_or_stub(data)
@@ -26,8 +26,8 @@ def ontology_term(data: Union[OntologyTerm, str], show_link: bool = True, spaced
         return {
             "term": data,
             "is_gene": is_gene,
-            "url": data.best_url if logged_in else data.external_url,
-            "show_name": logged_in or data.ontology_service != OntologyService.OMIM or OMIM.anonymous,
+            "url": data.best_url if logged_in or settings.PUBLIC_PAGES["ontology"] else data.external_url,
+            "show_name": logged_in or not data.name_needs_login,
             "show_link": show_link,
             "spaced": spaced
         }
@@ -36,8 +36,9 @@ def ontology_term(data: Union[OntologyTerm, str], show_link: bool = True, spaced
 
 
 @register.inclusion_tag("ontology/tags/ontology_relationship_table.html")
-def ontology_relationship_table(relationships: OntologyTermRelation, reference_term: Optional[OntologyTerm] = None, other_term_title: str = "Other Term"):
+def ontology_relationship_table(relationships: OntologyTermRelation, reference_term: Optional[OntologyTerm] = None, other_term_title: str = "Other Term", logged_in: bool = True):
     return {
+        "logged_in": logged_in,
         "other_term_title": other_term_title,
         "relationships": relationships,
         "reference_term": reference_term,
@@ -46,7 +47,7 @@ def ontology_relationship_table(relationships: OntologyTermRelation, reference_t
 
 
 @register.inclusion_tag("ontology/tags/ontology_relationship_row.html")
-def ontology_relationship_row(relationship: OntologyTermRelation, reference_term: Optional[OntologyTerm] = None):
+def ontology_relationship_row(relationship: OntologyTermRelation, reference_term: Optional[OntologyTerm] = None, logged_in: bool = True):
     low_quality = False
     quality: Optional[str] = None
     if extra := relationship.extra:
@@ -62,9 +63,17 @@ def ontology_relationship_row(relationship: OntologyTermRelation, reference_term
     if reference_term:
         other_term = relationship.other_end(reference_term)
 
+    dest_term = other_term or relationship.dest_term
+
+    def sort_name(term: OntologyTerm) -> str:
+        return term.name or "" if logged_in or not term.name_needs_login else ""
+
     return {
+        "logged_in": logged_in,
+        "source_sort_name": sort_name(relationship.source_term),
+        "dest_sort_name": sort_name(dest_term),
         "other_term": other_term,
-        "dest_term": other_term or relationship.dest_term,
+        "dest_term": dest_term,
         "relationship": relationship,
         "reversed": reference_term == relationship.dest_term,
         "low_quality": low_quality,
@@ -100,7 +109,7 @@ class GroupedSnakeRow:
 
 
 @register.inclusion_tag("ontology/tags/ontology_snake_table.html")
-def ontology_snake_table(snakes: Iterable[OntologySnake], reference_term: Optional[OntologyTerm]):
+def ontology_snake_table(snakes: Iterable[OntologySnake], reference_term: Optional[OntologyTerm], logged_in: bool = True):
 
     grouped: list[GroupedSnakes] = []
 
@@ -120,18 +129,20 @@ def ontology_snake_table(snakes: Iterable[OntologySnake], reference_term: Option
     return {
         "table_id": str(uuid.uuid4()),
         "snakes": GroupedSnakeRow.yield_snakes(grouped),
+        "logged_in": logged_in,
         "reference_term": reference_term,
         "is_gene": is_gene
     }
 
 
 @register.inclusion_tag("ontology/tags/ontology_snake_row.html")
-def ontology_snake_row(snake: OntologySnake, reference_term: Optional[OntologyTerm], row_span: int = 1, weak: Optional[bool] = None, is_gene: Optional[bool] = False):
+def ontology_snake_row(snake: OntologySnake, reference_term: Optional[OntologyTerm], row_span: int = 1, weak: Optional[bool] = None, is_gene: Optional[bool] = False, logged_in: bool = True):
     steps = snake.show_steps()
     source_term = snake.source_term
     dest_term = steps[-1].dest_term
 
     return {
+        "logged_in": logged_in,
         "snake": snake,
         "top_term": source_term,
         "bottom_term": dest_term,

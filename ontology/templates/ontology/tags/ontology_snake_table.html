@@ -19,7 +19,7 @@
     </thead>
     <tbody>
         {% for snake_row in snakes %}
-            {% ontology_snake_row snake_row.snake reference_term=reference_term row_span=snake_row.row_span weak=snake_row.weak is_gene=is_gene %}
+            {% ontology_snake_row snake_row.snake reference_term=reference_term row_span=snake_row.row_span weak=snake_row.weak is_gene=is_gene logged_in=logged_in %}
         {% endfor %}
     </tbody>
     <tfoot></tfoot>

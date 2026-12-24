@@ -32,7 +32,7 @@ class CreateManualVariantForbidden(PermissionDenied):
 
 
 def can_create_variants(user) -> bool:
-    can_create = settings.UPLOAD_ENABLED and settings.VARIANT_MANUAL_CREATE
+    can_create = user.is_authenticated and settings.UPLOAD_ENABLED and settings.VARIANT_MANUAL_CREATE
     can_create &= user.is_superuser or settings.VARIANT_MANUAL_CREATE_BY_NON_ADMIN
     return can_create
 

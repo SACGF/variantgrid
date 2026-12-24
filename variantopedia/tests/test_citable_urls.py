@@ -20,7 +20,7 @@ from variantopedia.citable_urls import (
     resolve_variant,
 )
 
-PUBLIC_PAGES_ON = {"annotation": True, "gene": True, "variant": True, "search": True}
+PUBLIC_PAGES_ON = {"annotation": True, "gene": True, "variant": True, "ontology": True, "search": True}
 PUBLIC_PAGES_OFF = dict.fromkeys(PUBLIC_PAGES_ON, False)
 BROWSER = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/133.0"
 

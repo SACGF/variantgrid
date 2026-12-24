@@ -80,6 +80,18 @@ def get_visible_variants(search_input: SearchInputInstance, genome_build: Genome
     return variant_qs
 
 
+def get_search_hgvs_matcher(user: User, genome_build: GenomeBuild) -> HGVSMatcher:
+    """ A visitor's search resolves from what is loaded, without asking ClinGen or fetching transcripts """
+    if user.is_authenticated:
+        return HGVSMatcher.instance(genome_build)
+    return HGVSMatcher.local_instance(genome_build)
+
+
+def _not_looked_up_message(search_string: str) -> SearchMessageOverall:
+    return SearchMessageOverall(f'We have not looked up "{search_string}" before. Sign in to look it up, or search by '
+                                f'HGVS or coordinates.', severity=LogLevel.INFO)
+
+
 class VariantExtra:
 
     @staticmethod
@@ -212,7 +224,8 @@ def _yield_variants_normalised_from_locus(variants_qs: QuerySet[Variant], found_
     example=SearchExample(
         note="Provide chromosome and position",
         examples=["chr1:169519049"]
-    )
+    ),
+    public=True,
 )
 def search_variant_locus_no_ref(search_input: SearchInputInstance):
     for genome_build in search_input.genome_builds:
@@ -234,7 +247,8 @@ def search_variant_locus_no_ref(search_input: SearchInputInstance):
     example=SearchExample(
         note="Provide chromosome and position and a reference",
         examples=["chr1:169519049 A"]
-    )
+    ),
+    public=True,
 )
 def search_variant_locus_with_ref(search_input: SearchInputInstance):
     for genome_build in search_input.genome_builds:
@@ -263,13 +277,22 @@ def search_variant_locus_with_ref(search_input: SearchInputInstance):
     search_type=Variant,
     pattern=ClinGenAllele.CLINGEN_ALLELE_CODE_PATTERN,
     sub_name="ClinGen Allele ID",
-    example=SearchExample(note="ClinGen Allele ID", examples=["CA285410130"])
+    example=SearchExample(note="ClinGen Allele ID", examples=["CA285410130"]),
+    public=True,
 )
 def allele_search(search_input: SearchInputInstance):
     search_string = search_input.search_string
     if ClinGenAllele.looks_like_id(search_string):
-        clingen_allele = get_clingen_allele(search_string)
-        allele = clingen_allele.allele
+        if search_input.is_visitor:
+            clingen_allele_id = ClinGenAllele.get_id_from_code(search_string)
+            allele = Allele.objects.filter(clingen_allele_id=clingen_allele_id).first()
+            if allele is None:
+                yield _not_looked_up_message(search_string)
+                return
+            clingen_allele = allele.clingen_allele
+        else:
+            clingen_allele = get_clingen_allele(search_string)
+            allele = clingen_allele.allele
         for genome_build in search_input.genome_builds:
             # This ensures we retrieve using correct permissions
             visible_variants_qs = get_visible_variants(search_input, genome_build)
@@ -325,12 +348,15 @@ def _alt_mismatch_message(variant_coordinate: VariantCoordinate, alternative_var
 def yield_no_results_for_variant_coordinate(user, genome_build: GenomeBuild, variant_qs,
                                             variant_coordinate: VariantCoordinate,
                                             search_messages: list[SearchMessage],
-                                            hgvs_matcher: Optional[HGVSMatcher] = None) -> Iterable[SearchResult]:
+                                            hgvs_matcher: Optional[HGVSMatcher] = None) -> Iterable[Union[SearchResult, SearchMessageOverall]]:
     # manual variants
     variant_string = variant_coordinate.format()
     if cmv := VariantExtra.create_manual_variant(for_user=user, genome_build=genome_build,
                                                  variant_string=variant_string):
         yield SearchResult(cmv, messages=search_messages)
+    elif not user.is_authenticated:
+        yield SearchMessageOverall(f"{abbreviate_variant_coordinate(variant_string)} is not in our database",
+                                   severity=LogLevel.INFO, genome_builds=[genome_build])
 
     # search for alt alts
     alts = get_results_from_variant_coordinate(genome_build, variant_qs, variant_coordinate, any_alt=True)
@@ -398,7 +424,8 @@ def yield_results_for_variant_coordinate(search_input: SearchInputInstance, geno
     example=SearchExample(
         note="Variant coordinate as found in a VCF (across multiple columns)",
         examples=["1 169519049 T C"]
-    )
+    ),
+    public=True,
 )
 def variant_search_vcf(search_input: SearchInputInstance):
     return yield_search_variant_match(search_input, VariantCoordinate.from_variant_match)
@@ -411,7 +438,8 @@ def variant_search_vcf(search_input: SearchInputInstance):
     example=SearchExample(
         note="A variant coordinate as formatted by gnomAD",
         examples=["1-169519049-T-C"]
-    )
+    ),
+    public=True,
 )
 def search_variant_gnomad(search_input: SearchInputInstance):
     return yield_search_variant_match(search_input, VariantCoordinate.from_variant_match)
@@ -424,7 +452,8 @@ def search_variant_gnomad(search_input: SearchInputInstance):
     example=SearchExample(
         note="Variant coordinate as seen in IGV",
         examples=["1:169519049 T>C"]
-    )
+    ),
+    public=True,
 )
 def search_variant_variant(search_input: SearchInputInstance):
     return yield_search_variant_match(search_input, VariantCoordinate.from_variant_match)
@@ -438,7 +467,8 @@ def search_variant_variant(search_input: SearchInputInstance):
         note="A whole chromosome's alts are searched by name - see Whole chromosome",
         examples=[f"1:169519049-169520049 {alt}"
                   for alt in sorted(set(settings.VARIANT_SYMBOLIC_ALT_VALID_TYPES) - set(WHOLE_CHROMOSOME_ALTS))]
-    )
+    ),
+    public=True,
 )
 def search_variant_symbolic(search_input: SearchInputInstance):
     return yield_search_variant_match(search_input, VariantCoordinate.from_symbolic_match)
@@ -458,7 +488,8 @@ _WHOLE_CHROMOSOME_SEARCH_MESSAGES = {
     example=SearchExample(
         note="A whole chromosome gained or lost - its samples are everyone with it",
         examples=["trisomy 21", "monosomy X", "chr21 gain", "loss of chrX", "chr21 normal"]
-    )
+    ),
+    public=True,
 )
 def search_variant_whole_chromosome(search_input: SearchInputInstance):
     """ @see snpdb.whole_chromosome_variants """
@@ -502,7 +533,8 @@ def _label_allele_q(seq_path: str, length_path: str, allele: str) -> Q:
     example=SearchExample(
         note="A long allele given by its length, as the Variant column writes it",
         examples=["1:44827846 A>[23bp]"]
-    )
+    ),
+    public=True,
 )
 def search_variant_label_abbreviated(search_input: SearchInputInstance):
     label_chrom, position, ref, alt = search_input.match.groups()
@@ -525,7 +557,8 @@ def search_variant_label_abbreviated(search_input: SearchInputInstance):
     example=SearchExample(
         note="A structural variant's span, as the Variant column writes it",
         examples=["chr7:107690218-107715442", "SLC26A4 chr7:107690218-107715442"]
-    )
+    ),
+    public=True,
 )
 def search_variant_label_span(search_input: SearchInputInstance):
     label_chrom, start, end = search_input.match.groups()
@@ -544,14 +577,18 @@ def search_variant_label_span(search_input: SearchInputInstance):
     example=SearchExample(
         note="Provide the variant's dbSNP ID",
         examples=["rs6025"]
-    )
+    ),
+    public=True,
 )
 def search_variant_db_snp(search_input: SearchInputInstance):
     # Do via API as a full table scan takes way too long with big data
-    dbsnp = DbSNP.get(search_input.search_string)
+    dbsnp = DbSNP.get(search_input.search_string, retrieve=not search_input.is_visitor)
+    if dbsnp is None:
+        yield _not_looked_up_message(search_input.search_string)
+        return
 
     for genome_build in search_input.genome_builds:
-        matcher = HGVSMatcher.instance(genome_build)
+        matcher = get_search_hgvs_matcher(search_input.user, genome_build)
         results = []
         for data in dbsnp.get_alleles_for_genome_build(genome_build):
             if hgvs_string := data.get("hgvs"):
@@ -573,8 +610,10 @@ def search_variant_db_snp(search_input: SearchInputInstance):
 
 def _yield_results_from_hgvs(search_input, genome_build, matcher, hgvs_string) -> Iterable[SearchResult]:
     variant_coordinate = matcher.get_variant_coordinate(hgvs_string)
-    yield from yield_results_for_variant_coordinate(search_input, genome_build, variant_coordinate, [],
-                                                    hgvs_matcher=matcher)
+    results = yield_results_for_variant_coordinate(search_input, genome_build, variant_coordinate, [],
+                                                   hgvs_matcher=matcher)
+    # An rsID or COSMIC ID has several HGVS, so one we don't have isn't worth a message
+    yield from (r for r in results if isinstance(r, SearchResult))
 
 
 DB_PREFIX_PATTERN = re.compile(fr"^(v|{settings.VARIANT_VCF_DB_PREFIX})\s*(\d+)$")
@@ -587,7 +626,8 @@ DB_PREFIX_PATTERN = re.compile(fr"^(v|{settings.VARIANT_VCF_DB_PREFIX})\s*(\d+)$
     example=SearchExample(
         note="Provide the variant ID as it appears in VCF exports",
         examples=["v42", "v 42", f"{settings.VARIANT_VCF_DB_PREFIX}4638674"]
-    )
+    ),
+    public=True,
 )
 def search_variant_id(search_input: SearchInputInstance):
     variant_id = search_input.match.group(2)
@@ -607,7 +647,8 @@ ALLELE_ID_SEARCH_PATTERN = re.compile(r"^a(\d+)$")
     example=SearchExample(
         note="Provide the Allele ID as it appears in URLs prefixed with \"a\"",
         examples=["a42", "a256"]
-    )
+    ),
+    public=True,
 )
 def search_allele_id(search_input: SearchInputInstance):
     allele_qs = Allele.objects.filter(pk=search_input.match.group(1))
@@ -630,6 +671,7 @@ GENE_FUSION_PATTERN = re.compile(rf"^([A-Za-z0-9.\-]+?)\s*(?:{FUSION_STRING_SEPA
         examples=["BCR::ABL1", "CD74--ROS1"]
     ),
     enabled=settings.VARIANT_GENE_LEVEL_ENABLED,
+    public=True,
 )
 def search_variant_gene_fusion(search_input: SearchInputInstance):
     """ Lookup only - searching must never mint a fusion identity.
@@ -649,6 +691,7 @@ def search_variant_gene_fusion(search_input: SearchInputInstance):
         examples=["EGFR amplification", "PTEN loss"]
     ),
     enabled=settings.VARIANT_GENE_LEVEL_ENABLED,
+    public=True,
 )
 def search_variant_gene_copy_number(search_input: SearchInputInstance):
     """ Lookup only - searching must never mint a copy number identity. 'amp', 'gain', 'deletion'
@@ -666,6 +709,7 @@ def search_variant_gene_copy_number(search_input: SearchInputInstance):
         examples=["AR V7", "MET exon 14 skipping"]
     ),
     enabled=settings.VARIANT_GENE_LEVEL_ENABLED,
+    public=True,
 )
 def search_variant_splice_event(search_input: SearchInputInstance):
     """ Lookup only - searching must never mint a splice identity. A label shape not in

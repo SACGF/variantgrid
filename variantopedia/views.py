@@ -67,6 +67,7 @@ from snpdb.variant_filters import (
 from snpdb.variant_links import variant_link_info
 from upload.models.models import ModifiedImportedVariant
 from variantopedia import forms
+from variantopedia.citable_urls import MAX_NAME_LENGTH
 from variantopedia.grids import (
     filter_unresolved_variant_tags,
     show_resolved_variant_tags,
@@ -79,7 +80,6 @@ from variantopedia.interesting_nearby import (
 )
 from variantopedia.page_metadata import variant_page_metadata
 from variantopedia.public_access import public_observations, withhold_annotation
-from variantopedia.public_search import EXAMPLES, public_search
 from variantopedia.variant_types import (
     get_display_examples,
     get_size_limits,
@@ -312,27 +312,9 @@ def variant_tags(request, genome_build_name=None):
     return render(request, 'variantopedia/variant_tags.html', context)
 
 
-def _visitor_search(request):
-    form = forms.SearchForm(request.GET)
-    search_string = form.cleaned_data["search"] if form.is_valid() else ""
-    results = public_search(search_string)
-    add_view_event_args(request, results=len(results.results))
-    if results.single_exact_url:
-        return redirect(results.single_exact_url)
-    context = {
-        "search": search_string,
-        "results": results,
-        "examples": EXAMPLES,
-        "sign_in_url": f"{resolve_url(settings.LOGIN_URL)}?{urlencode({'next': request.get_full_path()})}",
-    }
-    return render(request, "variantopedia/public_search.html", context)
-
-
 @public_page("search")
 def search(request):
-    if not request.user.is_authenticated:
-        return _visitor_search(request)
-
+    logged_in = request.user.is_authenticated
     search_string = None
 
     if request.GET.get('classify') is not None:
@@ -349,6 +331,9 @@ def search(request):
         classify = form.cleaned_data.get('classify')
         if mode := form.cleaned_data.get('mode'):
             preview_mode = mode == "preview"
+    if not logged_in:
+        classify = False
+        search_string = search_string[:MAX_NAME_LENGTH] if search_string else None
 
     # always perform a "search" so we can get told what kind of searches are enabled - every visible receiver
     # returns a response, and as no pattern matches "" those are unmatched responses listing the accepted inputs
@@ -357,7 +342,8 @@ def search(request):
 
     #results, _search_types, _search_errors = search_results.results, search_results.search_types, search_results.search_errors
     details = search_results.summary
-    create_event(request.user, 'search', details=details)
+    if logged_in:
+        create_event(request.user, 'search', details=details)
     add_view_event_args(request, results=len(search_results.results))
 
     single_preferred_result = search_results.single_preferred_result()
@@ -381,6 +367,8 @@ def search(request):
         "classify": classify,
         "search": search_string,
         "search_results": search_results,
+        "logged_in": logged_in,
+        "sign_in_url": f"{resolve_url(settings.LOGIN_URL)}?{urlencode({'next': request.get_full_path()})}",
         "single_preferred_result": single_preferred_result
         # "external_codes": external_codes,
     }
@@ -409,6 +397,7 @@ def variant_wiki(request, genome_build_name=None):
     return render(request, "variantopedia/variant_wiki.html", context)
 
 
+@public_page("variant")
 def view_allele_from_variant(request, variant_id):
     variant = get_object_or_404(Variant, pk=variant_id)
     allele = variant.allele
