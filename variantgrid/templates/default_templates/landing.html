@@ -1,5 +1,6 @@
 {% extends "uicore/page/base.html" %}
 {% comment %} The front page for a visitor without a login, on a deployment with public pages (#3044) {% endcomment %}
+{% load static %}
 {% block content %}
 <div class="container">
     <h1>{{ site_name }}</h1>
@@ -16,6 +17,7 @@
     <h4 class="mt-4">Your own data</h4>
     <p><a class="hover-link" href="{% url 'auth_login' %}">Sign in</a>{% if registration_open %} or <a class="hover-link" href="{% url 'registration_register' %}">register for a free account</a>{% endif %}
         to annotate, filter and classify variants from your own samples.</p>
+    <img src="{% static 'images/frontpage/analysis.png' %}" class="img-fluid img-thumbnail" loading="lazy" alt="An analysis of a trio: filters joined into a graph, with the variants that pass them in a grid below" />
 
     <h4 class="mt-4">About</h4>
     <ul>
