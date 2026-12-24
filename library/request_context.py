@@ -29,6 +29,12 @@ def get_current_user():
     return None
 
 
+def is_visitor_request() -> bool:
+    """ Is this answering someone without a login? False outside a request (celery, management commands) """
+    user = get_current_user()
+    return user is not None and not user.is_authenticated
+
+
 def _get_variables_without_request() -> dict[str, Any]:
     if (variables := _variables_without_request.get()) is None:
         variables = {}

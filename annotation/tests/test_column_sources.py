@@ -38,7 +38,7 @@ class ColumnSourcesTest(TestCase):
 
 class AnnotationDescriptionsAnonymousTest(TestCase):
 
-    @override_settings(PUBLIC_PAGES={"annotation": True, "gene": False, "variant": False, "search": False})
+    @override_settings(PUBLIC_PAGES={"annotation": True, "gene": False, "variant": False, "ontology": False, "search": False})
     def test_visitor_without_login_sees_only_public_columns_first(self):
         """ The page picks a genome build without a user's settings, and starts on what it may show them """
         response = Client().get("/annotation/view_annotation_descriptions")

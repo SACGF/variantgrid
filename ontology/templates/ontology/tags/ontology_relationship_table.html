@@ -14,7 +14,7 @@
     </thead>
     <tbody>
         {% for row_relationship in relationships %}
-            {% ontology_relationship_row row_relationship reference_term=reference_term %}
+            {% ontology_relationship_row row_relationship reference_term=reference_term logged_in=logged_in %}
         {% endfor %}
     </tbody>
 </table>

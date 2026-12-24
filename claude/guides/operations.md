@@ -311,7 +311,13 @@ which leaves out what is personal, writes, calls another server or has a licence
 endpoints (`public_fragment`) with fixed columns and no search or filters. A visitor's page is cached for an hour in
 Redis, and up to another in nginx, so a sample made private can stay in a page's public sample count for up to two
 hours; the classification grid isn't cached. `manage.py bump_shared_page_cache` drops the Redis copy.
-A visitor's search (#3044, `variantopedia/public_search.py`) is its own read-only lookup, not the search receivers, and
+A visitor's search (#3044) is the logged-in one with only the receivers registered `public=True`
+(`snpdb/search.py:search_receiver`), so a new receiver is private until it says otherwise. A public one finds only what
+opens without a login, and checks `search_input.is_visitor` before anything that writes or asks another server: a
+visitor isn't offered a variant to create, and an rsID or ClinGen allele we haven't looked up asks them to sign in. A
+transcript sequence is never fetched for them either (`library/request_context.py:is_visitor_request`), so an HGVS on a
+version without one resolves on another version or not at all. OMIM names are left out of results and term pages
+(`ontology/models/models_ontology.py:OntologyTerm`), as are PanelApp's relations, and
 `/` is a landing page (`variantgrid/views.py:_landing_page`) rather than the redirect to sign in.
 
 Crawlers on a deployment with public pages are kept to the public pages hot set (#3040,

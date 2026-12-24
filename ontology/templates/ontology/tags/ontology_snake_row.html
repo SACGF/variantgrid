@@ -4,7 +4,7 @@
     {% if row_span %}
         <td style="vertical-align: middle; {% if weak %}background-color:#f7f7f7; opacity: 0.6; font-size: 8pt{% endif %}" rowspan="{{ row_span }}">
             <i class="main-icon fa-solid {% if is_gene %}fa-circle{% else %}fa-dna{% endif %} mr-1" style="font-size:8pt; color:#bbb"></i>
-            {% ontology_term dest_term show_link=True spaced=True %}
+            {% ontology_term dest_term show_link=True spaced=True logged_in=logged_in %}
             {% if weak %}<i class="fa-solid fa-triangle-exclamation text-warning hover-detail" title="All relationships to this Gene Symbol are weak, it will not be considered in condition text matching."></i>{% endif %}
         </td>
     {% endif %}
@@ -40,7 +40,7 @@
                     {% if forloop.last %}
                         <i class="fa-solid fa-dna main-icon" style="position:relative; left:6px; bottom:2px; font-size:9pt; color:#bbb"></i><div class="d-inline-block text-muted redundant" style="font-size:8pt; margin-left:12px">{{ bottom_term.name }}</div>
                     {% else %}
-                        <div class="my-2">{% ontology_term step.dest_term show_link=True %}</div>
+                        <div class="my-2">{% ontology_term step.dest_term show_link=True logged_in=logged_in %}</div>
                     {% endif %}
                 </div>
             {% endwith %}

@@ -12,14 +12,17 @@
         return data;
     }
 
+{% if logged_in %}
     $(document).ready(function() {
         $('#vc-datatable').on('draw.dt', () => {
             Flags.instance.init({userId: '{{user.id}}'});
         });
     });
+{% endif %}
 </script>
 <div class="container">
-    <h3>Transcript Version {{ accession }}</h3> 
+    <h3>Transcript Version {{ accession }}</h3>
+    {% include "uicore/page/visitor_warnings.html" %}
     
     <p>
     Back to <a class="hover-link" href="{% url 'view_transcript' transcript.pk %}">{{ transcript }}</a> ({{ version_count }} versions)
@@ -56,7 +59,7 @@
                 <td>{{ sequence_length }}</td>
             </tr>
         </table>
-    {% else %}
+    {% elif logged_in %}
         <div class="alert alert-warning">
             {{ 'W' | severity_icon }} Could not retrieve transcript sequence information from {{ transcript.get_annotation_consortium_display }} API
             {% if no_transcript_message %}
@@ -89,7 +92,7 @@
         {% for genome_build_id, transcript_version in transcript_versions_by_build.items %}
             <tr>
                 <td>{{ genome_build_id }}</td>
-                <td><a class="hover-link" href="{% url 'view_gene' transcript_version.gene.pk %}">{{ transcript_version.gene }}</a></td>
+                <td>{% if logged_in %}<a class="hover-link" href="{% url 'view_gene' transcript_version.gene.pk %}">{{ transcript_version.gene }}</a>{% else %}{{ transcript_version.gene }}{% endif %}</td>
                 <td>{{ transcript_version.biotype }}</td>
                 {% if transcript_version.has_valid_data %}
                     <td>{{ transcript_version.coordinates }}</td>
@@ -224,7 +227,7 @@
     {% endif %}
 
     {% settings_value 'VIEW_TRANSCRIPT_VERSION_SHOW_CLASSIFICATIONS' as show_classifications %}
-    {% if show_classifications %}
+    {% if show_classifications and logged_in %}
         <div class="container-table mt-4">
             <h4>Classification Records</h4>
             Filtering on records resolved to transcript version <b>{{ accession }}</b>

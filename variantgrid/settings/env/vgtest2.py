@@ -23,6 +23,7 @@ PUBLIC_PAGES = {
     "annotation": True,
     "gene": True,
     "variant": True,
+    "ontology": True,
     "search": True,
 }
 

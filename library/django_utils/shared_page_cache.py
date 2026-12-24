@@ -34,6 +34,7 @@ from django.contrib import messages
 from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 from django.template.base import Node
+from django.template.response import SimpleTemplateResponse
 from django.utils.cache import patch_cache_control
 from django.utils.encoding import iri_to_uri
 
@@ -206,6 +207,8 @@ def visitor_page_cache(timeout: int = HOUR_SECS):
             else:
                 with recording_user_reads(request) as user_reads:
                     response = view_func(request, *args, **kwargs)
+                    if isinstance(response, SimpleTemplateResponse):  # a TemplateView's isn't rendered yet
+                        response.render()
                 per_visitor = {read.what for read in user_reads.reads} & PER_VISITOR_READS
                 if per_visitor:
                     logging.warning("visitor_page_cache: not storing %s, it read: %s", request.path,

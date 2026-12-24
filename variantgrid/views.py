@@ -42,7 +42,6 @@ from snpdb.forms import KeycloakUserForm
 from snpdb.keycloak import Keycloak, KeycloakError, KeycloakNewUser
 from snpdb.models import UserSettings
 from snpdb.models.models_lab_request import is_per_user_lab_pattern
-from variantopedia.public_search import EXAMPLES
 
 
 class OneStepRegistrationView(SimpleRegistrationView):
@@ -87,11 +86,15 @@ def index(request):
     return redirect('auth_login')
 
 
+LANDING_SEARCH_EXAMPLES = ["BRCA1", "NM_000492.4:c.1521_1523del", "7-117509123-G-A", "NM_000059", "MONDO:0010726",
+                           "cystic fibrosis"]
+
+
 @visitor_page_cache()
 def _landing_page(request):
     """ The front page for a visitor without a login, where there are public pages for them to see (#3044) """
     context = {
-        "examples": EXAMPLES,
+        "examples": LANDING_SEARCH_EXAMPLES,
         "registration_open": getattr(settings, "REGISTRATION_OPEN", False),
         "show_data_sources": settings.PUBLIC_PAGES["annotation"],
         "show_public_search": settings.PUBLIC_PAGES["search"],

@@ -43,7 +43,7 @@ from genes.models import (
     TranscriptVersion,
     TranscriptVersionSequenceInfo,
 )
-from genes.transcripts_utils import transcript_is_lrg
+from genes.transcripts_utils import get_refseq_type, transcript_is_lrg
 from library.cache import timed_cache
 from library.constants import MINUTE_SECS, WEEK_SECS
 from library.log_utils import report_exc_info
@@ -269,7 +269,8 @@ class HGVSMatcher:
     @classmethod
     def local_instance(cls, genome_build: GenomeBuild) -> 'HGVSMatcher':
         """ Shared matcher that resolves from what is loaded, without asking ClinGen or fetching sequences. A transcript
-            we don't have is still looked up (TranscriptVersion.raise_bad_or_missing_transcript), so check first """
+            we don't have is still looked up (TranscriptVersion.raise_bad_or_missing_transcript), so call
+            raise_if_transcript_not_loaded first """
         return _cached_hgvs_matcher(genome_build, None, True, False, True, retrieve_transcripts=False)
 
     @classmethod
@@ -279,6 +280,14 @@ class HGVSMatcher:
         """ Shared matcher - constructing one opens the genome fasta, so don't do it per record """
         return _cached_hgvs_matcher(genome_build, hgvs_converter_type, local_resolution, clingen_resolution,
                                     allow_alternative_transcript_version)
+
+    def raise_if_transcript_not_loaded(self, hgvs_string: str):
+        """ MissingTranscript for a transcript with no version in the build, without asking RefSeq / Ensembl if it's real """
+        accession = self.get_transcript_accession(hgvs_string)
+        if accession and get_refseq_type(accession) != "genomic":
+            transcript_id, _ = TranscriptVersion.get_transcript_id_and_version(accession)
+            if not TranscriptVersion.objects.filter(transcript_id=transcript_id, genome_build=self.genome_build).exists():
+                raise MissingTranscript(f"Transcript '{accession}' is not in our database for {self.genome_build}")
 
     def _clingen_get_variant_coordinate_matches_reference_and_normalized(self, hgvs_string: str, match_ref_allele=None) -> tuple[VariantCoordinate, bool, Union[HgvsOriginallyNormalized, bool]]:
         hgvs_name = self.create_hgvs_variant(hgvs_string)

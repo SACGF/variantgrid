@@ -13,11 +13,13 @@
             return data;
         }
 
+        {% if logged_in %}
         $(document).ready(function() {
             let tableDom = $('#vc-datatable').on('draw.dt', () => {
                 Flags.instance.init({userId: '{{user.id}}'});
             });
         });
+        {% endif %}
     </script>
 
     <div class="current-record-menu-item">
@@ -25,7 +27,7 @@
         {% if is_ontology %}
             <div class="text-small text-muted">viewing</div>
             <div><i class="fa-solid fa-circle main-icon mr-1" style="color:#bbb; font-size:8pt"></i><span class="text-monospace">{{ term.id }}</span></div>
-            <div style="font-size: 8pt">{{ term.name }}</div>
+            {% if not hide_name %}<div style="font-size: 8pt">{{ term.name }}</div>{% endif %}
         {% else %}
             <div class="text-small text-muted">viewing</div>
             <i class="fas fa-dna main-icon"></i><label>{{ term.name }}</label>
@@ -37,11 +39,14 @@
     </div>
 
     <div class="container" style="position:relative">
+        {% include "uicore/page/visitor_warnings.html" %}
         <div class="card">
             <div class="card-header">{{ term.id }} {% admin_link term %}</div>
             <div class="card-body">
                 {% labelled label="Name" %}
-                    {% if term_link %}
+                    {% if hide_name %}
+                        <span class="no-value">OMIM's licence doesn't let us show this without a login</span>
+                    {% elif term_link %}
                         <a href="{{ term_link }}">{{ term.name }}</a>
                     {% else %}
                         {{ term.name }}
@@ -58,6 +63,7 @@
                         The term might be new and not in this system yet, or it may have been referenced incorrectly by the third party.
                     {% endlabelled %}
                 {% endif %}
+                {% if not hide_name %}
                 {% labelled label="Definition" value_css="white-space:pre-wrap" %}{{ term.definition }}{% endlabelled %}
                 {% labelled label="Extra" %}
                     {% if term.extra %}
@@ -69,6 +75,7 @@
                 {% endif %}
                 {% if term.aliases %}
                     {% labelled label="Aliases" %}{% for alias in term.aliases %}{{ alias }}<br/>{% endfor %}{% endlabelled %}
+                {% endif %}
                 {% endif %}
                 {% labelled label="URL" %}
                     <a href="{{ term.external_url }}" class="hover-link" target="_blank">{{ term.external_url }}</a>
@@ -100,7 +107,7 @@
                                 <div class="mt-4">
                                     {% labelled label="<i class='fas fa-dna text-success'></i> Term Relationships" hint="chunky" %}
                                         {% if term_relationships.is_limited %}<i class="fas fa-info-circle text-info"></i> {{ term_relationships.limit_str }}<br/>{% endif %}
-                                        {% ontology_snake_table term_relationships term %}
+                                        {% ontology_snake_table term_relationships term logged_in=logged_in %}
                                     {% endlabelled %}
                                 </div>
                             </div>
@@ -118,11 +125,11 @@
                             <div id="gene-relationships" class="collapse show">
                                 <div class="mt-4">
                                     {% labelled label="<i class='fas fa-dna text-success'></i> Gene Relationships" hint="chunky" %}
-                                        <p class="text-info">Note that Panel App relationships are only retrieved as needed, and might not be represented
-                                        here yet.</p>
+                                        {% if logged_in %}<p class="text-info">Note that Panel App relationships are only retrieved as needed, and might not be represented
+                                        here yet.</p>{% endif %}
 
                                         {% if gene_relationships.is_limited %}<i class="fas fa-info-circle text-info"></i> {{ gene_relationships.limit_str }}<br/>{% endif %}
-                                        {% ontology_snake_table gene_relationships term %}
+                                        {% ontology_snake_table gene_relationships term logged_in=logged_in %}
                                         <hr/>
                                     {% endlabelled %}
                                 </div>
@@ -141,7 +148,7 @@
                             {% labelled label="<i class='fa-solid fa-arrows-left-right text-success'></i> Direct Relationships" hint="chunky" %}
                                 {% if regular_relationships %}
                                     {% if regular_relationships.is_limited %}<i class="fas fa-info-circle text-info"></i> {{ regular_relationships.limit_str }}<br/>{% endif %}
-                                    {% ontology_relationship_table regular_relationships term %}
+                                    {% ontology_relationship_table regular_relationships term logged_in=logged_in %}
                                 {% else %}
                                     <span class="no-value">This term has no direct relationship to another ontology term</span>
                                 {% endif %}
@@ -154,7 +161,7 @@
                                     {% labelled label="<i class='fas fa-sitemap text-success'></i> Parent Terms" hint="chunky" %}
                                         {% if parent_relationships %}
                                             {% if parent_relationships.is_limited %}<i class="fas fa-info-circle text-info"></i> {{ parent_relationships.limit_str }}<br/>{% endif %}
-                                            {% ontology_relationship_table parent_relationships term "Parent Term" %}
+                                            {% ontology_relationship_table parent_relationships term "Parent Term" logged_in=logged_in %}
                                         {% else %}
                                              <span class="no-value">This term has no parent terms</span>
                                         {% endif %}
@@ -167,7 +174,7 @@
                                     {% labelled label="<i class='fas fa-sitemap text-success'></i> Child Terms" hint="chunky" %}
                                         {% if child_relationships %}
                                             {% if child_relationships.is_limited %}<i class="fas fa-info-circle text-info"></i> {{ child_relationships.limit_str }}<br/>{% endif %}
-                                            {% ontology_relationship_table child_relationships term "Child Term" %}
+                                            {% ontology_relationship_table child_relationships term "Child Term" logged_in=logged_in %}
                                         {% else %}
                                             <span class="no-value">This term has no child terms</span>
                                         {% endif %}
@@ -181,7 +188,7 @@
         </div>
     </div>
 
-    {% if is_ontology %}
+    {% if is_ontology and logged_in %}
         <script>
         function classificationGroupingFilter(data) {
             data.ontology_term_id = {{ term.id | jsonify }};

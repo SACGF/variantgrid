@@ -166,7 +166,7 @@ class SearchAutoOpenGenomeBuildTestCase(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        cls.search_input = SearchInput(user=None, search_string="x",
+        cls.search_input = SearchInput(user=User(username="search_auto_open"), search_string="x",
                                        genome_build_preferred=GenomeBuild.get_name_or_alias("GRCh38"))
         cls.grch37 = GenomeBuild.get_name_or_alias("GRCh37")
 

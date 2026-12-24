@@ -19,8 +19,7 @@ from django.urls import reverse
 from annotation.canonical_annotation import get_canonical_transcript_annotation
 from annotation.models import VariantAnnotation
 from genes.hgvs import HGVSException, HGVSMatcher
-from genes.models import NoTranscript, TranscriptVersion
-from genes.transcripts_utils import get_refseq_type
+from genes.models import NoTranscript
 from snpdb.models import Allele, ClinGenAllele, GenomeBuild, Variant
 from snpdb.models.models_variant import VariantCoordinate
 from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
@@ -51,12 +50,7 @@ def builds_in_canonical_order() -> list[GenomeBuild]:
 def _hgvs_coordinate(genome_build: GenomeBuild, hgvs_string: str) -> Optional[VariantCoordinate]:
     matcher = HGVSMatcher.local_instance(genome_build)
     hgvs_string, _ = matcher.clean_hgvs(hgvs_string)
-    accession = matcher.get_transcript_accession(hgvs_string)
-    if accession and get_refseq_type(accession) != "genomic":
-        # The matcher asks RefSeq / Ensembl whether a transcript we don't have is real
-        transcript_id, _ = TranscriptVersion.get_transcript_id_and_version(accession)
-        if not TranscriptVersion.objects.filter(transcript_id=transcript_id, genome_build=genome_build).exists():
-            return None
+    matcher.raise_if_transcript_not_loaded(hgvs_string)
     return matcher.get_variant_coordinate(hgvs_string)
 
 

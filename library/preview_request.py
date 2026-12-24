@@ -20,7 +20,7 @@ from django.utils.safestring import SafeString
 
 from genes.enums import AnnotationConsortium
 from library.log_utils import report_message
-from library.request_context import get_current_user
+from library.request_context import get_current_user, is_visitor_request
 from library.utils import pretty_label
 from variantgrid.perm_path import get_visible_url_names
 
@@ -359,6 +359,8 @@ class PreviewData:
         if obj := self.obj:
             # TODO getting current user isn't great, maybe PreviewData should have a reference to the user
             user = get_current_user()
+            if is_visitor_request():
+                return []  # the extras count samples, tags, patients and classifications
             for caller, response in preview_extra_signal.send_robust(sender=obj.__class__, user=user, obj=obj):
                 if response:
                     if isinstance(response, Exception):

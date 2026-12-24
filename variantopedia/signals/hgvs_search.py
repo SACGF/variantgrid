@@ -49,6 +49,7 @@ from snpdb.variant_coordinate_search import get_results_from_variant_coordinate
 from variantopedia.signals.variant_search import (
     VARIANT_LABEL_NAMED_LEAD,
     VariantExtra,
+    get_search_hgvs_matcher,
     get_visible_variants,
     yield_no_results_for_variant_coordinate,
 )
@@ -207,7 +208,8 @@ def _hgvs_strings_for_variant_label(search_string: str, genome_build: GenomeBuil
     example=SearchExample(
         note="Provide a c. or g. HGVS",
         examples=["NM_001080463.1:c.5972T>A", "NM_000492.3(CFTR):c.1438G>T", "NC_000007.13:g.117199563G>T"]
-    )
+    ),
+    public=True,
 )
 def search_hgvs(search_input: SearchInputInstance) -> Iterable[SearchResult]:
     if NOT_HGVS_PREFIX_PATTERN.match(search_input.search_string):
@@ -241,7 +243,8 @@ def search_hgvs(search_input: SearchInputInstance) -> Iterable[SearchResult]:
             if search_input.user.is_superuser:
                 error_message = str(e)
             else:
-                report_exc_info()
+                if not search_input.is_visitor:  # crawlers would fill the error log
+                    report_exc_info()
                 # error_message = "Error resolving HGVS"
                 error_message = str(e)
                 # work has been done to improve the error messages
@@ -431,7 +434,7 @@ def _results_for_coordinate(hgvs_matcher: HGVSMatcher, hgvs_string: str, vc_deta
 
 
 def _search_hgvs(hgvs_string: str, user: User, genome_build: GenomeBuild, visible_variants: QuerySet, classify: bool = False) -> Iterable[Union[SearchResult, SearchMessageOverall]]:
-    hgvs_matcher = HGVSMatcher.instance(genome_build)
+    hgvs_matcher = get_search_hgvs_matcher(user, genome_build)
 
     # TODO, add genome build to more of the SearchMessages that are genome build specific
     original_hgvs_string = hgvs_string
@@ -442,6 +445,8 @@ def _search_hgvs(hgvs_string: str, user: User, genome_build: GenomeBuild, visibl
         hgvs_string = clean_hgvs_string
 
     try:
+        if not user.is_authenticated:
+            hgvs_matcher.raise_if_transcript_not_loaded(hgvs_string)
         vc_details, search_messages = _resolve_hgvs(hgvs_matcher, hgvs_string)
     except MissingTranscript:
         raise  # search_hgvs reports it against the build
