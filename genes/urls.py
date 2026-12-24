@@ -19,7 +19,7 @@ from genes.views.views_hotspot_graphs import (
     PublicRUNX1HotspotGraphView,
 )
 from library.django_utils.view_utils import public_fragment
-from snpdb.views.datatable_view import DatabaseTableView
+from snpdb.views.datatable_view import DatabaseTableView, VisitorDatabaseTableView
 from variantgrid.perm_path import path
 
 urlpatterns = [
@@ -75,7 +75,7 @@ urlpatterns = [
          DatabaseTableView.as_view(column_class=GeneSymbolVariantsGrid),
          name='gene_symbol_variants_grid'),
     path('public/gene/grid/<gene_symbol>/<genome_build_name>/',
-         public_fragment("gene")(DatabaseTableView.as_view(column_class=PublicGeneSymbolVariantsColumns)),
+         public_fragment("gene")(VisitorDatabaseTableView.as_view(column_class=PublicGeneSymbolVariantsColumns)),
          name='public_gene_symbol_variants_grid'),
 
     path('gene_lists/datatable/', DatabaseTableView.as_view(column_class=GeneListColumns),

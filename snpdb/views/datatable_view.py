@@ -27,6 +27,7 @@ from django.db.models import CharField, Expression, F, OrderBy, Q, QuerySet, Val
 from django.db.models.functions import Concat
 from django.http import Http404, HttpRequest, QueryDict, StreamingHttpResponse
 from django.urls import reverse
+from django.utils.decorators import method_decorator
 from django.utils.html import conditional_escape, escape
 from kombu.utils import json
 
@@ -36,6 +37,7 @@ from library.django_utils.filter_rules import filter_operations_json, parse_filt
 from library.django_utils.grid_export import csv_streaming_response, grid_export_csv
 from library.django_utils.guardian_permissions_mixin import GuardianPermissionsMixin
 from library.django_utils.major_operation import MajorOperationViewMixin
+from library.django_utils.shared_page_cache import visitor_page_cache
 from library.log_utils import report_exc_info
 from library.utils import JsonDataType, JsonObjType, full_class_name, nice_class_name, pretty_label
 from snpdb.models import AvatarDetails, UserGridConfig
@@ -1150,3 +1152,15 @@ class DatabaseTableView(Generic[DC], MajorOperationViewMixin, JSONResponseView):
             return datatable_response(self.config, draw=self._querydict.get('draw'))
         except Exception as e:
             return self.handle_exception(e)
+
+
+@method_decorator(visitor_page_cache(), name="dispatch")
+class VisitorDatabaseTableView(DatabaseTableView):
+    """ Serves a public page's grid (@see VisitorDatatableMixin) to visitors from one cache entry per URL. Its config
+        sets cache_stable_params, or each request's draw counter and timestamp make its URL unique """
+
+    def get_json_response(self, content, **httpresponse_kwargs):
+        response = super().get_json_response(content, **httpresponse_kwargs)
+        for header in ("Cache-Control", "Expires"):  # set to never cache, visitor_page_cache sets its own
+            del response[header]
+        return response

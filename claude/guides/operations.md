@@ -273,7 +273,7 @@ Requests without a login are limited in two places (#3041); a logged-in user and
   with `variantgrid/static_files/default_static/error_pages/429.html`, which offers sign-in. The rates, bursts and zone
   sizes are per-deployment numbers in that file, not settings. `proxy_cache public_pages` stores only cookieless GETs
   whose response sends `Cache-Control: max-age` (or `Expires`) and no `Set-Cookie`, so Django opts a page in: the public
-  gene, variant and allele pages do, through `library/django_utils/shared_page_cache.py:visitor_page_cache`.
+  gene, variant and allele pages and the gene page's variants table do, through `library/django_utils/shared_page_cache.py:visitor_page_cache`.
 
 ## Testing pipeline
 
