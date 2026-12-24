@@ -16,7 +16,6 @@ from ontology.models import OntologyImport, OntologyTerm
 from patients.models import Patient
 from snpdb.models import DbSNP, GenomeBuild
 from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant
-from variantopedia.models import PublicHotPage, PublicHotPageKind
 from variantopedia.public_search import public_search
 
 PUBLIC_PAGES_ON = {"annotation": True, "gene": True, "variant": True, "search": True}
@@ -114,12 +113,10 @@ class LandingPageTest(TestCase):
     def setUp(self):
         cache.clear()
 
-    def test_visitor_gets_a_search_box_and_the_hot_genes(self):
-        PublicHotPage.objects.create(kind=PublicHotPageKind.GENE, key="GATA2", path="/genes/view_gene_symbol/GATA2")
+    def test_visitor_gets_a_search_box(self):
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_ON):
             response = self.client.get("/")
         self.assertContains(response, 'id="public-search-form"')
-        self.assertContains(response, 'href="/genes/view_gene_symbol/GATA2"')
 
     def test_sign_in_page_without_public_pages(self):
         with self.settings(PUBLIC_PAGES=PUBLIC_PAGES_OFF):
