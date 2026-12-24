@@ -1,12 +1,12 @@
 {% extends "uicore/page/base.html" %}
 {% comment %} The front page for a visitor without a login, on a deployment with public pages (#3044) {% endcomment %}
 {% load static %}
-{% block navbar_search %}{% if not show_search %}{{ block.super }}{% endif %}{% endblock %}
+{% block navbar_search %}{% if not show_public_search %}{{ block.super }}{% endif %}{% endblock %}
 {% block content %}
 <div class="container">
     <h1>{{ site_name }}</h1>
     <p class="lead">{{ site_description }}</p>
-    {% if show_search %}
+    {% if show_public_search %}
         {% include "variantopedia/public_search_form.html" %}
     {% endif %}
 
@@ -17,7 +17,7 @@
 
     <h4 class="mt-4">About</h4>
     <ul>
-        {% if show_search %}<li>To cite a gene or variant, use the text in "Cite this page" at the bottom of its page.</li>{% endif %}
+        {% if show_public_search %}<li>To cite a gene or variant, use the text in "Cite this page" at the bottom of its page.</li>{% endif %}
         <li>To cite {{ site_name }} itself, use {{ request.scheme }}://{{ request.get_host }}/ or, for the software, <a class="hover-link" href="https://github.com/SACGF/variantgrid">github.com/SACGF/variantgrid</a>.</li>
         {% if show_data_sources %}<li><a class="hover-link" href="{% url 'view_annotation_descriptions' %}">Where the annotation comes from</a></li>{% endif %}
         <li><a class="hover-link" href="{% url 'credits' %}">Credits and licences</a></li>

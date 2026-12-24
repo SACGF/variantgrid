@@ -94,7 +94,7 @@ def _landing_page(request):
         "examples": EXAMPLES,
         "registration_open": getattr(settings, "REGISTRATION_OPEN", False),
         "show_data_sources": settings.PUBLIC_PAGES["annotation"],
-        "show_search": settings.PUBLIC_PAGES["search"],
+        "show_public_search": settings.PUBLIC_PAGES["search"],
     }
     return render(request, "landing.html", context)
 
