@@ -42,10 +42,7 @@ from snpdb.forms import KeycloakUserForm
 from snpdb.keycloak import Keycloak, KeycloakError, KeycloakNewUser
 from snpdb.models import UserSettings
 from snpdb.models.models_lab_request import is_per_user_lab_pattern
-from variantopedia.public_hot_set import hot_genes
 from variantopedia.public_search import EXAMPLES
-
-LANDING_PAGE_GENES = 24
 
 
 class OneStepRegistrationView(SimpleRegistrationView):
@@ -95,10 +92,9 @@ def _landing_page(request):
     """ The front page for a visitor without a login, where there are public pages for them to see (#3044) """
     context = {
         "examples": EXAMPLES,
-        "hot_genes": hot_genes()[:LANDING_PAGE_GENES],
         "registration_open": getattr(settings, "REGISTRATION_OPEN", False),
         "show_data_sources": settings.PUBLIC_PAGES["annotation"],
-        "show_search": settings.PUBLIC_PAGES["search"],
+        "show_public_search": settings.PUBLIC_PAGES["search"],
     }
     return render(request, "landing.html", context)
 

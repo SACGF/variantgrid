@@ -172,6 +172,7 @@
                     <div id="debug-hostname" style="width: 250px; overflow: hidden; font-size: 8pt; align-content: center">Host: {{ hostname }}</div>
                 {% endif %}
 
+                {% block navbar_search %}
                 <!-- fixme make input and button small, only managed to get the input small -->
                 <form class="form-inline input-group input-group-sm mt-1" id="navbar-search-form" method="get" action="{% url 'search' %}">
                     <input id="navbar-search-input" type="text" class="form-control" name="search" placeholder="Search..." aria-label="Search" aria-describedby="basic-addon2">
@@ -179,6 +180,7 @@
                         <button id="navbar-search-button" class="btn btn-sm btn-outline-secondary" type="submit">Go</button>
                     </div>
                 </form>
+                {% endblock navbar_search %}
                 <div id="navbar-user"></div>
             </div>
         </div>
