@@ -1,6 +1,7 @@
 {% extends "uicore/page/base.html" %}
 {% comment %} The front page for a visitor without a login, on a deployment with public pages (#3044) {% endcomment %}
 {% load static %}
+{% block navbar_search %}{% if not show_search %}{{ block.super }}{% endif %}{% endblock %}
 {% block content %}
 <div class="container">
     <h1>{{ site_name }}</h1>
