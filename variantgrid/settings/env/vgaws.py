@@ -115,6 +115,14 @@ INSTALLED_APPS += SOCIAL_LOGIN_APPS
 MIDDLEWARE = (*MIDDLEWARE[:-1], SOCIAL_LOGIN_MIDDLEWARE, MIDDLEWARE[-1])  # axes stays last
 AUTHENTICATION_BACKENDS += (SOCIAL_LOGIN_AUTHENTICATION_BACKEND,)
 
+# Pages shown without a login (#1360)
+PUBLIC_PAGES = {
+    "annotation": True,
+    "gene": True,
+    "variant": True,
+    "search": True,
+}
+
 SOMALIER["enabled"] = True
 # Somalier reference/1k data + binary moved off slow EFS to local disk - the ancestry step
 # reads ~2500 small 1kg-somalier/*.somalier files per run, which stalls badly on EFS.
