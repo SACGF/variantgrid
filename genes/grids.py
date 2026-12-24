@@ -8,6 +8,7 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import (
     Case,
     Count,
+    F,
     IntegerField,
     OuterRef,
     QuerySet,
@@ -286,6 +287,8 @@ class PublicGeneSymbolVariantsColumns(VisitorDatatableMixin, DatatableConfig[Var
     """ The variants of a gene a visitor without a login sees (#1360): those in ClinVar or publicly classified. Its
         columns are fixed and every source's terms allow showing them (annotation/source_terms.py). It has no filter
         builder, tags or sample counts, which could be used to find out about variants it doesn't list """
+    page_pks_first = True
+    cache_stable_params = True
 
     def __init__(self, request: HttpRequest):
         super().__init__(request)
@@ -294,7 +297,7 @@ class PublicGeneSymbolVariantsColumns(VisitorDatatableMixin, DatatableConfig[Var
         self.annotation_version = AnnotationVersion.latest(self.genome_build)
         self.rich_columns = [
             RichColumn(key="id", label="Variant", renderer=self.render_variant, client_renderer="TableFormat.linkUrl",
-                       orderable=True, sort_keys=["locus__position"], default_sort=SortOrder.ASC,
+                       orderable=True, sort_keys=["unindexed_position"], default_sort=SortOrder.ASC,
                        extra_columns=["locus__contig__name", "locus__position", "locus__ref__seq", "alt__seq",
                                       "svlen"]),
             RichColumn(key="variantannotation__hgvs_c", label="c.HGVS", orderable=True),
@@ -329,6 +332,9 @@ class PublicGeneSymbolVariantsColumns(VisitorDatatableMixin, DatatableConfig[Var
 
     def get_initial_queryset(self) -> QuerySet[Variant]:
         genes_qs = get_variant_queryset_for_gene_symbol(self.gene_symbol, self.annotation_version)
+        # An expression, so Postgres sorts the gene's variants rather than walking the position index from the start of
+        # the genome until it reaches the gene, which it otherwise picks for a gene with many variants (#3099)
+        genes_qs = genes_qs.annotate(unindexed_position=F("locus__position") + 0)
         return public_gene_variants(genes_qs, self.annotation_version)
 
 

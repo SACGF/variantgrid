@@ -179,6 +179,28 @@ class PublicPagesTest(TestCase):
                     for variant in (self.clinvar_variant, self.shared_variant)}
         self.assertEqual(expected, {row["id"]["url"] for row in rows})
 
+    def test_gene_variants_are_paged_in_position_order(self):
+        kwargs = {"gene_symbol": self.gene_symbol.pk, "genome_build_name": self.grch37.name}
+        first, second = sorted((self.clinvar_variant, self.shared_variant), key=lambda v: v.locus.position)
+        for direction, variants in (("asc", [first, second]), ("desc", [second, first])):
+            for start, variant in enumerate(variants):
+                with self.subTest(direction=direction, start=start):
+                    rows = self._grid_rows("public_gene_symbol_variants_grid",
+                                           {"start": start, "length": 1, "order[0][column]": 0,
+                                            "order[0][dir]": direction}, **kwargs)
+                    self.assertEqual([variant.pk], [int(row["id"]["url"].split("/")[-2]) for row in rows])
+
+    def test_gene_variants_are_cached_for_visitors(self):
+        url = reverse("public_gene_symbol_variants_grid", kwargs={"gene_symbol": self.gene_symbol.pk,
+                                                                  "genome_build_name": self.grch37.name})
+        response = self.client.get(url)
+        self.assertIn("max-age=3600", response["Cache-Control"])
+        self.assertNotIn("no-store", response["Cache-Control"])
+        with CaptureQueriesContext(connection) as queries:
+            cached = self.client.get(url)
+        self.assertEqual(response.json(), cached.json())
+        self.assertFalse([q["sql"] for q in queries if "snpdb_variant" in q["sql"]])
+
     def test_logged_in_user_is_not_served_the_visitors_page(self):
         url = reverse("view_variant", kwargs={"variant_id": self.shared_variant.pk})
         self.client.get(url)
