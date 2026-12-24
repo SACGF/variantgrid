@@ -433,6 +433,12 @@ a .c-hgvs-body {
 
 }
 
+// As wide as its text, for wording longer than our own labels
+.c-pill-text {
+	width: auto;
+	padding: 2px 8px;
+}
+
 // master branch had this in a .c-pill, .node-chip, .cs-chip wrapper
 // but somatic branch removed the scs prefix to just be cs as well for simplicity
 

@@ -904,6 +904,15 @@ TableFormat.linkUrl = (data, type, row) => {
     return aDom.prop('outerHTML');
 };
 
+// data: {text, level: B / LB / VUS / LP / P, or null for a grey pill}
+TableFormat.classificationPill = (data) => {
+    if (!data) {
+        return '<span class="no-value">-</span>';
+    }
+    const cssLevel = (data.level || 'none').toLowerCase();
+    return $('<span>', {class: `c-pill c-pill-text cs-${cssLevel}`, text: data.text}).prop('outerHTML');
+};
+
 // A link cell the server flagged read_only - the user can view the row but not write it
 TableFormat.readOnlyIcon = () => $('<i>', {class: 'fa-regular fa-eye text-muted ml-1', title: 'Read only'});
 

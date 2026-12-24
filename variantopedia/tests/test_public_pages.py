@@ -179,6 +179,19 @@ class PublicPagesTest(TestCase):
                     for variant in (self.clinvar_variant, self.shared_variant)}
         self.assertEqual(expected, {row["id"]["url"] for row in rows})
 
+    def test_gene_variants_clinvar_level_is_not_a_conflicting_records_highest_submission(self):
+        kwargs = {"gene_symbol": self.gene_symbol.pk, "genome_build_name": self.grch37.name}
+        for clinical_significance, level in (("Likely_pathogenic", "LP"),
+                                             ("Conflicting_classifications_of_pathogenicity", None)):
+            with self.subTest(clinical_significance=clinical_significance):
+                cache.clear()
+                ClinVar.objects.filter(variant=self.clinvar_variant).update(
+                    clinical_significance=clinical_significance, highest_pathogenicity=4)
+                rows = self._grid_rows("public_gene_symbol_variants_grid", {}, **kwargs)
+                levels = [row["clinvar__clinical_significance"]["level"] for row in rows
+                          if row["clinvar__clinical_significance"]]
+                self.assertEqual([level], levels)
+
     def test_gene_variants_are_paged_in_position_order(self):
         kwargs = {"gene_symbol": self.gene_symbol.pk, "genome_build_name": self.grch37.name}
         first, second = sorted((self.clinvar_variant, self.shared_variant), key=lambda v: v.locus.position)
