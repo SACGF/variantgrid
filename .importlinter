@@ -29,6 +29,7 @@ root_packages =
     user_messages
     variantgrid
     variantopedia
+    vcauth
 exclude_type_checking_imports = True
 
 [importlinter:contract:library-is-a-base-layer]
@@ -61,6 +62,7 @@ forbidden_modules =
     user_messages
     variantgrid
     variantopedia
+    vcauth
 ignore_imports =
     ; manage.py vg: introspection over every app, run from scripts/vg without Django where it can be
     library.vg.** -> **

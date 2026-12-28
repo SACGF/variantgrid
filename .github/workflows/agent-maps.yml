@@ -7,7 +7,8 @@ name: Agent maps
 # next works in that app to fix, not a reason to redden a build. It needs Django importable but no
 # database, so it runs on every push - including the docs-only pushes that django-tests.yml skips.
 # The import checks are gates: `lint-imports` holds the contracts in .importlinter and `vg imports cycles`
-# fails on any cycle among module-load imports. Pylint errors (E-class only) are reported like the citations:
+# fails on any cycle among module-load imports. `vg imports packages` fails on a Python folder with no __init__.py,
+# which lint-imports would skip without saying so. Pylint errors (E-class only) are reported like the citations:
 # a warning annotation on each line and the count in the job summary, failing only if pylint itself can't run.
 # Ruff findings are reported the same way: the per-rule statistics in the job summary, annotations only for the
 # pyflakes (F) and bugbear (B) families, since GitHub shows at most ten per step - never a failure.
@@ -60,6 +61,9 @@ jobs:
       - name: Check doc citations resolve
         continue-on-error: true
         run: .venv/bin/python scripts/vg docs check
+
+      - name: Check every Python folder is a package
+        run: .venv/bin/python scripts/vg imports packages
 
       - name: Check import contracts
         run: uvx --from import-linter lint-imports --config .importlinter

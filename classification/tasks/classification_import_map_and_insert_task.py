@@ -9,10 +9,10 @@ import ijson
 from celery import Task
 from django.conf import settings
 
+from classification.classification_inserter import BulkClassificationInserter
 from classification.enums import SubmissionSource, UploadedClassificationsUnmappedStatus
 from classification.models import UploadedClassificationsUnmapped
 from classification.models.classification_import_run import ClassificationImportRun
-from classification.models.classification_inserter import BulkClassificationInserter
 from eventlog.notifications import NotificationBuilder
 from library.log_utils import report_message
 from library.utils import batch_iterator, pretty_label

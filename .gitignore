@@ -29,6 +29,7 @@ csv-editor.xml
 #ignore developers env settings, but keep the template they copy
 /variantgrid/settings/env_developers/*
 !/variantgrid/settings/env_developers/_settings_template.py
+!/variantgrid/settings/env_developers/__init__.py
 
 # Installer logs
 pip-log.txt

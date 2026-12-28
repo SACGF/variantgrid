@@ -10,7 +10,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 # Directories under the repo root that are never source, even if they grow a .py file
-_NOT_PACKAGES = {"claude", "config", "data", "media_root", "paper", "scripts", "test_data", "node_modules"}
+NOT_PACKAGES = {"claude", "config", "data", "media_root", "paper", "scripts", "test_data", "node_modules"}
 _PACKAGE_MARKERS = ("__init__.py", "apps.py", "urls.py", "models.py", "models")
 
 
@@ -19,7 +19,7 @@ def first_party_packages() -> tuple[str, ...]:
     """ Top-level importable packages in this repo (Django apps plus library/ and variantgrid/) """
     packages = []
     for entry in sorted(REPO_ROOT.iterdir()):
-        if not entry.is_dir() or entry.name.startswith(".") or entry.name in _NOT_PACKAGES:
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name in NOT_PACKAGES:
             continue
         if any((entry / marker).exists() for marker in _PACKAGE_MARKERS):
             packages.append(entry.name)

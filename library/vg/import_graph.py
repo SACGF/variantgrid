@@ -2,7 +2,8 @@
 First-party import graph built from the AST, without importing anything. Used by test selection
 (which test modules transitively import a changed module), by `vg map` to rank fan-in, and by
 `vg imports cycles`, which fails on any cycle among the imports that run at module load - including the
-package __init__ files Python runs before a submodule.
+package __init__ files Python runs before a submodule. `vg imports packages` fails on a folder of Python files
+with no __init__.py, which import-linter leaves out of its contracts without saying so.
 
 `from a.b import c` resolves to the module `a.b.c` when that module exists, otherwise to `a.b` (c is a
 symbol). Relative imports are resolved against the importing package. Third-party imports are dropped.
@@ -13,10 +14,11 @@ Parsing ~2,500 modules takes a few seconds, so each file's raw import statements
 import ast
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from library.vg.repo import REPO_ROOT, first_party_packages, iter_python_files
+from library.vg.repo import NOT_PACKAGES, REPO_ROOT, first_party_packages, git, iter_python_files
 
 CACHE_FILE = REPO_ROOT / ".vg_cache" / "imports.json"
 
@@ -258,3 +260,25 @@ def render_cycles(graph: ImportGraph, cycles: list[list[str]]) -> str:
             for target in sorted(graph.imports.get(module, ()) & members):
                 lines.append(f"  {module} -> {target}")
     return "\n".join(lines)
+
+
+def source_python_files() -> list[str]:
+    """ Repo-relative .py files in every top-level source folder, whether or not it is a package yet. Committed or
+        new, but not gitignored ones or another repo checked out here """
+    paths = git("ls-files", "--cached", "--others", "--exclude-standard", "*.py").splitlines()
+    return [path for path in paths if "/" in path and not path.startswith(".")
+            and path.split("/")[0] not in NOT_PACKAGES and (REPO_ROOT / path).exists()]
+
+
+def folders_without_init(python_files: Iterable[str]) -> list[str]:
+    """ Folders holding any of these files, at any depth, that have no __init__.py among them """
+    paths = {PurePosixPath(path) for path in python_files}
+    folders = {folder for path in paths for folder in path.parents if folder.name}
+    return sorted(str(folder) for folder in folders if folder / "__init__.py" not in paths)
+
+
+def render_folders_without_init(folders: list[str]) -> str:
+    if not folders:
+        return "Every folder of Python files has an __init__.py."
+    return "\n".join([f"{len(folders)} folder(s) of Python files have no __init__.py, so import-linter doesn't read "
+                      "them. Add an empty one to each:", *(f"  {folder}/__init__.py" for folder in folders)])

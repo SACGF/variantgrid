@@ -180,7 +180,7 @@ def variant_matching_dry_run(queryset: QuerySet[ImportedAlleleInfo]):
 
 def reattempt_variant_matching(user: User, queryset: QuerySet[ImportedAlleleInfo], clear_existing: bool = False):
     """ @:returns the number of records queued for matching """
-    from classification.models.variant_resolver import VariantResolver
+    from classification.variant_resolver import VariantResolver
     qs: QuerySet[ImportedAlleleInfo] = queryset.order_by('imported_genome_build_patch_version')
     variant_matcher = VariantResolver(user=user)
     with ClassificationImportRun.running("admin-variant-rematch") as import_run:

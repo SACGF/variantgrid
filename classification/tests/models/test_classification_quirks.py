@@ -1,10 +1,10 @@
 from django.test import TestCase
 
+from classification.classification_inserter import BulkClassificationInserter
 from classification.enums import CriteriaEvaluation, SpecialEKeys, SubmissionSource, ValidationCode
 from classification.models import EvidenceKeyMap, VCDataDict
 from classification.models.classification import Classification
 from classification.models.classification_import_run import ClassificationImportRun
-from classification.models.classification_inserter import BulkClassificationInserter
 from classification.tests.models.test_utils import ClassificationTestUtils
 
 

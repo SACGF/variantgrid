@@ -517,10 +517,6 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
 
         return FlagPermissionLevel.NO_PERM
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.requires_auto_population = False
-
     # Here to make this interchangeable with a ClassificationRef
     @property
     def record(self):
@@ -1020,14 +1016,6 @@ class Classification(GuardianPermissionsMixin, FlagsMixin, EvidenceMixin, TimeSt
             else:
                 patch_response.append_warning(code="no_patch", message="No changes detected to patch")
                 # don't save if we haven't changed any values
-
-        if self.requires_auto_population:
-            self.requires_auto_population = False
-            from classification.autopopulate_evidence_keys.autopopulate_evidence_keys import (
-                classification_auto_populate_fields,
-            )
-            genome_build = self.get_genome_build()
-            patch_response += classification_auto_populate_fields(self, genome_build, save=save)
 
         return patch_response
 

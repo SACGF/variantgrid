@@ -13,14 +13,14 @@ Start with:
   Matching runs before VEP annotates a new variant, so a completed VEP annotation run of the latest version recomputes the non-VEP rows on its range lock's variants (`classification/signals/classification_hooks_p_hgvs.py`, #2421).
   Pages and grids show it, never the `p_hgvs` evidence, by passing it to `HGVSDisplay(p_hgvs=...)` from the same build as the c.HGVS; the imported allele info (its allele page box, resolution details modal and grid) shows c.HGVS only, as it describes the variant (#2952); `to_json` and the `p_hgvs` template tag put it inline after the c. nomen, short with the full form as tooltip, gated on `CLASSIFICATION_GRID_SHOW_PHGVS` (#19).
 - models/clinical_context_models.py + models/discordance_models.py — ClinicalContext, DiscordanceStatus, DiscordanceReport.
-- models/classification_inserter.py — BulkClassificationInserter, the one write path shared by the API, file imports and sync.
+- classification_inserter.py — BulkClassificationInserter, the one write path shared by the API, file imports and sync.
 - sample_reassignment.py — the one way a record changes sample (lab heads, the Change button on the form's summary Sample row): re-points `Classification.sample` and re-populates the sample-derived evidence keys.
 Patterns here:
 - Evidence is JSON keyed by EvidenceKey.key; each value is a blob of value/note/explain/db_refs/validation
   (models/evidence_key.py:VCBlobDict). Read it with models/evidence_mixin.py:EvidenceMixin.get and name keys via
   enums/classification_enums.py:SpecialEKeys rather than string literals.
 - Change evidence only through models/classification.py:Classification.patch_value (or Classification.create_with_response /
-  models/classification_inserter.py:BulkClassificationInserter.insert): it validates, honours per-field immutability by
+  classification_inserter.py:BulkClassificationInserter.insert): it validates, honours per-field immutability by
   SubmissionSource, refreshes the cached clinical_significance / allele_origin_bucket and writes the ClassificationModification.
   Never assign into Classification.evidence directly.
 - Publish via Classification.publish_latest, which calls models/classification.py:ClassificationModification.publish: flips
@@ -199,7 +199,7 @@ Gotchas:
   nothing has to be pre-registered beyond that. claude/research/classifications.md has the table of written forms.
 - With `VARIANT_GENE_LEVEL_ENABLED` off (Shariant), `genes/gene_level_strings.py:looks_gene_level` is always False, so
   'BCR::ABL1' takes the HGVS path and fails as an HGVS - `cant_resolve_to_variant_coordinate`, never `gene_level_unresolved`.
-- Shariant records arrive through the API (`models/classification_inserter.py:BulkClassificationInserter`), already curated
+- Shariant records arrive through the API (`classification_inserter.py:BulkClassificationInserter`), already curated
   elsewhere: every lab there is external, and the curating system is the source of truth. Creating a classification
   on Shariant from a variant works, but is an admin feature for making test data, not something labs do - so a change
   to web creation alone is no reason for a Shariant backport. A data fix (a one-off command,
