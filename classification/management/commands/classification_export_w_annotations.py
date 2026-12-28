@@ -56,12 +56,12 @@ class Command(BaseCommand):
 
             annotation_version = AnnotationVersion.latest(genome_build)
             last_variant: Optional[Variant] = None
-            status = "unresolved"
             count = 0
             for c in Classification.objects.filter(withdrawn=False, allele_info__isnull=False).select_related("lab", "allele_info").order_by('allele_info__allele').iterator():
                 count += 1
                 if count % 100 == 0:
                     print(f"Processed {count}")
+                status = "unresolved"
                 variant_annotation_cells = [None] * 4
                 gnomad_cells = [None] * 4
                 transcript_annotations_cells = [None] * len(transcript_annotation_keys)
