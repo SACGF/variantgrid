@@ -1,5 +1,8 @@
 const CitationsManager = (function() {
 
+    // The IDs go in the URL, and gunicorn refuses a request line over 4094 characters (#3108)
+    const MAX_IDS_PER_REQUEST = 100;
+
     function Deferred() {
         const self = this;
         this.promise = new Promise(function(resolve, reject) {
@@ -32,6 +35,15 @@ const CitationsManager = (function() {
         requestData() {
             const loadIds = Object.keys(this.citationsToLoad);
             this.citationsToLoad = {};
+            this.requestInBatches(loadIds);
+        },
+
+        // One batch at a time, as NCBI limits how often the server can ask it for citations we don't have
+        requestInBatches(citationIds) {
+            if (!citationIds.length) {
+                return;
+            }
+            const loadIds = citationIds.slice(0, MAX_IDS_PER_REQUEST);
             $.ajax({
                 headers: {
                     'Accept' : 'application/json',
@@ -42,6 +54,7 @@ const CitationsManager = (function() {
                 type: 'GET',
                 error: (call, status, text) => {
                     console.log(text);
+                    this.resolveNotLoaded(loadIds);
                 },
                 success: (record) => {
                     const requestedIds = {};
@@ -57,16 +70,16 @@ const CitationsManager = (function() {
                             }
                         }
                     }
-                    for (const remainingId of Object.keys(requestedIds)) {
-                        const deferred = this.citationToDeferred[remainingId];
-                        if (deferred) {
-                            deferred.resolve({
-                                "title": `Could not load ${remainingId}`
-                            });
-                        }
-                    }
-                }
+                    this.resolveNotLoaded(Object.keys(requestedIds));
+                },
+                complete: () => this.requestInBatches(citationIds.slice(MAX_IDS_PER_REQUEST))
             });
+        },
+
+        resolveNotLoaded(citationIds) {
+            for (const citationId of citationIds) {
+                this.citationToDeferred[citationId].resolve({id: citationId, error: 'Could not load citation'});
+            }
         },
 
         // debounceRequestData: debounce(this.requestData),
