@@ -11,7 +11,7 @@ from django.urls import Resolver404, resolve
 
 from eventlog.enums import IntegrationActivityStatus
 from eventlog.models import API_KEY_PREFIX, ApiRequestLog, IntegrationActivity, ViewEvent
-from eventlog.public_usage import is_crawler
+from eventlog.public_usage import is_automated
 from library.django_utils.change_tracking import ChangeCollector, collect_changes
 from library.integration_status import IntegrationDirection
 from oidc_auth.session_refresh import VariantGridSessionRefresh
@@ -128,7 +128,7 @@ class PublicPageViewsMiddleware(PageViewsMiddleware):
             return
         if request.user.is_authenticated or VariantGridSessionRefresh.is_ajax(request):
             return
-        if is_crawler(request.headers.get("User-Agent")):
+        if is_automated(request.headers.get("User-Agent")):
             return
         request.view_event = _new_view_event(request, view_kwargs, None)
 

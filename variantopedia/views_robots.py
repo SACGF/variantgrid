@@ -1,7 +1,9 @@
 """
 robots.txt and sitemap.xml, generated from the public pages hot set (#3040, variantopedia/public_hot_set.py) on a
-deployment with public pages. Without them robots.txt is the static file and there is no sitemap.
+deployment with public pages. Without them robots.txt is the static file and there is no sitemap. With
+settings.PUBLIC_PAGES_ALLOW_CRAWLERS off robots.txt disallows everything, and there is no sitemap either.
 """
+from django.conf import settings
 from django.contrib.auth.decorators import login_not_required
 from django.http import Http404, HttpResponse
 from django.shortcuts import render
@@ -22,8 +24,8 @@ def view_robots_txt(request):
 @login_not_required
 @require_GET
 def view_sitemap_xml(request):
-    if not public_pages_enabled():
-        raise Http404("No public pages")
+    if not (public_pages_enabled() and settings.PUBLIC_PAGES_ALLOW_CRAWLERS):
+        raise Http404("No public pages for crawlers")
     context = {
         "urls": [request.build_absolute_uri(path) for path in sitemap_paths()],
         "lastmod": sitemap_lastmod(),

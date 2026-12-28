@@ -1,3 +1,4 @@
+import re
 from unittest import mock
 
 from django.http import HttpResponse
@@ -16,6 +17,14 @@ from variantopedia.public_hot_set import static_robots_txt, update_public_hot_se
 
 PUBLIC_PAGES_OFF = {"annotation": False, "gene": False, "variant": False, "ontology": False, "search": False}
 GENE_PAGES_ON = {**PUBLIC_PAGES_OFF, "gene": True}
+CLOUDFLARE_ROBOTS = "User-agent: *\nAllow: /\n"
+
+
+def _may_crawl(robots: str, path: str) -> bool:
+    """ RFC 9309, for a file whose groups are all for "*": the longest matching rule wins, and Allow wins a tie """
+    matches = [(len(rule), kind == "Allow") for kind, rule in re.findall(r"^(Allow|Disallow): (\S+)$", robots, re.M)
+               if re.match(re.escape(rule).replace(r"\*", ".*").replace(r"\$", "$"), path)]
+    return max(matches, default=(0, True))[1]
 
 
 @public_page("gene")
@@ -23,6 +32,7 @@ def _gene_view(_request, gene_symbol):
     return HttpResponse("gene page")
 
 
+@override_settings(PUBLIC_PAGES_ALLOW_CRAWLERS=True)
 @mock.patch("variantopedia.public_hot_set.HOT_GENES", 1)
 class PublicHotSetTest(TestCase):
 
@@ -66,6 +76,31 @@ class PublicHotSetTest(TestCase):
         sitemap = self.client.get("/sitemap.xml").content.decode()
         self.assertIn("/genes/view_gene_symbol/HOTCLINVAR</loc>", sitemap)
         self.assertNotIn("HOTLESS", sitemap)
+
+    def test_crawlers_kept_to_the_hot_set_behind_cloudflare(self):
+        self._count_clinvar(HOTCLINVAR=3)
+        with self.settings(PUBLIC_PAGES=GENE_PAGES_ON):
+            update_public_hot_set()
+            robots = CLOUDFLARE_ROBOTS + self.client.get("/robots.txt").content.decode()
+        for path, allowed in (("/", True), ("/genes/view_gene_symbol/HOTCLINVAR", True),
+                              ("/genes/view_gene_symbol/HOTLESS", False), ("/variantopedia/view_variant/1", False)):
+            with self.subTest(path=path):
+                self.assertEqual(_may_crawl(robots, path), allowed)
+        self.assertFalse(_may_crawl(CLOUDFLARE_ROBOTS + static_robots_txt(), "/genes/view_gene_symbol/HOTCLINVAR"))
+
+    @override_settings(PUBLIC_PAGES=GENE_PAGES_ON, PUBLIC_PAGES_ALLOW_CRAWLERS=False)
+    def test_crawlers_shut_out(self):
+        self._count_clinvar(HOTCLINVAR=3)
+        update_public_hot_set()
+        hot_page = "/genes/view_gene_symbol/HOTCLINVAR"
+        self.assertFalse(_may_crawl(CLOUDFLARE_ROBOTS + self.client.get("/robots.txt").content.decode(), hot_page))
+        self.assertEqual(self.client.get("/sitemap.xml").status_code, 404)
+
+        def status(user_agent: str) -> int:
+            return self.client.get(hot_page, headers={"User-Agent": user_agent}).status_code
+
+        self.assertEqual(status("Mozilla/5.0 Chrome/159.0.0.0 (compatible; meta-webindexer/1.1)"), 403)
+        self.assertEqual(status("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/159.0.0.0 Safari/537.36"), 200)
 
     @override_settings(PUBLIC_PAGES=GENE_PAGES_ON)
     def test_an_outranked_gene_is_replaced(self):

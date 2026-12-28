@@ -202,6 +202,11 @@ def sitemap_lastmod():
     return AnnotationVersion.objects.aggregate(lastmod=Max("annotation_date"))["lastmod"]
 
 
+# A crawler merges every "User-agent: *" group, and Cloudflare can add one of its own with "Allow: /". The longest match
+# wins and Allow wins a tie, so "/*" is what outranks it. "/" is for crawlers that don't know wildcards
+DISALLOW_EVERYTHING = ["Disallow: /", "Disallow: /*"]
+
+
 def static_robots_txt() -> str:
     """ What a deployment without public pages serves: the file nginx also aliases /robots.txt to """
     with open(finders.find("robots.txt"), encoding="utf-8") as f:
@@ -214,14 +219,16 @@ def robots_txt(sitemap_url: str) -> str:
         settings.PUBLIC_ROBOTS_DISALLOWED_AGENTS are disallowed everything """
     if not public_pages_enabled():
         return static_robots_txt()
+    if not settings.PUBLIC_PAGES_ALLOW_CRAWLERS:
+        return "\n".join(["User-agent: *", *DISALLOW_EVERYTHING, ""])
 
     lines = []
     if disallowed_agents := settings.PUBLIC_ROBOTS_DISALLOWED_AGENTS:
         lines.extend(f"User-agent: {agent}" for agent in disallowed_agents)
-        lines.extend(["Disallow: /", ""])
+        lines.extend([*DISALLOW_EVERYTHING, ""])
 
     lines.append("User-agent: *")
     lines.extend(f"Allow: {path}" for path in ALWAYS_ALLOWED_PATHS)
     lines.extend(f"Allow: {path}$" for path in sitemap_paths())
-    lines.extend(["Disallow: /", "", f"Sitemap: {sitemap_url}", ""])
+    lines.extend([*DISALLOW_EVERYTHING, "", f"Sitemap: {sitemap_url}", ""])
     return "\n".join(lines)

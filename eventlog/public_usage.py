@@ -16,10 +16,12 @@ from django.utils.timezone import now
 
 from eventlog.models import ViewEvent
 
-# Self-declared crawlers, link previewers and scripted clients. Ones that pass as a browser are rate limiting's job
+# Self-declared crawlers and link previewers. Ones that pass as a browser are rate limiting's job
 CRAWLER_USER_AGENT = re.compile(
-    r"bot|crawl|spider|slurp|archiver|scraper|facebookexternalhit|embedly|preview|headless|"
-    r"curl|wget|python|java/|go-http-client|okhttp|libwww|httpclient|axios|node-fetch",
+    r"bot|crawl|spider|indexer|slurp|archiver|scraper|facebookexternalhit|embedly|preview",
+    re.IGNORECASE)
+SCRIPTED_USER_AGENT = re.compile(
+    r"headless|curl|wget|python|java/|go-http-client|okhttp|libwww|httpclient|axios|node-fetch",
     re.IGNORECASE)
 
 SEARCH_VIEW_NAME = "variantopedia:search"
@@ -29,7 +31,12 @@ ALLELE_VIEW_NAMES = ("variant:citable_variant", "variantopedia:view_allele")
 
 
 def is_crawler(user_agent: Optional[str]) -> bool:
-    return not user_agent or bool(CRAWLER_USER_AGENT.search(user_agent))
+    return bool(user_agent and CRAWLER_USER_AGENT.search(user_agent))
+
+
+def is_automated(user_agent: Optional[str]) -> bool:
+    """ A crawler or a script, so not a person's visit """
+    return not user_agent or is_crawler(user_agent) or bool(SCRIPTED_USER_AGENT.search(user_agent))
 
 
 def anonymous_views(days: int) -> QuerySet[ViewEvent]:

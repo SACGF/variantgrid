@@ -1344,6 +1344,9 @@ PUBLIC_PAGES = {
 # User agents disallowed everything rather than let into the hot set. AI crawlers get the same rules as search engines
 # by default, so public pages can be found and cited; a deployment can opt out with e.g. ["GPTBot", "ClaudeBot", "CCBot"]
 PUBLIC_ROBOTS_DISALLOWED_AGENTS = []
+# Whether crawlers may visit the hot set. Off, robots.txt disallows everything, there is no sitemap, and a crawler that
+# says what it is in its user agent is refused every public page
+PUBLIC_PAGES_ALLOW_CRAWLERS = False
 
 # The top bar and sub-menus (uicore/menus.py); a deployment repo may point this at its own tuple built on the default
 MENUS = "variantgrid.menus.MENUS"

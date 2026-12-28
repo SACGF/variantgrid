@@ -4,9 +4,14 @@ variantopedia/public_hot_set.py) is sent with X-Robots-Tag noindex, nofollow - t
 added here rather than in the template so a page served from the shared page cache still carries the current answer.
 A page in the hot set is indexed but sent with nofollow: most of what it links to is outside the set, or needs a login.
 A person following a link still gets the page.
+
+Unless settings.PUBLIC_PAGES_ALLOW_CRAWLERS is on, a crawler is refused every public page.
 """
+from django.conf import settings
+from django.http import HttpResponseForbidden
 from django.utils.encoding import escape_uri_path
 
+from eventlog.public_usage import is_crawler
 from library.django_utils import public_pages_enabled
 from variantopedia.public_hot_set import PUBLIC_PAGE_KEYS, is_hot_path
 
@@ -28,5 +33,12 @@ class PublicHotSetRobotsMiddleware:
 
     @staticmethod
     def process_view(request, view_func, view_args, view_kwargs):
-        if getattr(view_func, "public_page", None) in NOINDEX_PUBLIC_PAGES and public_pages_enabled():
+        page = getattr(view_func, "public_page", None)
+        if not page or not public_pages_enabled():
+            return None
+        if not (settings.PUBLIC_PAGES_ALLOW_CRAWLERS or request.user.is_authenticated) \
+                and is_crawler(request.headers.get("User-Agent")):
+            return HttpResponseForbidden("Crawlers are not allowed on this site", content_type="text/plain")
+        if page in NOINDEX_PUBLIC_PAGES:
             request.public_hot_set_page = True
+        return None

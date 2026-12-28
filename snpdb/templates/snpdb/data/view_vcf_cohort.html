@@ -578,7 +578,7 @@ $(document).ready(function() {
                         {% endfor %}
 
                         {% if request.user.is_superuser %}
-                            <a id="change-zygosity-count" class="hover-link" data-toggle="collapse" href=".zygosity-count-button">change...</a>
+                            <a id="change-zygosity-count" class="hover-link" data-toggle="collapse" data-target=".zygosity-count-button" href="javascript:void(0)">change...</a>
                         {% endif %}
                     {% endif %}
             {% endlabelled %}
