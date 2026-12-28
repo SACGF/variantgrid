@@ -323,6 +323,9 @@ version without one resolves on another version or not at all. OMIM names are le
 Crawlers on a deployment with public pages are kept to the public pages hot set (#3040,
 `variantopedia/public_hot_set.py`): `robots.txt` (`variantopedia/views_robots.py`) disallows everything but the login,
 landing and tool pages and the hot set's gene and variant pages, each by exact match, and `sitemap.xml` lists them.
+It disallows `/*` as well as `/`, as Cloudflare's managed `robots.txt` puts an `Allow: /` in front of ours that would
+otherwise win. Unless `PUBLIC_PAGES_ALLOW_CRAWLERS` is on (variantgrid.com only) nothing is allowed, there is no sitemap, and a crawler that
+names itself in its user agent gets a 403 for every public page.
 The pages are listed at their citable URLs, `/genes/view_gene_symbol/<symbol>` and `/variant/<build>/<HGVS>` (#3045,
 `variantopedia/citable_urls.py`), which every other URL of the same page names as canonical. `/variant/...` answers 404
 where the variant page isn't public.

@@ -14,7 +14,7 @@
     {% endif %}
     {% labelled label="Summary" help=annotation_description.refseq_gene_summary %}{{ gene_summary }}{% endlabelled %}
 
-    <a id='show-full-gene-info-link' class="toggle-link" data-toggle="collapse" href=".full-gene-info">Show all</a>
+    <a id='show-full-gene-info-link' class="toggle-link" data-toggle="collapse" data-target=".full-gene-info" href="javascript:void(0)">Show all</a>
     <div class="full-gene-info collapse">
         {% gene_disease gene_symbol %}
 

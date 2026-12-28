@@ -123,6 +123,7 @@ PUBLIC_PAGES = {
     "ontology": True,
     "search": True,
 }
+PUBLIC_PAGES_ALLOW_CRAWLERS = True
 
 SOMALIER["enabled"] = True
 # Somalier reference/1k data + binary moved off slow EFS to local disk - the ancestry step
