@@ -19,18 +19,14 @@ class SnpdbConfig(AppConfig):
             checks,  # noqa: F401  # registers system checks on import
             user_award_definitions,  # noqa: F401  # registers award definitions on import
         )
-        from snpdb.models import Trio
         from snpdb.search import search_registry
 
         # Registers receivers on import - noqa: F401 keeps the unused-import autofix from
         # silently unregistering them
         from snpdb.signals import (  # noqa: F401
-            common_variants_classification_changed,
-            common_variants_clinvar_changed,
             disk_usage_health_check,
             jobs_autopause,  # registers worker_ready crash-safety auto-pause
             somalier_patient_relate,
-            variant_zygosity_preview_extra,
             vcf_health_check,
         )
         from snpdb.signals.cohort_search import search_cohort
@@ -47,7 +43,6 @@ class SnpdbConfig(AppConfig):
         from snpdb.signals.signal_handlers import (
             anonymous_user_groups_post_migrate_handler,
             group_post_save_handler,
-            trio_post_save_handler,
             user_post_save_handler,
         )
         from snpdb.signals.trio_search import search_trio
@@ -81,9 +76,6 @@ class SnpdbConfig(AppConfig):
 
         # Make global settings share read only with this group by default
         post_save.connect(group_post_save_handler, sender=Group)
-
-        # Add newly created users to public group
-        post_save.connect(trio_post_save_handler, sender=Trio)
 
         # Disable annoying matplotlib findfont messages
         logging.getLogger('matplotlib.font_manager').setLevel(logging.ERROR)

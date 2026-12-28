@@ -29,7 +29,7 @@ skip it while ClassificationImportRun.ongoing_imports(), then do it in one batch
 
 * ClassificationGrouping - classification.signals.classification_hooks_grouping
 * Overlap/discordance - OverlapServices.send_prepared_discordance_notifications + classification_hooks_import_notifications
-* Common variant filters - snpdb.signals.common_variants_classification_changed
+* Common variant filters - classification.signals.classification_hooks_common_variants
 
 Note the deferred state has to live in the DB (a dirty flag, a pending column, or something the batch step can
 re-derive) as an import run spans processes - whichever process closes the run is the one that gets this signal.

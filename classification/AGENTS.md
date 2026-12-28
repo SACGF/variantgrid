@@ -55,8 +55,7 @@ Patterns here:
 - Hook the lifecycle with the signals at the top of models/classification.py (classification_validation_signal,
   classification_post_publish_signal, classification_withdraw_signal, classification_variant_set_signal,
   classification_revalidate_signal, variants_classification_changed_signal). Receivers live in signals/ and are imported by
-  apps.py:ClassificationConfig.ready; annotation/apps.py and snpdb/signals/common_variants_classification_changed.py subscribe
-  from outside the app.
+  apps.py:ClassificationConfig.ready; no app below classification subscribes.
 - A lab's `classification_config` (`models/classification_settings_models.py:LabClassificationSettings`, applied over
   its organization's) can give an evidence key a `default_value`, which a record created from the web
   form starts that key with (`models/classification.py:Classification.create_with_response` with

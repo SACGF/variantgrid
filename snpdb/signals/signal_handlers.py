@@ -1,9 +1,7 @@
 from django.conf import settings
 from django.contrib.auth.models import Group, User
-from django.db import transaction
 from guardian.conf import settings as guardian_settings
 
-from analysis.tasks.karyomapping_tasks import create_genome_karyomapping_for_trio
 from eventlog.notifications import AdminNotificationBuilder
 from library.guardian_utils import all_users_group, public_group
 from snpdb.models.models_lab_request import create_user_org_labs
@@ -46,10 +44,3 @@ def group_post_save_handler(sender, instance, **kwargs):
     created = kwargs.get("created")
     if created:
         SettingsInitialGroupPermission.create_global_settings(instance)
-
-
-def trio_post_save_handler(sender, instance, **kwargs):
-    created = kwargs.get("created")
-    if created:
-        celery_task = create_genome_karyomapping_for_trio.si(instance.pk)  # @UndefinedVariable
-        transaction.on_commit(celery_task.apply_async)

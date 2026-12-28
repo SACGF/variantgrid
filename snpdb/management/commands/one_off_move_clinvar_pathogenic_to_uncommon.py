@@ -9,11 +9,9 @@ Registered as a deploy-time ManualOperation (snpdb/migrations/0026_one_off_move_
 """
 from django.core.management.base import BaseCommand
 
+from annotation.common_variants import get_clinvar_pathogenic_high_frequency_variants_qs
 from annotation.models.models_clinvar import ClinVarVersion
-from snpdb.common_variants import (
-    get_clinvar_pathogenic_high_frequency_variants_qs,
-    launch_move_to_uncommon_tasks,
-)
+from snpdb.common_variants import launch_move_to_uncommon_tasks
 from snpdb.models import CohortGenotypeCommonFilterVersion, Variant
 
 

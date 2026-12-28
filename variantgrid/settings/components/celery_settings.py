@@ -172,6 +172,7 @@ CELERY_IMPORTS = (
     'annotation.tasks.annotation_scheduler_task',
     'annotation.tasks.calculate_sample_stats',
     'annotation.tasks.cohort_sample_gene_damage_counts',
+    'annotation.tasks.common_variant_tasks',
     'annotation.tasks.import_clinvar_vcf_task',
     'classification.tasks.classification_import_process_variants_task',
     'classification.tasks.classification_import_task',

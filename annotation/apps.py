@@ -16,6 +16,7 @@ class AnnotationConfig(AppConfig):
         from annotation.clinvar_gene_counts import (
             clinvar_gene_counts_annotation_run_complete_handler,
         )
+        from annotation.common_variants import CLINVAR_PATHOGENIC_SOURCE
         from annotation.models import AnnotationRun
 
         # Registers receivers on import - noqa: F401 keeps the unused-import autofix from
@@ -23,6 +24,7 @@ class AnnotationConfig(AppConfig):
         from annotation.signals import (  # noqa: F401
             citation_preview,
             clinvar_annotation_health_check,
+            common_variants_clinvar_changed,
             shared_page_cache_bump,
         )
         from annotation.signals.annotation_run_cleanup import (
@@ -39,20 +41,15 @@ class AnnotationConfig(AppConfig):
             annotation_run_discarded_signal,
             annotation_run_reset_signal,
             clinvar_citations_post_save_handler,
-            gene_counts_classification_publish_handler,
-            gene_counts_classification_withdraw_handler,
-        )
-        from classification.models import (
-            Classification,
-            classification_post_publish_signal,
-            classification_withdraw_signal,
         )
         from genes.models import GeneSymbolWiki
+        from snpdb.common_variants import register_uncommon_variant_source
         from snpdb.models.models_cached_web_resource import CachedWebResource
         from snpdb.search import search_registry
         # pylint: enable=import-outside-toplevel,unused-import
 
         search_registry.register(search_citations)
+        register_uncommon_variant_source(CLINVAR_PATHOGENIC_SOURCE)
 
         # Entrez wants both email and API key
         if entrez_api_key := getattr(settings, "ANNOTATION_ENTREZ_API_KEY", None):
@@ -70,8 +67,3 @@ class AnnotationConfig(AppConfig):
         annotation_run_reset_signal.connect(annotation_run_reset_cleanup_handler)
         pre_delete.connect(annotation_run_pre_delete_handler, sender=AnnotationRun)
         post_delete.connect(annotation_run_post_delete_handler, sender=AnnotationRun)
-
-        classification_withdraw_signal.connect(gene_counts_classification_withdraw_handler,
-                                               sender=Classification)
-        classification_post_publish_signal.connect(gene_counts_classification_publish_handler,
-                                                   sender=Classification)

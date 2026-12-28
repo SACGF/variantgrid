@@ -93,6 +93,16 @@ class Tag(models.Model):
         buckets = [AlleleOriginBucket(allele_origin_bucket), AlleleOriginBucket.UNKNOWN]
         return cls.classify_queue_qs().filter(allele_origin_bucket__in=buckets)
 
+    @classmethod
+    def get_case_collision(cls, tag_name: str) -> Optional['Tag']:
+        """ Existing tag whose name only differs by case. Includes retired tags - the name is still taken,
+            and the caller wants to tell people where it went """
+        lower = tag_name.lower()
+        for tag in cls.objects.all():
+            if tag.pk.lower() == lower and tag.pk != tag_name:
+                return tag
+        return None
+
     @property
     def active(self) -> bool:
         return self.retired is None

@@ -12,7 +12,10 @@ class VariantopediaConfig(AppConfig):
 
         # Registers receivers on import - noqa: F401 keeps the unused-import autofix from
         # silently unregistering them
-        from variantopedia.signals import integration_health_check  # noqa: F401
+        from variantopedia.signals import (  # noqa: F401
+            integration_health_check,
+            variant_zygosity_preview_extra,
+        )
         from variantopedia.signals.hgvs_search import search_hgvs
         from variantopedia.signals.variant_search import (
             allele_search,

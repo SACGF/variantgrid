@@ -140,11 +140,11 @@ A VCF's genotypes are split in two: the UNCOMMON collection and a COMMON one hol
 `CohortGenotypeCommonFilterVersion.gnomad_af_min` in every listed gnomAD version, so a rare-variant filter can skip the
 common partition entirely. `CohortGenotypeCollection.get_annotation_kwargs` only skips it when the analysis's gnomAD
 version is one the partition was built for (#1119, #1582). Common variants that are classified or P/LP in ClinVar stay
-out of the common side (`snpdb/common_variants.py:UNCOMMON_VARIANT_SOURCES`, #2814): each is moved once by
+out of the common side (each a `snpdb/common_variants.py:UncommonVariantSource` its own app registers, #2814): each is moved once by
 `snpdb/tasks/cohort_genotype_tasks.py:common_variant_classified_task`, whose `CommonVariantClassified` row also keeps
 later VCF imports from putting it back. An import already running when that row is made is caught as it finishes, by
 `snpdb/tasks/cohort_genotype_tasks.py:move_variants_classified_during_import` (#3083). The ClinVar ones take minutes to find, so that runs when ClinVar or the active
-annotation version changes (`snpdb/signals/common_variants_clinvar_changed.py`), never per import.
+annotation version changes (`annotation/signals/common_variants_clinvar_changed.py`), never per import.
 
 Querying is a `FilteredRelation` on `cohortgenotype` plus a regex on `samples_zygosity`
 (`CohortGenotypeCollection.get_zygosity_q`), inverted with a negative lookahead rather than `~Q()`. The sample-level
@@ -173,7 +173,7 @@ write so analysis nodes can pin what they read. Per-sample stats live in `snpdb/
 whose chrX het/hom ratio is the "detected sex" (`CohortGenotypeStats.chrx_sex_guess`).
 
 `snpdb/models/models_vcf.py:VCFSourceSettings` rewrites a VCF's sample-field bindings by regex on its `source` header,
-because callers reuse standard FORMAT ids for other meanings. `snpdb/signals/signal_handlers.py:trio_post_save_handler`
+because callers reuse standard FORMAT ids for other meanings. `analysis/signals/signal_handlers.py:trio_post_save_handler`
 launches karyomapping for a new Trio only (Duo and Quad do not).
 
 ### Labs, users and the current build

@@ -18,7 +18,6 @@ from patients.enums import Zygosity
 from snpdb.common_variants import (
     get_common_filter,
     get_uncommon_variant_ids,
-    launch_move_clinvar_pathogenic_to_uncommon,
 )
 from snpdb.enums import CohortGenotypeCollectionType, ImportStatus
 from snpdb.models import (
@@ -28,7 +27,6 @@ from snpdb.models import (
     CohortGenotypeCommonFilterVersion,
     CohortGenotypeTaskVersion,
     CommonVariantClassified,
-    GenomeBuild,
     Variant,
 )
 from snpdb.tasks.sub_cohort_tasks import enqueue_sub_cohort_any_sample_called_vc
@@ -303,12 +301,6 @@ def cohort_genotype_task(cohort_genotype_collection_id):
         raise  # So it errors
 
 
-@celery.shared_task
-def move_clinvar_pathogenic_to_uncommon_task(genome_build_name: str):
-    num_launched = launch_move_clinvar_pathogenic_to_uncommon(GenomeBuild.get_name_or_alias(genome_build_name))
-    logging.info("%s: moving %d ClinVar P/LP variants to the uncommon partition", genome_build_name, num_launched)
-
-
 def _move_common_genotypes_to_uncommon(common_cgc: CohortGenotypeCollection, **variant_filter) -> int:
     """ Call in a transaction, so a failure part way doesn't leave a variant's genotypes in both partitions """
     uncommon_cgc = common_cgc.uncommon
@@ -332,7 +324,7 @@ def _move_common_genotypes_to_uncommon(common_cgc: CohortGenotypeCollection, **v
 @celery.shared_task(ignore_result=False)
 def common_variant_classified_task(variant_id, common_filter_id):
     """ Moves a variant's genotypes to the uncommon partition, whichever of snpdb.common_variants'
-        UNCOMMON_VARIANT_SOURCES exempted it """
+        sources exempted it """
     try:
         variant = Variant.objects.get(pk=variant_id)
         common_filter = CohortGenotypeCommonFilterVersion.objects.get(pk=common_filter_id)
