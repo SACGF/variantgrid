@@ -13,8 +13,8 @@ from snpdb.models import (
     VariantZygosityCount,
     VariantZygosityCountCollection,
 )
-from snpdb.signals.variant_zygosity_preview_extra import allele_preview_zygosity_extra
 from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_create_test_variant
+from variantopedia.signals.variant_zygosity_preview_extra import allele_preview_zygosity_extra
 
 
 class AllelePreviewZygosityExtraTest(TestCase):

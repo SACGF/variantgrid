@@ -22,6 +22,7 @@ from django.db.models.signals import post_delete
 
 from analysis.models import VariantTag
 from analysis.signals.signal_handlers import variant_tag_delete
+from analysis.tag_operations import get_case_collision_groups, get_tag_usage, merge_tag
 from eventlog.models import create_event
 from library.guardian_utils import admin_bot
 from snpdb.clingen_allele import (
@@ -35,7 +36,6 @@ from snpdb.clingen_allele_api import (
 from snpdb.enums import ImportSource
 from snpdb.liftover import create_liftover_pipelines
 from snpdb.models import Allele, GenomeBuild, Tag, Variant, VariantAllele
-from snpdb.tag_operations import get_case_collision_groups, get_tag_usage, merge_tag
 
 MERGE_CASE_COLLISIONS = "merge-case-collisions"
 DELETE_DUPLICATES = "delete-duplicates"

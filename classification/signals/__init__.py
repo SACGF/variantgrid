@@ -1,7 +1,10 @@
 # noinspection PyUnresolvedReferences
 from classification.signals.classification_health_checks import *   # so we load the receivers
 from classification.signals.classification_hooks_assign_owner import *   # so we load the receivers
+from classification.signals.classification_hooks_common_variants import *  # so we load the receivers
 from classification.signals.classification_hooks_discordance_status import *  # so we load the receivers
+from classification.signals.classification_hooks_gene_counts import *  # so we load the receivers
+from classification.signals.classification_hooks_lab_group import *  # so we load the receivers
 from classification.signals.classification_hooks_share_flags import *  # so we load the receivers
 from classification.signals.classification_hooks_significant_change import *  # so we load the receivers
 from classification.signals.classification_hooks_variants_classification_changes import *  # so we load the receivers

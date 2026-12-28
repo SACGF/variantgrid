@@ -124,16 +124,6 @@ def get_tag_usage_by_tag_id() -> dict[str, TagUsage]:
     return usage
 
 
-def get_case_collision(tag_name: str) -> Tag | None:
-    """ Existing tag whose name only differs by case. Includes retired tags - the name is still taken,
-        and the caller wants to tell people where it went """
-    lower = tag_name.lower()
-    for tag in Tag.objects.all():
-        if tag.pk.lower() == lower and tag.pk != tag_name:
-            return tag
-    return None
-
-
 def get_case_collision_groups() -> list[list[str]]:
     """ Groups of >1 live tag names that are the same ignoring case """
     by_lower = defaultdict(list)

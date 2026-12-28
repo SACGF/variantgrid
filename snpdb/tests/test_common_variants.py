@@ -1,6 +1,6 @@
 """
-Common variants that are P/LP in ClinVar are kept out of the common genotype partition (#2814): genotypes already there
-are moved when ClinVar or the annotation changes, and later imports don't put them back.
+Common variants that are classified or P/LP in ClinVar (#2814) are kept out of the common genotype partition: genotypes
+already there are moved when a classification, ClinVar or the annotation changes, and later imports don't put them back.
 """
 from io import StringIO
 from types import SimpleNamespace
@@ -15,6 +15,8 @@ from annotation.fake_data import get_fake_annotation_version
 from annotation.models import ClinVar, ClinVarVersion, VariantAnnotationVersion
 from annotation.models.models_version import variant_annotation_version_promoted_signal
 from annotation.tasks.import_clinvar_vcf_task import ImportClinVarSuccessTask
+from classification.models import Classification, variants_classification_changed_signal
+from classification.tests.models.test_utils import ClassificationTestUtils
 from library.django_utils.django_partition import bulk_create_in_partition, temporary_db_table
 from snpdb.common_variants import get_common_filter, get_uncommon_variant_ids
 from snpdb.enums import CohortGenotypeCollectionType
@@ -25,6 +27,7 @@ from snpdb.models import (
     CohortGenotypeCommonFilterVersion,
     GenomeBuild,
 )
+from snpdb.tests.utils.vcf_testing_utils import create_mock_allele
 from upload.tasks.vcf.genotype_vcf_tasks import ImportGenotypeVCFSuccessTask
 
 COMMON_AF = 0.2
@@ -137,6 +140,20 @@ class ClinVarCommonVariantsTest(TestCase):
         call_command(command, stdout=StringIO())
         self.assertEqual(self._names_in(self.importing_common_cgc), {"vus"})
         self.assertEqual(self._names_in(self.importing_common_cgc.uncommon), {"pathogenic"})
+
+    def test_classified_variant_leaves_common_and_is_kept_out_by_imports(self):
+        ClassificationTestUtils.setUp()
+        lab, user = ClassificationTestUtils.lab_and_user()
+        for name, clinical_significance in [("not_in_clinvar", "5"), ("vus", "3")]:
+            allele = create_mock_allele(self.variants[name], self.genome_build)
+            Classification.objects.create(lab=lab, user=user, allele=allele, clinical_significance=clinical_significance)
+        self.assertEqual(self._names_kept_out_of_common_by_import(), {"not_in_clinvar"})
+
+        variants_classification_changed_signal.send(sender=Classification, genome_build=self.genome_build,
+                                                    variants=[self.variants["not_in_clinvar"], self.variants["vus"]])
+        self.assertNotIn("not_in_clinvar", self._names_in(self.common_cgc))
+        self.assertIn("vus", self._names_in(self.common_cgc))
+        self.assertIn("not_in_clinvar", self._names_in(self.uncommon_cgc))
 
     def test_new_filter_starts_with_clinvar_pathogenic(self):
         self._finish_clinvar_import(self._create_clinvar_version("v1", {"pathogenic": Pathogenicity.PATHOGENIC}))

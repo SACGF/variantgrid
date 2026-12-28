@@ -10,8 +10,10 @@ from django.dispatch import receiver
 from annotation.canonical_annotation import get_canonical_c_hgvs
 from annotation.models import VariantAnnotation, VariantAnnotationVersion
 from classification.models import Classification, ClassificationModification
+from classification.models.classification_utils import classification_gene_symbol_filter
 from classification.models.classification_variant_info_models import ImportedAlleleInfo
 from genes.hgvs import HGVSDisplay
+from genes.models import GeneSymbol
 from library.preview_request import PreviewKeyValue, preview_extra_signal
 from ontology.models import OntologyTerm
 from snpdb.enums import AlleleOriginBucket
@@ -169,3 +171,10 @@ def ontology_preview_classifications_extra(sender, user: User, obj: OntologyTerm
     terms = [{"term_id": obj.pk}]
     qs = ClassificationModification.latest_for_user(user=user, published=True, exclude_withdrawn=True, classification__condition_resolution__resolved_terms__contains=terms)
     return classification_qs_to_extras(qs)
+
+
+@receiver(preview_extra_signal, sender=GeneSymbol)
+def gene_symbol_preview_classifications_extra(sender, user: User, obj: GeneSymbol, **kwargs) -> list[PreviewKeyValue]:
+    if q := classification_gene_symbol_filter(obj):
+        return classification_qs_to_extras(ClassificationModification.latest_for_user(user=user).filter(q))
+    return []

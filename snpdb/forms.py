@@ -72,7 +72,6 @@ from snpdb.models.models_user_settings import (
     UserDataPrefix,
 )
 from snpdb.sample_file_path import PATTERN_KEYS, validate_sample_file_path_pattern
-from snpdb.tag_operations import get_case_collision
 from snpdb.variant_filters import get_variant_type_choices
 from uicore.utils.form_helpers import FormHelperHelper, form_helper_horizontal
 from uicore.widgets.optional_range_widget import OptionalRangeWidget
@@ -989,7 +988,7 @@ class CreateTagForm(forms.Form):
             raise ValidationError("Tag names must be alphanumeric (no spaces or special characters)")
         if existing := Tag.objects.filter(pk=tag_name).first():
             raise ValidationError(f"Tag '{tag_name}' {_tag_state_description(existing)}")
-        if existing := get_case_collision(tag_name):
+        if existing := Tag.get_case_collision(tag_name):
             raise ValidationError(f"Tag '{existing}' {_tag_state_description(existing)}, and only differs "
                                   f"by case. Use it, or ask an admin to merge the tags")
         return tag_name

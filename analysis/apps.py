@@ -22,7 +22,9 @@ class AnalysisConfig(AppConfig):
             handle_active_sample_gene_list_created,
             handle_sample_saved,
             handle_upload_pipeline_failed,
+            handle_vcf_archived,
             handle_vcf_import_success,
+            trio_post_save_handler,
             variant_tag_create,
             variant_tag_delete,
         )
@@ -36,7 +38,8 @@ class AnalysisConfig(AppConfig):
         )
         from genes.models import ActiveSampleGeneList
         from pedigree.models import Pedigree
-        from snpdb.models import Cohort, Duo, Quad, Sample, Trio
+        from snpdb.archive import vcf_archived_signal
+        from snpdb.models import VCF, Cohort, Duo, Quad, Sample, Trio
         from snpdb.search import search_registry
         from upload.signals.signals import upload_pipeline_failed_signal, vcf_import_success_signal
         # pylint: enable=import-outside-toplevel,unused-import
@@ -49,6 +52,8 @@ class AnalysisConfig(AppConfig):
         upload_pipeline_failed_signal.connect(handle_upload_pipeline_failed)
         post_save.connect(handle_active_sample_gene_list_created, sender=ActiveSampleGeneList)
         post_save.connect(handle_sample_saved, sender=Sample)
+        post_save.connect(trio_post_save_handler, sender=Trio)
+        vcf_archived_signal.connect(handle_vcf_archived, sender=VCF)
 
         # Stop any node still loading before the delete cascades into its caches - see
         # analysis_pre_delete. SACGF/variantgrid_com#2

@@ -10,6 +10,19 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import cache_page
 from django.views.decorators.http import require_POST
 
+from analysis.tag_operations import (
+    TagOperation,
+    describe_tag_operation,
+    get_merge_suggestions,
+    get_tag_operations,
+    get_tag_usage,
+    get_tag_usage_by_tag_id,
+    merge_tag,
+    reinstate_tag,
+    retire_tag,
+    set_tag_allele_origin,
+    set_tag_requires_classification,
+)
 from library.constants import WEEK_SECS
 from library.django_utils import (
     add_save_message,
@@ -26,19 +39,6 @@ from snpdb.models import (
     Tag,
     TagConfigCollection,
     UserSettings,
-)
-from snpdb.tag_operations import (
-    TagOperation,
-    describe_tag_operation,
-    get_merge_suggestions,
-    get_tag_operations,
-    get_tag_usage,
-    get_tag_usage_by_tag_id,
-    merge_tag,
-    reinstate_tag,
-    retire_tag,
-    set_tag_allele_origin,
-    set_tag_requires_classification,
 )
 from snpdb.utils import get_tag_styles_and_colors
 

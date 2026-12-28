@@ -123,15 +123,9 @@ allowed_imports =
 ignored_imports =
     snpdb.admin -> classification.models
     snpdb.admin -> classification.services.overlaps_services
-    snpdb.archive -> analysis.tasks.auto_analysis_tasks
     snpdb.checks -> classification.enums.classification_enums
     snpdb.checks -> genes.enums
     snpdb.clingen_allele -> genes.hgvs
-    snpdb.common_variants -> annotation.annotation_version_querysets
-    snpdb.common_variants -> annotation.enums
-    snpdb.common_variants -> annotation.models.models_clinvar
-    snpdb.common_variants -> annotation.models.models_version
-    snpdb.common_variants -> classification.models
     snpdb.forms -> annotation.enums
     snpdb.forms -> annotation.models
     snpdb.grid_columns.custom_columns -> analysis.models
@@ -144,10 +138,6 @@ ignored_imports =
     snpdb.grids -> annotation.enums.annotation_enums
     snpdb.grids -> annotation.models
     snpdb.grids -> annotation.models.models_manual_variant
-    snpdb.lab_request_approval -> classification.models.classification
-    snpdb.lab_request_approval -> classification.models.classification_grouping
-    snpdb.lab_request_approval -> classification.models.overlaps_model
-    snpdb.lab_request_approval -> classification.services.overlaps_services
     snpdb.liftover -> annotation.models.models_version
     snpdb.liftover -> genes.hgvs
     snpdb.liftover -> genes.hgvs.hgvs_converter
@@ -158,15 +148,6 @@ ignored_imports =
     snpdb.models.models_columns -> annotation.vep_columns
     snpdb.models.models_genome -> genes.enums
     snpdb.sample_filters -> genes.models
-    snpdb.signals.common_variants_classification_changed -> classification.models
-    snpdb.signals.common_variants_classification_changed -> classification.models.classification_import_run
-    snpdb.signals.common_variants_clinvar_changed -> annotation.clinvar_gene_counts
-    snpdb.signals.common_variants_clinvar_changed -> annotation.models.models_clinvar
-    snpdb.signals.common_variants_clinvar_changed -> annotation.models.models_version
-    snpdb.signals.signal_handlers -> analysis.tasks.karyomapping_tasks
-    snpdb.signals.variant_zygosity_preview_extra -> annotation.annotation_version_querysets
-    snpdb.tag_operations -> analysis.models
-    snpdb.tag_operations -> analysis.models.nodes.filters.tag_node
     snpdb.templatetags.lab_tags -> classification.lab_classification_stats
     snpdb.templatetags.related_data_tags -> classification.models
     snpdb.templatetags.related_data_tags -> classification.views.classification_datatables
@@ -209,6 +190,7 @@ ignored_imports =
     snpdb.views.views_sample_gene_matrix -> annotation.models.models_gene_counts
     snpdb.views.views_sample_gene_matrix -> annotation.models.models_version
     snpdb.views.views_sample_gene_matrix -> genes.models
+    snpdb.views.views_tag -> analysis.tag_operations
     snpdb.views.views_user_settings -> analysis.models
     snpdb.views.views_user_settings -> analysis.views.views_analysis_settings
     snpdb.views.views_user_settings -> classification.models
@@ -242,9 +224,6 @@ ignored_imports =
     genes.grids -> annotation.models.models_annotation_version
     genes.grids -> annotation.models.models_gene_annotation
     genes.grids -> annotation.models.models_version
-    genes.signals.gene_symbol_search -> classification.models
-    genes.signals.gene_symbol_search -> classification.models.classification_utils
-    genes.signals.gene_symbol_search -> classification.signals.classification_search
     genes.templatetags.gene_grid_tags -> annotation.models.models
     genes.transcript_annotation_releases -> annotation.models.models_version
     genes.views.views -> annotation.models.models_annotation_version
@@ -274,7 +253,6 @@ allowed_imports =
     annotation.management.** -> **
     annotation.tests.** -> **
 ignored_imports =
-    annotation.apps -> classification.models
     annotation.gene_count_variants -> classification.enums.classification_enums
     annotation.gene_count_variants -> classification.models.classification
 broken_contract_guidance =

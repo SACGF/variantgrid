@@ -4,10 +4,10 @@ from annotation.fake_data import create_fake_variant_annotation, get_fake_annota
 from classification.enums import ShareLevel, SpecialEKeys, SubmissionSource
 from classification.models import Classification, ClassificationModification, ImportedAlleleInfo
 from classification.models.classification_utils import classification_gene_symbol_filter
+from classification.signals.classification_search import gene_symbol_preview_classifications_extra
 from classification.tests.models.test_utils import ClassificationTestUtils
 from genes.enums import AnnotationConsortium
 from genes.fake_data import create_fake_gene_version
-from genes.signals.gene_symbol_search import gene_symbol_preview_classifications_extra
 from snpdb.enums import AlleleConversionTool, AlleleOrigin
 from snpdb.models import Allele, GenomeBuild, GenomeBuildPatchVersion, VariantAllele
 from snpdb.tests.utils.vcf_testing_utils import slowly_create_test_variant

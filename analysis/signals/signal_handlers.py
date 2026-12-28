@@ -15,6 +15,7 @@ from analysis.tasks.auto_analysis_tasks import (
     reload_auto_analyses_for_vcf,
     update_node_warnings_for_replaced_vcfs,
 )
+from analysis.tasks.karyomapping_tasks import create_genome_karyomapping_for_trio
 from analysis.tasks.variant_tag_tasks import (
     analysis_tag_nodes_set_dirty,
     update_analysis_tag_node_count_config,
@@ -110,3 +111,17 @@ def handle_sample_saved(sender, instance, created, **kwargs):  # pylint: disable
 
 def _has_group_auto_launches() -> bool:
     return AutoLaunchAnalysisTemplate.objects.exclude(launch_level=SampleSourceLevel.SAMPLE).exists()
+
+
+def trio_post_save_handler(sender, instance, **kwargs):
+    created = kwargs.get("created")
+    if created:
+        celery_task = create_genome_karyomapping_for_trio.si(instance.pk)  # @UndefinedVariable
+        transaction.on_commit(celery_task.apply_async)
+
+
+def handle_vcf_archived(sender, vcf, **kwargs):  # pylint: disable=unused-argument
+    """ Refresh existing analyses so cached q-objects/node statuses reflect the archive.
+        reload_analysis_nodes (called per-analysis inside) bumps node.version -> invalidates the cache key and
+        re-evaluates errors (which include archive checks) """
+    reload_auto_analyses_for_vcf.delay(vcf.pk)

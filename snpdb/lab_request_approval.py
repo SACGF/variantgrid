@@ -1,18 +1,15 @@
 """
 Approving a LabRequest (snpdb/models/models_lab_request.py): approve_lab_request turns the requester's private lab
 into the requested lab in place, so everything they uploaded or classified there comes with it.
-Lives outside snpdb.models because it fixes classification permissions, and snpdb's models sit below classification's.
+lab_group_renamed_signal tells the apps above snpdb to update what they derive from the lab's group name.
 """
 from typing import Optional
 
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.dispatch import Signal
 
-from classification.models.classification import Classification
-from classification.models.classification_grouping import ClassificationGrouping
-from classification.models.overlaps_model import OverlapContributionNextStep
-from classification.services.overlaps_services import OverlapServices
 from snpdb.enums import LabRequestStatus
 from snpdb.models.models import Lab, LabHead, Organization
 from snpdb.models.models_lab_request import (
@@ -21,6 +18,8 @@ from snpdb.models.models_lab_request import (
     group_name_slug,
     lab_group_name,
 )
+
+lab_group_renamed_signal = Signal()  # args: "lab" - sent inside the approval's transaction
 
 
 @transaction.atomic
@@ -52,7 +51,7 @@ def approve_lab_request(lab_request: LabRequest, reviewed_by: User, organization
 
     organization.add_member(user)
     LabHead.objects.get_or_create(lab=lab, user=user)
-    _fix_classifications(lab)
+    lab_group_renamed_signal.send(sender=Lab, lab=lab)
 
     lab_request.set_reviewed(LabRequestStatus.APPROVED, reviewed_by)
     lab_request.lab = lab
@@ -63,18 +62,3 @@ def approve_lab_request(lab_request: LabRequest, reviewed_by: User, organization
         f"Your lab [{lab}]({lab.get_absolute_url()}) is set up, and you are its lab head. Everything you had in "
         f"your private lab is now in it. Add colleagues from the lab's Members tab."))
     return lab
-
-
-def _fix_classifications(lab: Lab):
-    """ Organisation-level shares go to Lab.group_institution, which comes from the group name, so they move to the
-        new organisation. Overlap snapshots hold lab group names: recalculating them without notifications stops the
-        rename looking like a lab joining each overlap """
-    for classification in Classification.objects.filter(lab=lab):
-        classification.fix_permissions(fix_modifications=True)
-
-    ClassificationGrouping.objects.filter(lab=lab).update(dirty=True)
-
-    overlap_ids = set(OverlapContributionNextStep.objects.filter(
-        contribution__classification_grouping__lab=lab).values_list("overlap_id", flat=True))
-    with OverlapServices.discordance_notifications_suppressed():
-        OverlapServices.recalc_overlaps_batch(overlap_ids)

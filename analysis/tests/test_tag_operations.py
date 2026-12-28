@@ -10,13 +10,7 @@ from django.utils import timezone
 from analysis.forms.forms_nodes import TagNodeForm
 from analysis.models import Analysis, VariantTag
 from analysis.models.nodes.filters.tag_node import TagNode, TagNodeTag
-from annotation.fake_data import create_fake_variants, get_fake_annotation_version
-from library.django_utils.unittest_utils import prevent_request_warnings
-from snpdb.enums import AlleleOriginBucket
-from snpdb.forms import CreateTagForm
-from snpdb.liftover import create_liftover_pipelines
-from snpdb.models import GenomeBuild, Tag, TagConfig, TagConfigCollection, Variant, VariantAllele
-from snpdb.tag_operations import (
+from analysis.tag_operations import (
     TagOperation,
     get_case_collision_groups,
     get_merge_suggestions,
@@ -27,6 +21,12 @@ from snpdb.tag_operations import (
     retire_tag,
     set_tag_allele_origin,
 )
+from annotation.fake_data import create_fake_variants, get_fake_annotation_version
+from library.django_utils.unittest_utils import prevent_request_warnings
+from snpdb.enums import AlleleOriginBucket
+from snpdb.forms import CreateTagForm
+from snpdb.liftover import create_liftover_pipelines
+from snpdb.models import GenomeBuild, Tag, TagConfig, TagConfigCollection, Variant, VariantAllele
 from snpdb.tests.utils.vcf_testing_utils import create_mock_allele, slowly_create_test_variant
 
 _UNSET = object()  # analysis=None is a global (variant page) tagging, so it can't be the default

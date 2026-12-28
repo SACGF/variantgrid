@@ -11,14 +11,16 @@ from typing import Optional
 from django.contrib.auth.models import User
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
+from django.dispatch import Signal
 from django.utils import timezone
 
-from analysis.tasks.auto_analysis_tasks import reload_auto_analyses_for_vcf
 from eventlog.models import create_event
 from snpdb.enums import ImportStatus
 from snpdb.models import VCF
 from snpdb.variant_zygosity_count import update_all_variant_zygosity_counts_for_vcf
 from upload.uploaded_file_type import retry_upload_pipeline
+
+vcf_archived_signal = Signal()  # args: "vcf" - sent once the archive has committed
 
 
 class ArchivePreconditionError(Exception):
@@ -115,10 +117,7 @@ def archive_vcf(vcf: VCF, user: User, reason: str = "", force: bool = False) -> 
         vcf.save()
 
     # Only runs if the archive committed.
-    # Refresh existing analyses so cached q-objects/node statuses reflect the archive.
-    # reload_analysis_nodes (called per-analysis inside) bumps node.version → invalidates
-    # the cache key and re-evaluates errors (which now include archive checks).
-    reload_auto_analyses_for_vcf.delay(vcf.pk)
+    vcf_archived_signal.send(sender=VCF, vcf=vcf)
 
     create_event(user, "vcf_archived",
                  details=f"vcf_id={vcf.pk} name={vcf.name!r} restorable_from={vcf.data_restorable_from!r} reason={reason!r}")

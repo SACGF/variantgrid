@@ -1,6 +1,7 @@
 """
 A common variant that becomes P/LP in ClinVar can no longer be stored in the common partition, so it's moved to the
-uncommon one (#2814) - the ClinVar counterpart of common_variants_classification_changed.
+uncommon one (#2814) - the ClinVar counterpart of
+classification.signals.classification_hooks_common_variants.
 
 Which variants are common comes from their annotation, so this runs when a ClinVar import finishes (for variants already
 annotated), when that version's variants have all been annotated, and when a new VariantAnnotationVersion is promoted.
@@ -11,7 +12,7 @@ from django.dispatch import receiver
 from annotation.clinvar_gene_counts import clinvar_gene_counts_complete_signal
 from annotation.models.models_clinvar import clinvar_import_complete_signal
 from annotation.models.models_version import variant_annotation_version_promoted_signal
-from snpdb.tasks.cohort_genotype_tasks import move_clinvar_pathogenic_to_uncommon_task
+from annotation.tasks.common_variant_tasks import move_clinvar_pathogenic_to_uncommon_task
 
 
 def _launch_on_commit(genome_build):
