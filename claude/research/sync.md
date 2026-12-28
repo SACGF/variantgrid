@@ -79,7 +79,7 @@ process with `{"internal_error": ...}` inside the HTTP 200
 response and streams it with ijson. A delta run passes `since` = the remote's `Last-Modified` header stored in the meta
 of the last SUCCESS run (`SyncRunInstance.last_success_server_date`) - the remote's clock, not ours. Each record's data
 loses evidence keys this instance does not know (noted on a `source_url` value pointing back at the remote record), and
-records are upserted in batches of 50 through `classification/models/classification_inserter.py:BulkClassificationInserter`
+records are upserted in batches of 50 through `classification/classification_inserter.py:BulkClassificationInserter`
 as the admin bot with `force_publish`, sleeping 10 s between batches. Mapping is
 `sync/shariant/variant_grid_download.py:shariant_download_to_upload`, which takes the lab from the record's
 `org/lab/lab_record_id` id - the one the inserter files it under - not from `meta.lab_id`. A record (deletes included)

@@ -15,7 +15,7 @@ and the model, URL, task, signal and command inventories are the generated maps 
 
 ### A record arrives
 
-Every write, whatever the door, ends in `classification/models/classification_inserter.py:BulkClassificationInserter.insert`.
+Every write, whatever the door, ends in `classification/classification_inserter.py:BulkClassificationInserter.insert`.
 The DRF endpoint `classification/views/classification_view.py:ClassificationView.post` feeds it one record (the web form)
 or a `records` list with an `import_id` (OmniImporter and `sync`); the same view is mounted at v1, v2 and v3 paths
 (`claude/maps/urls.md#classification`), the version only changing the response shape via `api_version`. A file upload
@@ -48,8 +48,8 @@ survives becomes the `delta` of a new `classification/models/classification.py:C
 `classification/models/classification.py:ClassificationModification.is_edit_appendable` says the last unpublished
 modification is by the same user and source within a minute, in which case the delta is merged into it - this is why a
 curator typing in the form for a minute makes one version, not thirty. The patch also refreshes the denormalised
-`clinical_significance` and `allele_origin_bucket` columns, and on a first save with `requires_auto_population` set,
-fills annotation-derived keys through `classification/autopopulate_evidence_keys/autopopulate_evidence_keys.py:classification_auto_populate_fields`.
+`clinical_significance` and `allele_origin_bucket` columns. Annotation-derived keys are filled separately, when a record
+is created from a variant, by `classification/autopopulate_evidence_keys/autopopulate_evidence_keys.py:classification_auto_populate_fields`.
 
 ### Resolving the variant
 
@@ -59,7 +59,7 @@ the lab sent (c.HGVS or g.HGVS, transcript, genome build patch version), unique 
 cannot index a 3 kb HGVS (#753). The first time an ImportedAlleleInfo is created it derives a `VariantCoordinate` from the
 HGVS (or resolves it as a gene-level event, which a lab names rather than gives a coordinate for) and records
 validation; then
-`classification/models/variant_resolver.py:VariantResolver.queue_resolve` attaches it to a per-build
+`classification/variant_resolver.py:VariantResolver.queue_resolve` attaches it to a per-build
 `classification/models/classification.py:ClassificationImport` and, when the inserter finishes or 100 are queued, fires
 `classification/tasks/classification_import_task.py:process_classification_import_task`.
 

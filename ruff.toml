@@ -25,6 +25,7 @@ select = [
     "DJ",   # flake8-django
     "TC",   # flake8-type-checking - move typing-only imports into TYPE_CHECKING
     "RUF",  # ruff-specific
+    "INP",  # flake8-no-pep420 - a folder with no __init__.py, which import-linter skips (CI fails on it)
 ]
 ignore = [
     "E501",   # line-too-long - matches pylint (too many currently)
@@ -47,6 +48,10 @@ ignore = [
 # frequently deliberate to manage circular dependencies, so do not sort imports here (I001).
 "__init__.py" = ["F401", "F403", "I001"]
 "**/tests/**" = ["F401", "F841"]    # unused fixtures/locals common in tests
+# Standalone scripts, not packages
+".claude/**" = ["INP001"]
+"paper/**" = ["INP001"]
+"scripts/**" = ["INP001"]
 
 [lint.isort]
 known-first-party = [

@@ -5,7 +5,7 @@ from typing import Optional
 
 import ijson
 
-from classification.models.classification_inserter import BulkClassificationInserter
+from classification.classification_inserter import BulkClassificationInserter
 from classification.models.classification_ref import ClassificationRef
 from classification.models.evidence_key import EvidenceKeyMap
 from library.constants import MINUTE_SECS

@@ -143,4 +143,6 @@ in an `<app>/enums/` package outside `models/` (`classification/enums/`): its `_
 `<topic>_enums.py`, so callers write `from classification.enums import ShareLevel`. An enums module imports only
 `library`, Django and other enums packages, never an app's `models`. `scripts/vg imports cycles` (which follows those
 `__init__` imports) and `lint-imports` (`.importlinter`: `library` never imports an app, and app models import only
-the apps below them - `snpdb` < `genes` < `annotation` < `classification` < `analysis`) both gate CI.
+the apps below them - `snpdb` < `genes` < `annotation` < `classification` < `analysis`) both gate CI. import-linter skips
+a folder with no `__init__.py` without saying so, so CI fails on one (Ruff's `INP001`). The rule
+only sees folders holding a `.py` file: give a new `management/` an `__init__.py` as well as its `commands/`.

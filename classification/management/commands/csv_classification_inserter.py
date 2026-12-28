@@ -4,16 +4,15 @@ import time
 import pandas as pd
 from django.core.management import BaseCommand
 
+from classification.classification_inserter import BulkClassificationInserter
 from classification.enums import SubmissionSource
 from classification.models import ClassificationImportRun, EvidenceKey
-from classification.models.classification_inserter import BulkClassificationInserter
 from classification.models.classification_ref import ClassificationRef
 from library.guardian_utils import admin_bot
 from library.log_utils import log_traceback
 from library.pandas_utils import df_nan_to_none
 from library.utils import batch_iterator
 from snpdb.models import Lab
-
 
 PROGRESS_EVERY = 500
 

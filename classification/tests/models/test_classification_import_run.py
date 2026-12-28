@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.utils.timezone import now
 
 from annotation.fake_data import get_fake_annotation_version
+from classification.classification_inserter import BulkClassificationInserter
 from classification.enums import ClassificationImportRunStatus, SubmissionSource
 from classification.models.classification import Classification
 from classification.models.classification_import_run import (
@@ -15,7 +16,6 @@ from classification.models.classification_import_run import (
     ClassificationImportRun,
     classification_imports_complete_signal,
 )
-from classification.models.classification_inserter import BulkClassificationInserter
 from classification.models.classification_variant_info_models import (
     ImportedAlleleInfo,
     allele_info_changed_signal,

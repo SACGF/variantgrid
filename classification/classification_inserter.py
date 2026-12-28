@@ -23,7 +23,7 @@ from classification.models import (
     classification_flag_types,
 )
 from classification.models.classification import Classification
-from classification.models.variant_resolver import VariantResolver
+from classification.variant_resolver import VariantResolver
 from eventlog.models import create_event
 from library.django_utils.change_tracking import active_collector
 from library.log_utils import report_exc_info
