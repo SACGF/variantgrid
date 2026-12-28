@@ -34,8 +34,8 @@ from that JSON too (`INSTALLED_APPS.maps`, #1410). `SECRET_KEY` is generated on 
 `variantgrid/settings/django_secret_key.txt` by `library/django_utils/django_secret_key.py:get_or_create_django_secret_key`.
 
 `UNIT_TEST` is `sys.argv[1:2] == ['test']`, evaluated in `default_settings`, and switches the test process onto a
-locmem cache, the in-memory Celery broker, MD5 password hashing, plain (non-manifest) static storage, `jit=off`
-Postgres connections and a temp `IMPORT_PROCESSING_DIR` (#928, #1856).
+locmem cache, the in-memory Celery broker, MD5 password hashing, plain (non-manifest) static storage
+and a temp `IMPORT_PROCESSING_DIR` (#928, #1856).
 
 ### A request
 
