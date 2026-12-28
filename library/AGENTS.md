@@ -131,7 +131,7 @@ Count queries with `library/django_utils/unittest_utils.py:production_query_coun
 production-cached tables above. `VG_QUERY_PROFILE=<file>` makes every `URLTestCase` GET append a JSON line of query
 count, duplicates and timings via `library/django_utils/unittest_utils.py:QueryProfilingClient`; `VG_QUERY_TRACE=<regex>`
 also writes Python stacks for matching SQL to `<file>.trace`. Under `UNIT_TEST` the cache is in-process LocMem,
-Rollbar and axes are off, and Postgres JIT is disabled. Library's own tests: `library/tests/`, `library/django_utils/tests/`.
+and Rollbar and axes are off. Library's own tests: `library/tests/`, `library/django_utils/tests/`.
 Deep reference: __library_readme.md · claude/research/library.md
 
 ## Imports

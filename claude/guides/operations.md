@@ -251,7 +251,9 @@ and many more variants and samples.
   (`annotation_variantannotation` per VariantAnnotationVersion). Before a drop, the archive pipeline writes a pg_dump -
   restore per `claude/runbooks/restore_partition_archive.md`. Bracket any query against a partition with `temporary_db_table`.
 - **Long requests** go through `library/django_utils/major_operation.py:major_operation` (per-user concurrency cap, lower
-  `statement_timeout`); grids inherit `MajorOperationViewMixin`. Postgres JIT is off (`-c jit=off`).
+  `statement_timeout`); grids inherit `MajorOperationViewMixin`. Postgres JIT is off for every
+  connection (`-c jit=off` in `DATABASES`, #3111): grid queries take seconds to compile and milliseconds to run.
+  `manage.py dbshell` (psql) ignores it, so `SET jit=off` there before timing a query.
 - **`EXPLAIN` on real data is what this box uniquely offers**: `manage.py profile_analysis_nodes --analysis <id> --rerun --explain`
   for analysis nodes; for anything else, `queryset.explain()` in `manage.py shell` inside a read-only transaction.
 

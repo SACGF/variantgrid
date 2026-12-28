@@ -82,7 +82,7 @@ def _count_trio_stats(trio: Trio, cgc: CohortGenotypeCollection, annotation_vers
 
     rows_sql, rows_params = get_cohort_rows_queryset(cgc, annotation_version, with_gene=True).query.sql_with_params()
     mum, dad, proband = (f"substr(v.samples_zygosity, {i + 1}, 1)" for i in indexes)  # 1-based
-    with (pg_settings(local=True, jit="off", work_mem=settings.ANNOTATION_COHORT_STATS_WORK_MEM),
+    with (pg_settings(local=True, work_mem=settings.ANNOTATION_COHORT_STATS_WORK_MEM),
           connection.cursor() as cursor):
         # Only a proband HET can be compound het (_compound_het_source), so only those rows keep their gene
         cursor.execute(f"SELECT {mum}, {dad}, {proband}, CASE WHEN {proband} = %s THEN v.gene END, "

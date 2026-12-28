@@ -139,15 +139,14 @@ DATABASES = {
         # Reused connections can be closed server side (restart, pg_terminate_backend) - ping and
         # reconnect rather than handing a dead socket to the next request
         'CONN_HEALTH_CHECKS': True,
+        # Postgres compiles any query whose estimated cost is over jit_above_cost, and ours (grids joining dozens
+        # of tables for the user's columns) take seconds to compile and milliseconds to run. Long scans run no
+        # faster with it (#3111). A query that does benefit can use pg_settings(jit="on")
+        'OPTIONS': {'options': '-c jit=off'},
     }
 }
 
 TEST_RUNNER = "variantgrid.test_runner.VariantGridTestRunner"
-
-if UNIT_TEST:
-    # InheritanceManager.select_subclasses() (analysis nodes) emits ~30 way joins, whose estimated cost
-    # trips jit_above_cost. Against empty test tables that's ~2.6s of LLVM codegen to return no rows.
-    DATABASES['default']['OPTIONS'] = {'options': '-c jit=off'}
 
 # DB load / DOS protection - see variantgrid_private #1502
 # Global statement_timeout applied to every connection (see variantgrid/wsgi.py)

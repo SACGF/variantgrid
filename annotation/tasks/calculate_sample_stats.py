@@ -543,7 +543,7 @@ def _count_cohort_stats(cohort: Cohort, cgc: CohortGenotypeCollection, annotatio
 
     # The temp table's GROUP BY spills to disk at the default work_mem on wide cohorts, where almost every
     # zygosity string is distinct
-    with (pg_settings(local=True, jit="off", work_mem=settings.ANNOTATION_COHORT_STATS_WORK_MEM),
+    with (pg_settings(local=True, work_mem=settings.ANNOTATION_COHORT_STATS_WORK_MEM),
           connection.cursor() as cursor):
         cursor.execute(f"CREATE TEMPORARY TABLE {table} ON COMMIT DROP AS "
                        f"SELECT v.samples_zygosity, {SYMBOLIC_ALT_SQL} AS symbolic_alt, "
