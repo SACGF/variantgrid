@@ -21,7 +21,6 @@ from library.vg.health import UNDECLARED, _command_category, lint_health
 from library.vg.import_graph import (
     ImportGraph,
     _add_parent_package_edges,
-    folders_without_init,
     import_cycles,
     iter_import_statements,
     iter_module_load_imports,
@@ -108,13 +107,6 @@ class ImportGraphTest(SimpleTestCase):
         self.assertEqual(import_cycles(graph), [["app.helper", "app.models", "app.models.models_a"]])
         # models_a's import of a sibling adds no edge to the package it is already inside
         self.assertNotIn("app.models", graph.imports["app.models.models_a"])
-
-    def test_folders_without_init_includes_a_folder_holding_only_folders(self):
-        """ management/ holds no .py itself, but without its __init__ import-linter reads nothing below it """
-        self.assertEqual(folders_without_init(["app/__init__.py", "app/views/__init__.py", "app/views/views.py",
-                                               "app/management/commands/__init__.py",
-                                               "app/management/commands/load.py"]),
-                         ["app/management"])
 
     def test_dependents_are_transitive(self):
         graph = _graph({"app.tests.test_x": ["app.views"], "app.views": ["app.models"], "other": ["app.views"]})

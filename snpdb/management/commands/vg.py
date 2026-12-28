@@ -13,7 +13,6 @@ manage.py vg — introspection for driving VariantGrid from an agent or a termin
     vg docs check [doc.md|dir ...] [--all-plans]
     vg css unused [file.scss ...] [--dynamic] [--rendered [--max-pages N] [--per-name N] [--as USER]]
     vg imports cycles
-    vg imports packages
     vg health [--no-ci] [--deprecations] [--json]
     vg deprecations [--no-runtime] [--json]
     vg inspect <kind> <id> [--depth N] [--json]

@@ -108,7 +108,6 @@ scripts/vg tests --explain [--run] [paths...]     # only the test modules a chan
 scripts/vg docs check [doc.md]                    # every path / path:Symbol citation in the docs resolves; CI warns
 scripts/vg css unused [--dynamic]                 # scss class/id selectors nothing in templates, JS or Python names
 scripts/vg imports cycles                         # import cycles among module-load imports; CI fails on any
-scripts/vg imports packages                       # Python folders with no __init__.py (lint-imports skips them); CI fails on any
 python3 manage.py vg page /variantopedia/dashboard --queries   # render a page as claude_agent: status, outline, N+1s
 python3 manage.py vg page <url> --js-writes-to-database [--click '#tab']  # WRITES: also loads it in headless chromium,
                                                                #   not rolled back: JS errors at their template line, failed ajax
