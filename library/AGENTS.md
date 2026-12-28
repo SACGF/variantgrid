@@ -8,7 +8,7 @@ report_message) · `preview_request.py` (PreviewModelMixin, PreviewData, the pre
 Patterns here:
 - `library` sits below the apps (Imports, below). Code that needs an app's models belongs in that app
   (`snpdb/vcf_utils.py`, `snpdb/keycloak.py`, `snpdb/views/datatable_dataframe.py` are examples); the contract's
-  `ignore_imports` lists the remaining exceptions, and an entry nothing matches fails the check, so delete it when you
+  `ignored_imports` lists the remaining exceptions, and an entry nothing matches fails the check, so delete it when you
   remove the import.
 - Timestamped models inherit `model_utils.models.TimeStampedModel` (pylint bans the `django_extensions` one). Its
   `save()` adds `modified` to any `update_fields`, so a write that must leave `modified` alone (an internal fix, an
@@ -83,7 +83,7 @@ Gotchas:
 - `library/guardian_utils.py:assign_permission_to_user_and_groups` imports `snpdb.models.UserSettings` inside the
   function: `library` depends on `snpdb` at runtime. Every import of an app from `library` (four inside functions,
   plus `log_utils` -> eventlog and `preview_request` -> genes/variantgrid at module level) is listed in
-  `.importlinter`'s `ignore_imports`; a new one needs an entry there and the cycle flagged.
+  `.importlinter`'s `ignored_imports`; a new one needs an entry there and the cycle flagged.
 - `library/guardian_utils.py:assign_permission_to_user_and_groups` resolves the two `Permission` rows in one
   query and writes through guardian's `assign_perm_to_many(..., ignore_conflicts=True)` rather than a
   `get_or_create` per row - a VCF import pays it per sample. Add a permission holder by extending the bulk write,
@@ -142,7 +142,9 @@ an app's models import can't import anything under that `models` package. The ex
 in an `<app>/enums/` package outside `models/` (`classification/enums/`): its `__init__` star-imports each
 `<topic>_enums.py`, so callers write `from classification.enums import ShareLevel`. An enums module imports only
 `library`, Django and other enums packages, never an app's `models`. `scripts/vg imports cycles` (which follows those
-`__init__` imports) and `lint-imports` (`.importlinter`: `library` never imports an app, and app models import only
-the apps below them - `snpdb` < `genes` < `annotation` < `classification` < `analysis`) both gate CI. import-linter skips
+`__init__` imports) and `lint-imports` (`.importlinter`: `library` never imports an app, and the core apps import only the apps below them -
+`snpdb` < `genes` < `annotation` < `classification` < `analysis`) both gate CI. The existing upward imports are listed
+there as `ignored_imports` (#3116): don't add to them - put the code in the higher app, or have that app register itself
+or answer a signal. An app's tests and management commands may import any app. import-linter skips
 a folder with no `__init__.py` without saying so, so CI fails on one (Ruff's `INP001`). The rule
 only sees folders holding a `.py` file: give a new `management/` an `__init__.py` as well as its `commands/`.

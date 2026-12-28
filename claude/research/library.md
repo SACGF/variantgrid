@@ -8,7 +8,7 @@ search summaries, health and uptime checks, per-instance Postgres partitions, th
 operation" throttle, the grid filter vocabulary, the test base classes, `library/utils/` (the `library.utils` facade),
 and `library/vg/`, the introspection tooling behind `manage.py vg`. It is not an installed app - it has no models,
 migrations or URLs of its own, only two abstract mixins that other apps' models inherit - which is why it sits below
-`snpdb` in the dependency order and why its upward imports - each one listed in the `ignore_imports` of
+`snpdb` in the dependency order and why its upward imports - each one listed in the `ignored_imports` of
 `.importlinter` - are worth a paragraph below. `library/AGENTS.md` holds the rules; this is the story behind them. Setting values are in the generated
 [settings map](../maps/settings.md), commands in [commands](../maps/commands.md), and `claude/domain.md` has the
 vocabulary.
