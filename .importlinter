@@ -63,7 +63,7 @@ forbidden_modules =
     variantgrid
     variantopedia
     vcauth
-ignore_imports =
+ignored_imports =
     ; manage.py vg: introspection over every app, run from scripts/vg without Django where it can be
     library.vg.** -> **
     ; tests build fixtures from app models
@@ -85,7 +85,7 @@ layers =
     annotation.models
     genes.models
     snpdb.models
-ignore_imports =
+ignored_imports =
     ; inside a function to break a cycle: genes.models imports snpdb.models
     snpdb.models.models -> genes.models
     snpdb.models.models_clingen_allele -> genes.hgvs
@@ -98,3 +98,205 @@ source_modules =
 forbidden_modules =
     seqauto
 allow_indirect_imports = True
+
+; The core apps are layered snpdb < genes < annotation < classification < analysis (#3116): one contract per app, each
+; forbidding the apps above it. Only direct imports count, as the other apps (upload, seqauto, ontology...) have no
+; place in the layers and link them in both directions.
+; allowed_imports is what may reach upwards by design: tests, and management commands that work across every app.
+; ignored_imports is the backlog, to remove from and not add to. An entry nothing matches fails the check, so delete it
+; along with the import.
+
+[importlinter:contract:snpdb-below-genes]
+name = snpdb does not import the core apps above it
+type = forbidden
+source_modules =
+    snpdb
+forbidden_modules =
+    genes
+    annotation
+    classification
+    analysis
+allow_indirect_imports = True
+allowed_imports =
+    snpdb.management.** -> **
+    snpdb.tests.** -> **
+ignored_imports =
+    snpdb.admin -> classification.models
+    snpdb.admin -> classification.services.overlaps_services
+    snpdb.archive -> analysis.tasks.auto_analysis_tasks
+    snpdb.checks -> classification.enums.classification_enums
+    snpdb.checks -> genes.enums
+    snpdb.clingen_allele -> genes.hgvs
+    snpdb.common_variants -> annotation.annotation_version_querysets
+    snpdb.common_variants -> annotation.enums
+    snpdb.common_variants -> annotation.models.models_clinvar
+    snpdb.common_variants -> annotation.models.models_version
+    snpdb.common_variants -> classification.models
+    snpdb.forms -> annotation.enums
+    snpdb.forms -> annotation.models
+    snpdb.grid_columns.custom_columns -> analysis.models
+    snpdb.grid_columns.custom_columns -> annotation.enums
+    snpdb.grid_columns.custom_columns -> annotation.models
+    snpdb.grid_columns.custom_columns -> annotation.vep_columns
+    snpdb.grid_columns.custom_columns -> classification.models
+    snpdb.grids -> annotation.annotation_version_querysets
+    snpdb.grids -> annotation.enums
+    snpdb.grids -> annotation.enums.annotation_enums
+    snpdb.grids -> annotation.models
+    snpdb.grids -> annotation.models.models_manual_variant
+    snpdb.lab_request_approval -> classification.models.classification
+    snpdb.lab_request_approval -> classification.models.classification_grouping
+    snpdb.lab_request_approval -> classification.models.overlaps_model
+    snpdb.lab_request_approval -> classification.services.overlaps_services
+    snpdb.liftover -> annotation.models.models_version
+    snpdb.liftover -> genes.hgvs
+    snpdb.liftover -> genes.hgvs.hgvs_converter
+    snpdb.liftover -> genes.hgvs.hgvs_matcher
+    snpdb.liftover -> genes.models
+    snpdb.models.models -> genes.models
+    snpdb.models.models_clingen_allele -> genes.hgvs
+    snpdb.models.models_columns -> annotation.vep_columns
+    snpdb.models.models_genome -> genes.enums
+    snpdb.sample_filters -> genes.models
+    snpdb.signals.common_variants_classification_changed -> classification.models
+    snpdb.signals.common_variants_classification_changed -> classification.models.classification_import_run
+    snpdb.signals.common_variants_clinvar_changed -> annotation.clinvar_gene_counts
+    snpdb.signals.common_variants_clinvar_changed -> annotation.models.models_clinvar
+    snpdb.signals.common_variants_clinvar_changed -> annotation.models.models_version
+    snpdb.signals.signal_handlers -> analysis.tasks.karyomapping_tasks
+    snpdb.signals.variant_zygosity_preview_extra -> annotation.annotation_version_querysets
+    snpdb.tag_operations -> analysis.models
+    snpdb.tag_operations -> analysis.models.nodes.filters.tag_node
+    snpdb.templatetags.lab_tags -> classification.lab_classification_stats
+    snpdb.templatetags.related_data_tags -> classification.models
+    snpdb.templatetags.related_data_tags -> classification.views.classification_datatables
+    snpdb.variant_filters -> annotation.models
+    snpdb.variant_filters -> genes.models
+    snpdb.variant_links -> annotation.canonical_annotation
+    snpdb.variant_links -> genes.hgvs
+    snpdb.variant_queries -> analysis.models
+    snpdb.variant_queries -> annotation.annotation_version_querysets
+    snpdb.variant_queries -> annotation.models
+    snpdb.variant_queries -> genes.models
+    snpdb.variant_sample_information -> annotation.annotation_version_querysets
+    snpdb.variant_sample_information -> annotation.models.models
+    snpdb.variant_sample_information -> classification.models
+    snpdb.variant_sample_information -> classification.models.evidence_mixin_summary_cache
+    snpdb.views.vcf_cohort_page -> annotation.models
+    snpdb.views.vcf_cohort_page -> annotation.tasks.calculate_sample_stats
+    snpdb.views.views_cohort -> annotation.forms
+    snpdb.views.views_cohort -> annotation.models
+    snpdb.views.views_cohort -> annotation.models.models_gene_counts
+    snpdb.views.views_cohort -> annotation.models.models_version
+    snpdb.views.views_cohort -> genes.custom_text_gene_list
+    snpdb.views.views_cohort -> genes.forms
+    snpdb.views.views_cohort -> genes.models
+    snpdb.views.views_data -> analysis.analysis_templates
+    snpdb.views.views_data -> analysis.forms
+    snpdb.views.views_data -> analysis.models
+    snpdb.views.views_data -> analysis.tasks.analysis_grid_export_tasks
+    snpdb.views.views_data -> annotation.manual_variant_entry
+    snpdb.views.views_data -> annotation.models
+    snpdb.views.views_data -> annotation.models.models_manual_variant
+    snpdb.views.views_data -> annotation.serializers
+    snpdb.views.views_data -> annotation.tasks.calculate_sample_stats
+    snpdb.views.views_data -> classification.views.classification_datatables
+    snpdb.views.views_lab -> classification.classification_stats
+    snpdb.views.views_lab -> classification.lab_classification_stats
+    snpdb.views.views_lab -> classification.models.clinvar_export_sync
+    snpdb.views.views_lab -> classification.views.classification_accumulation_graph
+    snpdb.views.views_sample_gene_matrix -> annotation.gene_count_variants
+    snpdb.views.views_sample_gene_matrix -> annotation.models.models_gene_counts
+    snpdb.views.views_sample_gene_matrix -> annotation.models.models_version
+    snpdb.views.views_sample_gene_matrix -> genes.models
+    snpdb.views.views_user_settings -> analysis.models
+    snpdb.views.views_user_settings -> analysis.views.views_analysis_settings
+    snpdb.views.views_user_settings -> classification.models
+broken_contract_guidance =
+    Move the code to the higher app, or have the higher app register itself or answer a signal (library/AGENTS.md#imports).
+
+[importlinter:contract:genes-below-annotation]
+name = genes does not import the core apps above it
+type = forbidden
+source_modules =
+    genes
+forbidden_modules =
+    annotation
+    classification
+    analysis
+allow_indirect_imports = True
+allowed_imports =
+    genes.management.** -> **
+    genes.tests.** -> **
+ignored_imports =
+    genes.cached_web_resource.refseq -> annotation.models
+    genes.gene_symbol_view_info -> analysis.models
+    genes.gene_symbol_view_info -> annotation.models
+    genes.gene_symbol_view_info -> annotation.models.models_annotation_version
+    genes.gene_symbol_view_info -> annotation.models.models_gene_annotation
+    genes.gene_symbol_view_info -> annotation.source_terms
+    genes.gene_symbol_view_info -> classification.models
+    genes.gene_symbol_view_info -> classification.models.classification_utils
+    genes.grids -> analysis.models
+    genes.grids -> annotation.enums.annotation_enums
+    genes.grids -> annotation.models.models_annotation_version
+    genes.grids -> annotation.models.models_gene_annotation
+    genes.grids -> annotation.models.models_version
+    genes.signals.gene_symbol_search -> classification.models
+    genes.signals.gene_symbol_search -> classification.models.classification_utils
+    genes.signals.gene_symbol_search -> classification.signals.classification_search
+    genes.templatetags.gene_grid_tags -> annotation.models.models
+    genes.transcript_annotation_releases -> annotation.models.models_version
+    genes.views.views -> annotation.models.models_annotation_version
+    genes.views.views -> classification.views.exports
+    genes.views.views -> classification.views.exports.classification_export_filter
+    genes.views.views -> classification.views.exports.classification_export_formatter_csv
+    genes.views.views_hotspot_graphs -> annotation.annotation_version_querysets
+    genes.views.views_hotspot_graphs -> annotation.enums
+    genes.views.views_hotspot_graphs -> annotation.models.models
+    genes.views.views_hotspot_graphs -> annotation.models.models_annotation_version
+    genes.views.views_hotspot_graphs -> annotation.models.models_version
+    genes.views.views_hotspot_graphs -> classification.enums.classification_enums
+    genes.views.views_hotspot_graphs -> classification.models
+broken_contract_guidance =
+    Move the code to the higher app, or have the higher app register itself or answer a signal (library/AGENTS.md#imports).
+
+[importlinter:contract:annotation-below-classification]
+name = annotation does not import the core apps above it
+type = forbidden
+source_modules =
+    annotation
+forbidden_modules =
+    classification
+    analysis
+allow_indirect_imports = True
+allowed_imports =
+    annotation.management.** -> **
+    annotation.tests.** -> **
+ignored_imports =
+    annotation.apps -> classification.models
+    annotation.gene_count_variants -> classification.enums.classification_enums
+    annotation.gene_count_variants -> classification.models.classification
+broken_contract_guidance =
+    Move the code to the higher app, or have the higher app register itself or answer a signal (library/AGENTS.md#imports).
+
+[importlinter:contract:classification-below-analysis]
+name = classification does not import the core apps above it
+type = forbidden
+source_modules =
+    classification
+forbidden_modules =
+    analysis
+allow_indirect_imports = True
+allowed_imports =
+    classification.management.** -> **
+    classification.tests.** -> **
+ignored_imports =
+    classification.autopopulate_evidence_keys.evidence_from_variant -> analysis.models
+    classification.tasks.classification_candidate_search_tasks -> analysis.models
+    classification.tasks.classification_candidate_search_tasks -> analysis.tasks.abstract_candidate_search_task
+    classification.views.classification_candidate_search_view -> analysis.enums
+    classification.views.classification_candidate_search_view -> analysis.forms
+    classification.views.classification_candidate_search_view -> analysis.views.views_candidate_search
+broken_contract_guidance =
+    Move the code to the higher app, or have the higher app register itself or answer a signal (library/AGENTS.md#imports).
