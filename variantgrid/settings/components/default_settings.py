@@ -816,7 +816,8 @@ ROLLBAR = {
     'min_level': 'warning',
     'ignorable_404_urls': (
         re.compile(r'.*\.map'),
-        re.compile(r'.*\.ico')
+        re.compile(r'.*\.ico'),
+        re.compile(r'^/sitemap\.xml'),  # bots ask for it whether or not the deployment has one
     ),
 }
 
